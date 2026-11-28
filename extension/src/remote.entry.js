@@ -60,6 +60,7 @@ import './feats/player/beast-breed/index.js';
 import './feats/player/secret-weapon-drop/index.js';
 import './feats/player/one-click-claim/index.js';
 import './feats/player/daily-deal/index.js';
+import './feats/player/limited-time-offer/index.js';
 import './feats/player/shopping-cart/index.js';
 import './feats/player/vip-daily-gift/index.js';
 import './feats/player/decoration-free-gift/index.js';

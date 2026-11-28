@@ -1031,6 +1031,45 @@ export const gameData = {
     return Number.isFinite(n) ? n : null;
   },
   /**
+   * 特惠礼包（gift points，商城 102096 页签）两个 UserData 字段的只读快照。
+   * 来源：登录全量下发 + push 10053 PUSH_USER_DATA_COMMON 回写（领取后推 "1"，服务器每日 0 点推
+   *   limitedTimeOfferScoreFreeReward:"0" 重置可领，20261117 00:00:02 实证）。
+   * 口径：服务器侧 0=可领 / 1=已领，客户端 UserData 存的是翻转后的值 `o<=0?1:0`
+   *   （游戏 LimitedTimeOfferScoreCellComponent._freeRewardValid 同判据）→ freeRewardReady = 本地字段 > 0。
+   *   score 为档位进度值（跨周不清零，实证），只增不减，服务器权威。
+   * 拿不到 UserData 返回全 null（fail-closed：调用方据此不判可领、不误发 742/743）。
+   * @returns {{score:number|null, freeRewardReady:boolean|null, freeRewardRaw:number|null}}
+   */
+  limitedTimeOffer() {
+    var u = userData();
+    if (!u) return { score: null, freeRewardReady: null, freeRewardRaw: null };
+    var score = null;
+    var raw = null;
+    try {
+      var s = u.limitedTimeOfferScore;
+      if (s != null && s !== '') {
+        var sn = Number(s);
+        if (Number.isFinite(sn)) score = sn;
+      }
+    } catch (e) {
+      score = null;
+    }
+    try {
+      var f = u.limitedTimeOfferScoreFreeReward;
+      if (f != null && f !== '') {
+        var fn = Number(f);
+        if (Number.isFinite(fn)) raw = fn;
+      }
+    } catch (e) {
+      raw = null;
+    }
+    return {
+      score: score,
+      freeRewardReady: raw == null ? null : raw > 0,
+      freeRewardRaw: raw,
+    };
+  },
+  /**
    * 联盟机甲本地态快照（Alliance.AllianceBossData 的 getter，游戏由 push 10435 / 1160 / 1161 应答刷新）。
    * 口径提醒：todayTime / todayFree 两字段由 updateData 的 `null != e.todayTime` 守卫单独维护，
    * 而 push 10435 的载荷里没有它们（只有 allianceBoss 一块）→ 未开面板时恒为构造默认 0，不可据此判免费。

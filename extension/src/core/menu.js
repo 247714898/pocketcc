@@ -69,6 +69,7 @@ export const MENU = [
           { id: 'secretWeaponDrop', kind: 'feature', label: '秘密武器空投', inlineStatus: true },
           { id: 'oneClickClaim', kind: 'feature', label: '一键领取', inlineStatus: true },
           { id: 'dailyDeal', kind: 'feature', label: '每日特惠', inlineStatus: true },
+          { id: 'limitedTimeOffer', kind: 'feature', label: '特惠礼包', inlineStatus: true },
           { id: 'shoppingCart', kind: 'feature', label: '购物车每日一键兑换', inlineStatus: true },
           { id: 'vipDailyGift', kind: 'feature', label: '军级宝箱', inlineStatus: true },
           {

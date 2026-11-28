@@ -19,6 +19,11 @@ export default [
         feat: 'daily-supply',
         file: 'feats/player/daily-supply/constants.js',
       },
+      {
+        name: 'PUSH_LOGIN',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
     ],
   },
   {
@@ -117,6 +122,48 @@ export default [
         name: 'CMD_GET_ALL_DAILY_QUEST_BOX_REWARD',
         feat: 'bounty-quest',
         file: 'feats/player/bounty-quest/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 741,
+    dir: 'C2S',
+    note: '查询特惠礼包进度档位领取态（每周重置玩法的 9 档买后领取记录）',
+    src: 'game-source subpack/LimitedTimeOfferScoreCellComponent（init/progress 刷新拉取）；实录 dashcam 20261115T171032：req {} → resp exchangeList 9 档 giftId 10..18 全 buyTimes=0',
+    fields: 'req {}；resp d=JSON 串 {exchangeList:[{giftId,buyTimes}]}（buyTimes>0=该档已领）',
+    usages: [
+      {
+        name: 'CMD_OFFER_INFO',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 742,
+    dir: 'C2S',
+    note: '领取特惠礼包每日免费奖励（每日 1 次，赠 1 点进度值）',
+    src: 'game-source subpack/LimitedTimeOfferScoreCellComponent.onClickGetFreeGift；实录 dashcam：成功伴 push 10053 {limitedTimeOfferScoreFreeReward:"1"}+{limitedTimeOfferScore:"N"} 与 10401 到账；服务器每日 0 点推 10053 {limitedTimeOfferScoreFreeReward:"0"} 重置（20261117 00:00:02）',
+    fields: 'req {}；resp d=JSON 串 {ret:1,reward{items:[{itemId,itemCount}]}}',
+    usages: [
+      {
+        name: 'CMD_FREE_REWARD',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 743,
+    dir: 'C2S',
+    note: '领取特惠礼包指定进度档位奖励（gift_points 表主键 giftId）',
+    src: 'game-source subpack/LimitedTimeOfferScoreCellComponent.onClickProgressCell；实录 dashcam 20261115T171032：req {giftId:10} → resp {ret:1} → 741 重查 buyTimes 0→1',
+    fields: 'req {giftId:number}；resp d=JSON 串 {ret:1,reward{items:[{itemId,itemCount}]}}',
+    usages: [
+      {
+        name: 'CMD_CLAIM_REWARD',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
       },
     ],
   },

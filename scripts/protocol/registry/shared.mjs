@@ -366,6 +366,11 @@ export default [
       },
       {
         name: 'PUSH_USER_DATA_COMMON',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
+      {
+        name: 'PUSH_USER_DATA_COMMON',
         feat: 'mask-dance',
         file: 'feats/activity/mask-dance/constants.js',
       },
