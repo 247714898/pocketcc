@@ -1286,7 +1286,8 @@ reactor.register({
   storageKey: 'pocketcc.feat.quickRepair',
   symbols: ['dataCenter', 'gameTools', 'tableManager'],
   places: ['base', 'world'],
-  kinds: ['homeland', 'wushuang', 'kvk', 'sphere', 'adp_war'],
+  // csb：跨服天梯（CSB）敌区医院修理，venue 已按 CSB 医院（13006/13007）适配，门控一并放行。
+  kinds: ['homeland', 'wushuang', 'kvk', 'sphere', 'adp_war', 'csb'],
   offInCombat: false,
   version: 5,
   migrate: migrateConfig,
