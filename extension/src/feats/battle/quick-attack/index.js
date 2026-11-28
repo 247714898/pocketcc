@@ -18,7 +18,7 @@
  * 依赖游戏运行时只「读 + 发包」，不调任何 Update/Delete 改写类方法（遵守 feat 只读+发包约束）。
  * 部分场景带面板态前置闸（spec.gate，按键瞬间只读复查）：游戏自己会拦的（如夺宝飞船「今日次数已用完」）
  * 不白发包，命中即一行 info 收摊，不发 902。
- * 门控（B 档，可行性报告 §7.2）：places:['base','world']（Home/NWorldMap 场景）+ kinds:['homeland','wushuang','kvk']——
+ * 门控（B 档，可行性报告 §7.2）：places:['base','world']（Home/NWorldMap 场景）+ kinds:['homeland','wushuang','kvk','csb']——
  * 基地内同样放行（面板卡片不置灰、在基地打开目标面板/从聊天链接跳到目标时同样可发兵）；跨服战场图里
  * 照样要打（marchApi.resolve 已按战场换算 marchType），秘境由 world 门的 kind===pab 隔离自动拦、征服者球体/盟决不在场。
  * 属「战斗设置」：快捷战斗只在目标面板开着时按快捷键才发一波，是战斗时的手动辅助，
@@ -430,14 +430,25 @@ const FUNC_KEY_BATTLE_OF_RELICS = 'Battle_of_relics';
  * @returns {object|null} {x,y,serverId,siteId}；数据未落地返回 null（面板不登记，快捷键自然失效）
  */
 function readSiteTarget(comp) {
-  var site = comp._siteData || comp.SiteData;
-  if (!site || site.X == null || site.Y == null) return null;
+  var site = comp._siteData || comp.SiteData || null;
   var init = comp._initParams || null;
+  var x = site && site.X != null ? site.X : null;
+  var y = site && site.Y != null ? site.Y : null;
+  if (x == null || y == null) {
+    // 兜底：个别面板把坐标只留在地块信息里（V4 onShow 第 6 参 → _initParams.tileInfo）。
+    // 两种字段名都试；都没有才判失败——失败会让快捷键静默失灵，这里宁多探一次。
+    var tile = init && init.tileInfo;
+    if (tile) {
+      x = tile.tileX != null ? tile.tileX : tile.x != null ? tile.x : null;
+      y = tile.tileY != null ? tile.tileY : tile.y != null ? tile.y : null;
+    }
+    if (x == null || y == null) return null;
+  }
   return {
-    x: site.X | 0,
-    y: site.Y | 0,
+    x: x | 0,
+    y: y | 0,
     serverId: (init && init.serverId) || undefined,
-    siteId: site.PointId != null ? site.PointId : init && init.siteId,
+    siteId: site && site.PointId != null ? site.PointId : init && init.siteId,
   };
 }
 
@@ -470,16 +481,13 @@ function siteGate(comp) {
   if (!site) return 'no-site-data';
   var ud = (dataCenter && dataCenter.UserData) || null;
   var al = ud && ud.Alliance;
-  if (!al || typeof al.isInAlliance !== 'function') return null;
-  var inAlliance;
-  try {
-    inAlliance = !!al.isInAlliance();
-  } catch (e) {
-    return null; // 判定器不可用：交服务器
-  }
-  if (!inAlliance) return 'not-in-alliance';
-  // updateView：btnReinForce.active 仅在 Owner.Aid===本盟 Aid 时置 true，otherNodes（侦查/集结/攻打）只在异或时绘出
-  var mine = !!site.Owner && String(site.Owner.Aid) === String(al.Aid);
+  // 归属判定与游戏 updateView 同口径：Alliance.Aid>0 才算在盟。
+  // 不用 isInAlliance() 做硬拦：跨服登录窗口期控制器可能未就绪而返回 false，会把「增援」误判成
+  // 「攻打」再被 peace-not-ours 拦掉。Aid 读不到时无法判归属，放行交服务器裁决（宁多一个被拒包，不静默失灵）。
+  var aid = al && al.Aid != null && al.Aid > 0 ? al.Aid : null;
+  if (!aid) return null;
+  // updateView：btnReInForce.active 仅在 Owner.Aid===本盟 Aid 时置 true，otherNodes（侦查/集结/攻打）只在异或时绘出
+  var mine = !!site.Owner && String(site.Owner.Aid) === String(aid);
   return mine ? siteReinforceGate(site) : siteAttackGate(site, ud, al);
 }
 
@@ -664,7 +672,7 @@ var retryTimer = -1;
 /** @type {{spec:object, comp:object, target:object}|null} 当前在场面板；一次只展示一个，故单引用 */
 var activePanel = null;
 
-/** @type {boolean} document keydown 是否已挂（attachKey/detachKey 维护，保证全局最多一个） */
+/** @type {boolean} keydown 监听是否已挂（attachKey/detachKey 维护，保证全局最多一个） */
 var keyListening = false;
 
 /** @type {boolean} install 幂等守卫 */
@@ -689,46 +697,61 @@ function swapHost() {
 
 // ── 键盘监听挂/摘 ──────────────────────────────────────────────────────
 /**
- * 挂 document keydown 捕获监听（幂等：已挂则直接返回）
+ * 挂 keydown 捕获监听（幂等：已挂则直接返回）。
+ * 监听目标是 window 而非 document：捕获阶段 window 先于 document，游戏/热键注册表在 document 层
+ * stopPropagation 也拦不住它；同一 target 上的 stopPropagation 不妨碍其他监听器（仅 stopImmediate 会）。
+ * 监听由 run/pause 挂摘（运行期常驻），不再跟面板 onShow 联动——否则「feat 恢复前就打开的面板」
+ * 永远等不到监听，按键全无反应（天梯实测 keydown.listeners=[] 即此形态）。
  */
 function attachKey() {
   if (keyListening) return;
-  document.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('keydown', onKeyDown, true);
   keyListening = true;
 }
 
 /**
- * 摘 document keydown 监听（幂等）
+ * 摘 keydown 监听（幂等）
  */
 function detachKey() {
   if (!keyListening) return;
-  document.removeEventListener('keydown', onKeyDown, true);
+  window.removeEventListener('keydown', onKeyDown, true);
   keyListening = false;
 }
 
 // ── 面板 onShow / onDisable 包装（拦在面板自己身上）─────────────────────
 /**
- * 面板出现：让游戏原 onShow 先跑（填好 tileInfo / _siteData），再把目标登记进 activePanel 并挂 keydown。
- * 覆盖式：先摘上一个（一次只展示一个面板，新面板直接替换旧的）。
+ * 面板出现：让游戏原 onShow 先跑（填好 tileInfo / _siteData），再把目标登记进 activePanel。
+ * 覆盖式：新面板直接替换旧登记（一次只展示一个面板）；监听常驻挂在外层，不在这里动手。
  * @param {object} spec 场景定义
  * @param {object} comp 面板组件实例（this）
  */
 function onPanelShow(spec, comp) {
-  if (!aliveFn()) return;
+  // info 而非静默：功能暂停时开面板不登记是「之后按键全无反应」的典型前因，低频事件必须留痕
+  if (!aliveFn()) {
+    log.info('panel shown while paused, skip. key=%s', spec.key);
+    return;
+  }
   var t = cfg.targets[spec.key];
   if (!t || !t.enabled) return;
 
   // 默认适配器读 tileInfo.tileX/tileY；遗迹这类坐标不在地块信息上的面板由 spec.read 接管
   var target = spec.read ? spec.read(comp) : readTileTarget(comp[spec.field]);
   if (!target || target.x == null || target.y == null) {
-    log.debug('panel shown without tile coords, skip. key=%s', spec.key);
+    // info 而非 debug：面板开了却读不到目标 = 快捷键失灵的直接证据（低频事件），必须进默认日志流
+    log.info('panel shown without tile coords, skip. key=%s', spec.key);
     return;
   }
 
-  detachKey();
+  // 监听已由 run 常驻挂载（window 捕获），这里只登记面板；悬空引用由按键时的在场校验兜底
   activePanel = { spec: spec, comp: comp, target: target };
-  attachKey();
-  log.debug('panel active. key=%s;x=%d;y=%d', spec.key, activePanel.target.x, activePanel.target.y);
+  // info：每次手动开面板一条，是「按键为什么有/没有反应」的第一现场（debug 档默认不进日志流）
+  log.info(
+    'panel active. key=%s;x=%d;y=%d;siteId=%s',
+    spec.key,
+    activePanel.target.x,
+    activePanel.target.y,
+    activePanel.target.siteId != null ? activePanel.target.siteId : '-',
+  );
 }
 
 /**
@@ -750,14 +773,11 @@ function readTileTarget(tile) {
 }
 
 /**
- * 面板消失：若消失的正是当前 activePanel 的面板，清空并摘 keydown。
+ * 面板消失：若消失的正是当前 activePanel 的面板，清空登记（监听常驻，由 run/pause 管）。
  * @param {object} comp 面板组件实例（this）
  */
 function onPanelDisable(comp) {
-  if (activePanel && activePanel.comp === comp) {
-    detachKey();
-    activePanel = null;
-  }
+  if (activePanel && activePanel.comp === comp) activePanel = null;
 }
 
 /**
@@ -886,18 +906,91 @@ function readHotkey(e) {
   return { digit: digit || null, triple: !!e.shiftKey };
 }
 
+/** @type {number} 懒登记扫描冷却（毫秒）：连按无面板时避免每键整树遍历 */
+const ADOPT_COOLDOWN_MS = 1000;
+
+/** @type {number} 上次懒登记扫描时刻（0=从未扫过） */
+var lastAdoptAt = 0;
+
+/**
+ * 按键时懒登记：activePanel 为空时从 cc 场景树找当前在场面板并补登记。
+ * 覆盖三类「onShow 没登记上」：① 面板在 feat 暂停期打开（onPanelShow 早退，resume 不补登记）；
+ * ② 对象池复用/实例属性遮蔽导致 onShow 包装未触发；③ 先开面板后启用功能。
+ * 只认注册表里的类（instanceof）+ 激活节点 + 目标可读，不会误登记别家面板；失败后 1s 内不重复扫。
+ * @returns {{spec:object, comp:object, target:object}|null}
+ */
+function adoptLivePanel() {
+  var now = Date.now();
+  if (now - lastAdoptAt < ADOPT_COOLDOWN_MS) return null;
+  lastAdoptAt = now;
+  try {
+    if (typeof cc === 'undefined' || !cc || !cc.director) return null;
+    var scene = cc.director.getScene();
+    if (!scene) return null;
+    var cand = [];
+    QUICK_ATTACK_TARGETS.forEach(function (spec) {
+      var t = cfg.targets[spec.key];
+      var Klass = classOf[spec.cls];
+      if (Klass && t && t.enabled) cand.push({ spec: spec, Klass: Klass });
+    });
+    if (!cand.length) return null;
+    var stack = [scene];
+    while (stack.length) {
+      var n = stack.pop();
+      if (!n) continue;
+      var ch = n.children;
+      if (ch) for (var j = 0; j < ch.length; j++) stack.push(ch[j]);
+      if (!n.activeInHierarchy) continue;
+      var comps = n._components;
+      if (!comps) continue;
+      for (var i = 0; i < comps.length; i++) {
+        var c = comps[i];
+        for (var k = 0; k < cand.length; k++) {
+          if (!(c instanceof cand[k].Klass)) continue;
+          var spec = cand[k].spec;
+          var target = spec.read ? spec.read(c) : readTileTarget(c[spec.field]);
+          if (!target || target.x == null || target.y == null) continue;
+          return { spec: spec, comp: c, target: target };
+        }
+      }
+    }
+  } catch (err) {
+    log.debug('adopt scan failed: %s', err && err.message);
+  }
+  return null;
+}
+
 /**
  * keydown 分派：校验在场面板 -> 解热键 -> 组装单次/三连计划 -> 交给 attackFlow。
  * @param {KeyboardEvent} e 键盘事件
  */
 function onKeyDown(e) {
-  if (!aliveFn() || !activePanel) return;
+  // debug：按键静默出口的唯一线索（alive=false → feat 被门控暂停）
+  if (!aliveFn()) {
+    log.debug('key ignored. alive=false');
+    return;
+  }
+  // 懒登记：面板在 feat 暂停期打开（onPanelShow 早退）、或钩子未触发时，按键现场从场景树补登记。
+  // 这是「面板开着但按键全无反应」的最后一道兜底，补到即按正常链路继续本次按键。
+  if (!activePanel) {
+    var adopted = adoptLivePanel();
+    if (!adopted) {
+      log.debug('key ignored. alive=true;panel=none');
+      return;
+    }
+    activePanel = adopted;
+    log.info(
+      'panel adopted at keypress. key=%s;x=%d;y=%d',
+      adopted.spec.key,
+      adopted.target.x,
+      adopted.target.y,
+    );
+  }
 
   // 兜底：onDisable 漏触发时（切场景/对象池复用未 destroy），面板实际已不在场则直接放弃并收摊
   var comp = activePanel.comp;
   var node = comp && comp.node;
   if (!comp || comp.isValid === false || (node && node.activeInHierarchy === false)) {
-    detachKey();
     activePanel = null;
     return;
   }
@@ -1283,13 +1376,14 @@ function install(ctx) {
 }
 
 /**
- * 运行：复位监听态后按注册表挂面板钩子（不直接挂 keydown——keydown 由面板 onShow 触发时才挂）。
+ * 运行：复位面板登记态、挂常驻按键监听（window 捕获），再按注册表挂面板钩子。
  * @param {object} ctx reactor 上下文
  */
 function run(ctx) {
   ctxRef = ctx;
   activePanel = null;
-  detachKey();
+  // 按键监听运行期常驻：与面板开关解耦，覆盖「feat 恢复前已打开面板」的时序缺口
+  attachKey();
   QUICK_ATTACK_TARGETS.forEach(hookSpec);
   // 未挂满（面板类晚加载 / 首启在基地）：启动周期重试，进世界地图子包就绪后自动补齐，挂满即停。
   if (hooks.size < QUICK_ATTACK_TARGETS.length) startClassRetry();
@@ -1309,12 +1403,14 @@ function run(ctx) {
 }
 
 /**
- * 停用：摘掉切皮链（march.onStateChange 订阅 + 在途账本 + 看门狗句柄引用）。
- * 不摘就会在功能停用后仍按陈旧配置切皮肤（reactor 的触发器摘除管不到这条自持订阅）。
+ * 停用：摘掉切皮链（march.onStateChange 订阅 + 在途账本 + 看门狗句柄引用）与按键监听。
+ * 切皮订阅不摘就会在功能停用后仍按陈旧配置切皮肤（reactor 的触发器摘除管不到这条自持订阅）。
  */
 function pause() {
   disarmSkinSwap();
   stopClassRetry();
+  // 门控暂停：按键监听一并摘（resume 由 run 重挂）；暂停期按键本就该无反应，不留常驻监听空转
+  detachKey();
 }
 
 // ── 面板 descriptor（「城皮切换」区段）───────────────────────────────────
@@ -1388,7 +1484,7 @@ const SKIN_SWAP_FIELDS = [
 ];
 
 /**
- * 向 reactor 注册本功能说明书：places:['base','world'] + kinds:['homeland','wushuang','kvk']（B 档，基地与大世界都放行），
+ * 向 reactor 注册本功能说明书：places:['base','world'] + kinds:['homeland','wushuang','kvk','csb']（B 档，基地与大世界都放行），
  * 不声明 offInCombat（战斗设置本就是战斗时的手动辅助）。
  */
 reactor.register({
@@ -1405,10 +1501,10 @@ reactor.register({
     'formationAdv',
     'marchStorage',
   ],
-  // B 档（可行性报告 §7.2）：本服/无双峡谷/天梯战场图都要能快捷攻击；秘境由 world 门 kind===pab 隔离、
-  // 征服者球体（place=sphere）与盟决（adp_war）不在本表放行范围。base 放行：基地内卡片不置灰，
-  // 基地里打开目标面板时同样可用（世界地图面板类晚加载由 retryHooks 惰性补齐）。
-  kinds: ['homeland', 'wushuang', 'kvk'],
+  // B 档（可行性报告 §7.2）：本服/无双峡谷/天梯战场图（KVK 三形态与 CSB 跨服天梯）都要能快捷攻击；
+  // 秘境由 world 门 kind===pab 隔离、征服者球体（place=sphere）与盟决（adp_war）不在本表放行范围。
+  // base 放行：基 地内卡片不置灰，基地里打开目标面板时同样可用（世界地图面板类晚加载由 retryHooks 惰性补齐） 。
+  kinds: ['homeland', 'wushuang', 'kvk', 'csb'],
   places: ['base', 'world'],
   // 战斗设置类：不声明 offInCombat，战斗模式下依然生效（快捷战斗本就是战斗时的手动辅）
   defaults: {
