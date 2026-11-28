@@ -8,7 +8,7 @@
  * 三个复用活动只有胜利庆典额外要求 extra.state===3（组件由 createActDragonkingDuelAwardNode 挂载时先判结算态），
  * 军事演习 / 势力检阅 无结算态判据，只认差集。
  */
-import { CITY_AWARD_UI_TYPES, SHOW_UI_TYPE_KING_DUEL } from './constants.js';
+import { SHOW_UI_TYPE_KING_DUEL } from './constants.js';
 
 /**
  * 归一 uid 列表：去空、去重、统一字符串（Int64 精度只保字符串形态）。
@@ -26,12 +26,25 @@ function uidList(v) {
 }
 
 /**
- * 是否本框架负责的活动（showUiType 命中三选一）。
+ * 是否本框架负责的活动：按服务器数据契约的「形态签名」识别，不维护 showUiType 白名单。
+ *
+ * 城市庆典组件（ActivityWorldCityAwardNode）的活动由服务端在 extra 里下发
+ * can_receive_uid_list（可领城市 uid 列表）与 reward_received_list（已领列表），
+ * 领取统一走 9657。两段真人录制共 1226 次 841 快照里，带该签名的活动只有
+ * DragonKingDuel，其余 28 种 showUiType 均无此字段；同构活动（现役的 JMFirstPart /
+ * ActReviewTroops 与未来新活动）按签名自动纳入，无需改代码加白名单。
+ *
+ * 排除芯片祝福（CHIP_BLESSING）：其领奖节点也读同名 can_receive_uid_list，但走
+ * MECHA_CHIP_OVER_CLOCK_GET_HAPPY_REWARD 协议、已领列表是 happy_reward_received_list，
+ * 不属于 9657 家族（录制里它从不下发 can 字段，此判据为双保险）。
+ *
  * @param {object} activity 活动对象
  * @returns {boolean}
  */
 export function isCityAwardActivity(activity) {
-  return !!activity && CITY_AWARD_UI_TYPES.indexOf(activity.showUiType) >= 0;
+  const extra = activity && activity.extra;
+  if (!extra || !Array.isArray(extra.can_receive_uid_list)) return false;
+  return !Array.isArray(extra.happy_reward_received_list);
 }
 
 /**
@@ -64,6 +77,7 @@ export function kingDuelSettled(activity) {
 
 /**
  * 计算某活动当前可领城市 uid（去重后的差集，顺序沿用服务端列表）。
+ * 胜利庆典的结算态门控属已知活动的阶段特判（不是识别白名单），其余活动只认差集。
  * @param {object} activity 活动对象
  * @returns {string[]} 可领 uid 列表；不可领时为空数组
  */

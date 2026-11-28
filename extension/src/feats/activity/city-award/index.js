@@ -11,7 +11,8 @@
  * 故当前上限恒为 0（无上限）。点击后直接 sendPBV2 9657 {activityId,targetUidStr}，无前置查询。
  *
  * 感知：全部走 core/activity-hub（841 快照 + 10912 extra 合并）；本文件不再订阅 10904/10912、
- * 不再发 841/3103——活动快照由 hub 统一维护，watch 命中三活动任一变化即 cycle.kick。
+ * 不再发 841/3103——活动快照由 hub 统一维护，watch 按 extra 形态签名自动命中同构活动
+ * （含未来新活动，不维护 showUiType 名单），任一变化即 cycle.kick。
  * 领取：全部走 core/claim-runner（协议分派/在途闸门/业务拒绝退避/无进展指数退避）；
  * 本文件只提供 9657 的载荷形态与 beat 语义。
  *
@@ -73,6 +74,8 @@ let unwatchHub = null;
 let claimedSession = 0;
 /** @type {number} 最近一拍算出的待领数（面板状态行） */
 let pendingCount = 0;
+/** @type {Set<string>} 已打过「已知名单外同构活动」观测日志的 showUiType（每次激活重置） */
+const seenUiTypes = new Set();
 /**
  * 在飞确认表：key=`aid:uid` → {aid,uid,at,refreshed}。
  * 9657 ok 只代表受理，权威结果看 10912 的 reward_received_list。
@@ -143,6 +146,7 @@ async function cycleRun() {
 
   // ② 领取：以 hub 当前快照为准逐个城市发 9657
   const activities = activityHub.list().filter(isCityAwardActivity);
+  noteUnknownTypes(activities);
   pendingCount = countPending(activities);
   for (let ai = 0; ai < activities.length; ai++) {
     if (!aliveFn()) return 0;
@@ -203,6 +207,25 @@ const cycle = createCycle({
 });
 
 /**
+ * 首次遇到已知名单外的同构活动留一条观测日志（识别按形态自动接管，但接入新活动要可回溯）。
+ * @param {object[]} activities 本拍快照里命中的活动
+ */
+function noteUnknownTypes(activities) {
+  for (let i = 0; i < activities.length; i++) {
+    const activity = activities[i];
+    if (CITY_AWARD_UI_TYPES.indexOf(activity.showUiType) >= 0) continue;
+    const ui = String(activity.showUiType || '-');
+    if (seenUiTypes.has(ui)) continue;
+    seenUiTypes.add(ui);
+    log.info(
+      'unknown city-award activity auto-detected. showUiType=%s;activityId=%s',
+      ui,
+      activity.id,
+    );
+  }
+}
+
+/**
  * hub 订阅回调：活动 extra 变化（新城市可领/已领列表推进）只负责唤醒。
  */
 function onActivityChange() {
@@ -234,6 +257,7 @@ function run(ctx) {
   ctxRef = ctx;
   claimedSession = 0;
   pendingCount = 0;
+  seenUiTypes.clear();
   awaiting.clear();
   runner.prune(function () {
     return false; // 每次激活清空会话退避（重新开启不应被旧拉黑压制）
@@ -242,7 +266,7 @@ function run(ctx) {
   if (unwatchHub) unwatchHub();
   detachHub = activityHub.attach({ label: 'city-award', scanIntervalMs: cfg.scanIntervalMs });
   unwatchHub = activityHub.watch(isCityAwardActivity, onActivityChange, { label: 'city-award' });
-  log.info('started; watching %s.', CITY_AWARD_UI_TYPES.join('|'));
+  log.info('started; auto-detect by extra signature. known: %s.', CITY_AWARD_UI_TYPES.join('|'));
   cycle.kick();
 }
 

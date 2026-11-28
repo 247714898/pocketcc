@@ -1,4 +1,4 @@
-// city-award 纯函数单测：可领城市判定（can − recv + 上限 + 胜利庆典结算态）。
+// city-award 纯函数单测：活动识别（extra 形态签名）+ 可领城市判定（can − recv + 上限 + 胜利庆典结算态）。
 // rules.js 只依赖 constants.js，无浏览器全局；不解 index.js（reactor 链），断言的是决策本身。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,11 +23,24 @@ function act(showUiType, extra, more) {
   return Object.assign({ id: 81200412, showUiType: showUiType, extra: extra }, more || {});
 }
 
-test('三活动识别：DragonKingDuel / JMFirstPart / ActReviewTroops', function () {
-  assert.equal(isCityAwardActivity(act('DragonKingDuel', {})), true);
-  assert.equal(isCityAwardActivity(act('JMFirstPart', {})), true);
-  assert.equal(isCityAwardActivity(act('ActReviewTroops', {})), true);
+test('形态签名识别：带 can_receive_uid_list 的同构活动自动命中', function () {
+  const can = { can_receive_uid_list: [] };
+  assert.equal(isCityAwardActivity(act('DragonKingDuel', can)), true);
+  assert.equal(isCityAwardActivity(act('JMFirstPart', can)), true);
+  assert.equal(isCityAwardActivity(act('ActReviewTroops', can)), true);
+  // 未知 showUiType 只要带契约签名即自动接管（未来同构活动零代码接入）
+  assert.equal(isCityAwardActivity(act('SomeFutureActivity', can)), true);
+  // 无形签：普通活动 / 字段为 null / 无 extra
   assert.equal(isCityAwardActivity(act('SomethingElse', {})), false);
+  assert.equal(isCityAwardActivity(act('SomethingElse', { can_receive_uid_list: null })), false);
+  assert.equal(isCityAwardActivity(act('SomethingElse', undefined)), false);
+  // 芯片祝福：同名 can + happy_reward_received_list，走另一协议，排除
+  assert.equal(
+    isCityAwardActivity(
+      act('CHIP_BLESSING', { can_receive_uid_list: ['1'], happy_reward_received_list: [] }),
+    ),
+    false,
+  );
   assert.equal(isCityAwardActivity(null), false);
 });
 
@@ -129,6 +142,7 @@ test('isReceived / countPending：面板与确认逻辑共用口径', function (
     can_receive_uid_list: ['9'],
     reward_received_list: [],
   });
-  assert.equal(countPending([a, b, act('Other', { can_receive_uid_list: ['1'] })]), 2);
+  assert.equal(countPending([a, b, act('Other', {})]), 2);
+  assert.equal(countPending([a, b, act('Other', { can_receive_uid_list: ['1'] })]), 3);
   assert.equal(countPending(null), 0);
 });
