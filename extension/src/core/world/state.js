@@ -4,7 +4,7 @@
  * ——归一成三个正交维度：
  *
  *   Kind  「你在哪一种场景」：homeland / wushuang(无双峡谷) / kvk_c4(四国) / kvk_c8(八国) /
- *         kvk_c8s2 / pab(异能秘境) / cnc / cnc25 / adp_war(盟决) / unknown —— 互斥单值。
+ *         kvk_c8s2 / csb(跨服天梯) / pab(异能秘境) / cnc / cnc25 / adp_war(盟决) / unknown —— 互斥单值。
  *   Place 「这个场景下的哪张地图」：base(家) / world(大地图) / battle / sphere / transition / …
  *   Phase 「这个场景进行到哪个阶段」：normal / donate / ready / fight / reward / matching
  *         （跨战区天梯赛的四阶段是 ServerState 阶段机，不是场景，故不进 Kind）
@@ -52,8 +52,8 @@ const PLACE_OF_SCENE = {
  * mapType 语义名 → Kind（谓词链落空时的反查表，也是 adp_war 目前唯一可辨识的入口）。
  * 注意 kvk(2) 对应八国、c4(4) 对应四国、kvk_s2(5) 对应八国第二季（源码 setMapTmxData 实证）。
  * 下面五个 homeland 变体必须全列：地图 setter 会把任何「写 world」就地折算成
- * `world / world_withBoder / world_NTerrain / world_NTerrain_border / sq_2026` 之一
- * （按新地形与边界图两个功能开关；sq_2026=15 是 2026 赛季新地图变体，部分玩家启用），
+ * `world / world_withBoder / world_NTerrain / world_NTerrain_border / sq_2026 / sq_nomal` 之一
+ * （按新地形与边界图两个功能开关；sq_2026=15 / sq_nomal=16 是 2026 赛季新地图的两个变体），
  * 少列任一个都会让常态落 unknown 、把整批玩法饿死（游戏自己同源：WorldUtils.worldMapArr）。
  */
 const KIND_OF_MAPTYPE = {
@@ -62,6 +62,7 @@ const KIND_OF_MAPTYPE = {
   world_NTerrain: KIND.homeland,
   world_NTerrain_border: KIND.homeland,
   sq_2026: KIND.homeland, // 15：新版本服常态地图（2026 赛季起部分玩家启用），与旧 202 互斥
+  sq_nomal: KIND.homeland, // 16：同上的 normal 变体（游戏枚举拼写如此），与 sq_2026 互斥
   pab: KIND.pab,
   cab: KIND.wushuang,
   new_cab: KIND.wushuang,
@@ -73,6 +74,8 @@ const KIND_OF_MAPTYPE = {
   cnc_high: KIND.cnc,
   cnc_25: KIND.cnc25,
   cnc_high_25: KIND.cnc25,
+  cnc_26: KIND.cnc25, // 17：CQ26 征服者图（游戏 isInCq25PabMap 与 cnc_25 同族）
+  cnc_high_26: KIND.cnc25, // 18：同上高难档
   adp_war: KIND.adp_war,
 };
 
@@ -116,6 +119,10 @@ function kindOf(sig) {
   if (sig.cross.c4()) return { kind: KIND.kvk_c4, gen: GEN.none, reason: 'cross-c4' };
   if (sig.cross.c8()) return { kind: KIND.kvk_c8, gen: GEN.none, reason: 'cross-c8' };
   if (sig.cross.c8s2()) return { kind: KIND.kvk_c8s2, gen: GEN.none, reason: 'cross-c8s2' };
+  // ④.5 跨服天梯（CSB，服对服积分赛）：登录包 crossFightZoneInfo 分配战斗区（self/dst>0），
+  //     mapType 仍折回本服图变体（202）、crossType=0、eightServerType=2，前面各门全 miss。
+  //     按「此刻有战斗区」判（Reward 阶段回 0/0 回本服即失效），不按整季形态位一刀切。
+  if (sig.crossBattle()) return { kind: KIND.csb, gen: GEN.none, reason: 'cross-battle' };
   // ⑤ 单项谓词都拿不到（子包门面未接管抛错），但游戏自建的峡谷总闸说「是」
   if (sig.cross.cabMap()) {
     return { kind: KIND.wushuang, gen: genOfCanyon(sig), reason: 'cross-cabmap' };
@@ -181,6 +188,8 @@ function collect() {
     crossType: sig.crossType(),
     tmServerType: sig.tmServerType(),
     eightServerType: sig.eightServerType(),
+    crossFightZone: sig.crossFightZone(),
+    fightServerId: sig.fightServerId(),
     cross: {
       anyServer: sig.cross.anyServer(),
       cabMap: sig.cross.cabMap(),

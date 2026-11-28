@@ -35,6 +35,7 @@ export const SYM = {
     worldMapMsgs: 'WorldMapMsgs', // 世界地图内部消息总线（Names.WorldMapJumpToTile = 「镜头跳到地块」，聊天/坐标分享跳转同源）
     worldUtils: 'WorldUtils', // 行军类型换算（世界地图业务工具，静态类）
     crossUtils: 'CrossUtils', // 跨服战场类型判定（tmServerType 驱动）
+    worldCrossServerModel: 'WorldMapCrossServerModel', // 跨服天梯赛（CSB）模型单例：SelfFightZone/DstFightZone/积分（登录包 crossFightZoneInfo 落地）
     newCabCtrl: 'NewCABController', // 无双峡谷·AVA 代（NewCAB）控制器与活动数据
     pathUtils: 'PathUtils', // 资源路径换算（游戏自带头像图集名 → headpic CDN URL）
     gameDefine: 'GameDefine', // 全局枚举汇出（FunctionKey/EnergyType 等，CommonJS 直挂 exports）

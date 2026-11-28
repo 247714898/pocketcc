@@ -193,6 +193,19 @@ function serverStateEnum() {
 }
 
 /**
+ * 跨服天梯赛（CSB）模型单例（WorldMapCrossServerModel.getInstance）。
+ * 登录包 crossFightZoneInfo / PushCrossFightZoneInfo 落 SelfFightZone/DstFightZone；
+ * 登录包 crossServer 落双方积分与 UserData.FightServerId（WorldMapCrossServerModel.parse）。
+ * @returns {object|null} 单例；符号漂移/子包未载入返回 null
+ */
+function crossServerModel() {
+  return probe(SYM.modules.worldCrossServerModel + '.instance', () => {
+    var C = ns(game.get(SYM.modules.worldCrossServerModel));
+    return C && typeof C.getInstance === 'function' ? C.getInstance() : null;
+  });
+}
+
+/**
  * 数字枚举反向取名（TS 数字枚举双写：e[1]='world'）。取不到回 ''（调用方据此降级）。
  * @param {object|null} enumObj 枚举对象
  * @param {number} value 枚举数值
@@ -346,6 +359,47 @@ export const worldSignals = {
     } catch (e) {
       return 0;
     }
+  },
+  /**
+   * 跨服天梯赛（CSB）战斗区分配 {self,dst}（WorldMapCrossServerModel.SelfFightZone/DstFightZone）。
+   * 0/0=赛期外或本阶段未分配；真机战斗中：self=1/dst=4（敌区 4403，2026-11-28）、
+   * self=2/dst=4（敌区 4302，11-14）、self=3/dst=3（10-17）；奖励阶段回 0/0（11-15）。
+   * @returns {{self:number,dst:number}} 取不到回 {self:0,dst:0}
+   */
+  crossFightZone() {
+    var m = crossServerModel();
+    try {
+      return {
+        self: m ? Number(m.SelfFightZone) || 0 : 0,
+        dst: m ? Number(m.DstFightZone) || 0 : 0,
+      };
+    } catch (e) {
+      return { self: 0, dst: 0 };
+    }
+  },
+  /**
+   * 对手服号（UserData.FightServerId）：登录包 crossServer[0].k 或推送即时更新；0=本期未配对。
+   * 语义是「另一方服」：换服登录进敌区后它等于原籍服（真机敌区 4403 登录时为 4402）。
+   * @returns {number}
+   */
+  fightServerId() {
+    try {
+      var u = userData();
+      return u && u.FightServerId != null ? Number(u.FightServerId) || 0 : 0;
+    } catch (e) {
+      return 0;
+    }
+  },
+  /**
+   * 是否处于跨服天梯赛（CSB）战斗：战斗区已分配（self>0 && dst>0）。
+   * 退化兜底（模型模块漂移时）：换服登录 + 战斗阶段 + 已配对对手服。
+   * 与八国 KVK 的形态位口径不同——这里按「此刻有战斗区」判，奖励阶段回本服即失效。
+   * @returns {boolean}
+   */
+  crossBattle() {
+    var z = this.crossFightZone();
+    if (z.self > 0 && z.dst > 0) return true;
+    return !!(this.crossLogin() && this.serverStateName() === 'Fight' && this.fightServerId() > 0);
   },
   /** 当前 cc 场景节点名（与 scene.name() 同源，归一层的第二层「地图」判据） */
   sceneName() {
