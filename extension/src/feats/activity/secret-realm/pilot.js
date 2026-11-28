@@ -54,7 +54,7 @@ import { createCycle } from '../../../core/cycle.js';
 import { bits } from '../../../core/game-api.js';
 import { tileKey as utilTileKey, dist as utilDist } from './util.js';
 import { TtlLedger } from './ledger.js';
-import { matchReject } from './rejects.js';
+import { matchReject, dropPhantomOnMoored } from './rejects.js';
 import { enter as workEnter, tick as workTick } from './work-mode.js';
 import { viewIdleNow, viewWaitMs, viewFreshWinMs } from './view-throttle.js';
 import { PLANS, matchStages, validatePlan, validateCtxKeys } from './plans.js';
@@ -447,6 +447,18 @@ export class PilotEngine {
   #pvpFled = false;
   /** @type {boolean} 连输败退待办：21523 判连输达阈 → true，#tick 头部派 evade（8521 在飞未发出时逐拍重试） */
   #pvpFleePending = false;
+  /**
+   * @type {Map<string,{at:number,isEnd:boolean}>} 本场「哪些点推过 21523」事实账（点键 → 最近一次）。
+   *   只增不删（上限 64 条）：警告验真的证伪层用它兜底——本场某点一旦有过玩家战，
+   *   「本体计数波」「本点无敌人」对该点永久失效（21523 在 BOSS 平台可能只推一条 isEnd）。
+   */
+  #pvpSeen = new Map();
+  /** @type {number} 最近一次 21529 到达推送的落地时刻（毫秒；21534 同拍降噪基准） */
+  #lastArriveAt = 0;
+  /** @type {number} 最近一次本端 8521 发出时刻（毫秒；含 boss.js 攻打，21534 同拍降噪基准） */
+  #lastSelfMarchAt = 0;
+  /** @type {{reason:string,num:number,key:string,at:number}|null} 最近一次警告判定（纯诊断，不参与决策） */
+  #warnLast = null;
 
   // ── S3 到点层 ────────────────────────────────────────────────────────
   /** @type {string} WORK 退出模式：''=不在 WORK；'empty'=拿空即走；'dwell'=固定驻留 */
@@ -520,26 +532,31 @@ export class PilotEngine {
   // ══════════════════════════════════════════════════════════════════════
 
   /**
-   * push 21534 攻击警告：num>0 验真后置威胁并 kick；num=0 清威胁（转移即消警）。
-   *   验真（1115 复核 warn-reaudit，445 条载荷恒只有 {num} 无 UID）：
-   *   ① BOSS 交战期大 num=争夺计数误告（46/46 本点无敌方 UID）；
-   *   ② 井位到点瞬间 num=1=到点噪声（9/10 本点无敌方 UID）。
-   *   仅新鲜快照确证本点无敌方 UID 才忽略；证据不足保守置威胁（见 #warnNoFoeHere）。
+   * push 21534 攻击警告：num>0 经四段门控判定后置威胁并 kick；num=0 清威胁（转移即消警）。
+   *   门控见 #warnVerdict：确真（21523/敌方 UID）→ 证伪（本体计数波/本点无敌人）→ 降噪（自身回声）→ fail-safe。
    * @param {object} ev bus 事件
    */
   onWarnPush(ev) {
     const d = (ev && ev.data) || {};
     const num = Number(d.num) || 0;
     if (num > 0) {
-      const noFoeKey = this.#warnNoFoeHere();
-      if (noFoeKey) {
+      const v = this.#warnVerdict(num);
+      this.#warnLast = { reason: v.reason, num: num, key: v.key, at: Date.now() };
+      if (v.ignore) {
         this.#env.log.debug(
-          'pilot: warn num=%d at %s ignored: no foe uid on tile (contest/arrival noise). reason=warn_no_foe',
+          'pilot: warn num=%d at %s ignored: %s. reason=' + v.reason,
           num,
-          noFoeKey,
+          v.key || '-',
+          v.detail,
         );
         return;
       }
+      this.#env.log.debug(
+        'pilot: warn num=%d at %s accepted: %s. reason=' + v.reason,
+        num,
+        v.key || '-',
+        v.detail,
+      );
       this.#threat = true;
       this.#kick();
     } else {
@@ -552,22 +569,59 @@ export class PilotEngine {
   }
 
   /**
-   * 警告验真（1115 复核）：本点新鲜占用快照确证「无本队以外的敌方 UID」→ 返回点位键（误告可忽略）；
-   *   证据不足（无 base/无快照/龄超 tuning.warnVerifyAgeMs/快照无 uid 列表/有敌方 uid）→ null，
-   *   调用侧保守置威胁（fail-safe 不漏真攻击）。本队排除：本人 uid（gameData.myUidStr）+
-   *   21521 members[].uid；服务端 teams 通常不含本队，双保险再排一次。
-   * @returns {string|null}
+   * 攻击警告四段门控（1115/1128 实录）：确真 → 证伪 → 降噪 → fail-safe。
+   *   21523 只能确真、不能证伪：1115（176 到点 num=1）与 1128（178 本体计数波）两个误逃现场都没有 21523，
+   *   单靠它仍会落 fail-safe 照逃，故点型证伪与同拍降噪必须并存。
+   * @param {number} num 21534 计数
+   * @returns {{ignore:boolean,reason:string,key:string,detail:string}} ignore=true 则忽略，否则置威胁
    */
-  #warnNoFoeHere() {
+  #warnVerdict(num) {
     const env = this.#env;
     const base = env.secret ? env.secret.getRoomBaseInfo() : null;
     const p = base && base.startPoint;
-    if (!p) return null;
-    const k = tileKey(Math.floor(toNum(p.x)), Math.floor(toNum(p.y)));
-    if (!k) return null;
-    const t = this.#tiles.get(k);
-    if (!t || Date.now() - (t.at || 0) > tuning.warnVerifyAgeMs) return null;
-    if (!Array.isArray(t.teamUids)) return null;
+    const key = p ? tileKey(Math.floor(toNum(p.x)), Math.floor(toNum(p.y))) : '';
+    if (!p || !key) {
+      return { ignore: false, reason: 'warn_real', key: key, detail: 'no base (fail-safe)' };
+    }
+    // L0-1 确真：本点 21523 在回看窗内（不区分 isEnd：1 局定胜负可能只推一条 isEnd=1）
+    const seen = this.#pvpSeen.get(key);
+    if (seen && Date.now() - (seen.at || 0) <= tuning.warnPvpRecallMs) {
+      return { ignore: false, reason: 'warn_pvp_here', key: key, detail: '21523 at this point' };
+    }
+    // L0-2 / L1-2：本点瓦片占用一次遍历（有敌方 UID / 全本队 / 证据不足）
+    const tv = this.#warnTileVerdict(key, base);
+    if (tv.kind === 'foe') {
+      return { ignore: false, reason: 'warn_foe_uid', key: key, detail: 'foe uid on tile' };
+    }
+    // L1-2 证伪：新鲜快照确证本点全是本队 UID（直接证据，优先于点型推断；且本点本场无 PVP 史）
+    if (tv.kind === 'nofoe' && !this.#pvpSeen.has(key)) {
+      return { ignore: true, reason: 'warn_no_foe', key: key, detail: 'no foe uid on fresh tile' };
+    }
+    // L1-1 证伪：攻打本体的争夺计数波（num≥3，且本点本场从未有过玩家战）
+    if (this.#bossCountNoise(base, key, num)) {
+      return { ignore: true, reason: 'warn_boss_count', key: key, detail: 'boss contest count' };
+    }
+    // L2 降噪：num=1 且与自身到达/出发同拍
+    if (this.#selfEcho(num)) {
+      return { ignore: true, reason: 'warn_self_echo', key: key, detail: 'own arrive/march echo' };
+    }
+    // L3 fail-safe：证据不足按真攻击处置
+    return { ignore: false, reason: 'warn_real', key: key, detail: 'insufficient evidence' };
+  }
+
+  /**
+   * 本点瓦片占用判决：`foe`=确证有非本队 UID；`nofoe`=新鲜快照确证全为本队；
+   *   `unknown`=无 base/无快照/超龄/无 uid 列表（证据不足）。本队排除：本人 uid + 21521 members[].uid。
+   * @param {string} key 点位键
+   * @param {object} base 21521 roomBaseInfo
+   * @returns {{kind:'foe'|'nofoe'|'unknown',key:string}}
+   */
+  #warnTileVerdict(key, base) {
+    const env = this.#env;
+    const t = this.#tiles.get(key);
+    const unknown = { kind: 'unknown', key: key };
+    if (!t || Date.now() - (t.at || 0) > tuning.warnVerifyAgeMs) return unknown;
+    if (!Array.isArray(t.teamUids)) return unknown;
     const mine = new Set();
     const me = env.gameData && env.gameData.myUidStr ? env.gameData.myUidStr() : '';
     if (me) mine.add(String(me));
@@ -576,13 +630,56 @@ export class PilotEngine {
       if (mem[i] && mem[i].uid != null) mine.add(String(mem[i].uid));
     }
     for (let i = 0; i < t.teamUids.length; i++) {
-      if (!mine.has(t.teamUids[i])) return null;
+      if (!mine.has(t.teamUids[i])) return { kind: 'foe', key: key };
     }
-    return k;
+    return { kind: 'nofoe', key: key };
+  }
+
+  /**
+   * 本体计数波证伪：攻打 BOSS 期间 21534 的 num 与攻打轮同频（1128 实测 34→…→2），是「争夺计数」不是玩家攻击。
+   *   命中条件：当前点在本体（177/178），或正从平台飞向本体（176 且 startPoint≠targetPoint）；
+   *   num ≥ warnBossCountMinNum；本点本场从未推过 21523。
+   *   停泊平台（176 且 sp==tp）不证伪：那里被真人攻击无实测样本，保持 fail-safe。
+   * @param {object} base 21521 roomBaseInfo
+   * @param {string} key 点位键
+   * @param {number} num 21534 计数
+   * @returns {boolean}
+   */
+  #bossCountNoise(base, key, num) {
+    if (num < (Number(tuning.warnBossCountMinNum) || 3)) return false;
+    if (this.#pvpSeen.has(key)) return false;
+    const pt = Number(base && base.pointType) || 0;
+    if (pt === PAB_BOSS || pt === PAB_BOSS_GUARD) return true;
+    if (pt !== PAB_BOSS_PLANE) return false;
+    const sp = base && base.startPoint;
+    const tp = base && base.targetPoint;
+    if (!sp || !tp) return false;
+    return (
+      Math.floor(toNum(sp.x)) !== Math.floor(toNum(tp.x)) ||
+      Math.floor(toNum(sp.y)) !== Math.floor(toNum(tp.y))
+    );
+  }
+
+  /**
+   * 自身动作回声：num=1 且距最近 21529（到点）或本端 8521 发出（出发）在短窗内。
+   *   1115 到点 arrDt=0.0ms、1128 13:39:19 arrDt=13ms、1128 13:39:26 与 8521 同毫秒。
+   * @param {number} num 21534 计数
+   * @returns {boolean}
+   */
+  #selfEcho(num) {
+    if (num !== 1) return false;
+    const now = Date.now();
+    const arr = this.#lastArriveAt ? now - this.#lastArriveAt : Infinity;
+    const mch = this.#lastSelfMarchAt ? now - this.#lastSelfMarchAt : Infinity;
+    return (
+      arr <= (Number(tuning.warnEchoArriveMs) || 500) ||
+      mch <= (Number(tuning.warnEchoSelfMarchMs) || 1000)
+    );
   }
 
   /** push 21529/21521：只 kick（到达最终判据是 `startPoint` 复核，不信事件时序）。 */
   onArriveWake() {
+    this.#lastArriveAt = Date.now(); // 21534 到点同拍降噪锚（1101 连续 9 条 arrDt=0ms）
     if (!this.#env.alive()) return;
     this.#kick();
   }
@@ -790,13 +887,23 @@ export class PilotEngine {
    * @param {object} ev bus 事件
    */
   onPvpInfo(ev) {
-    const b = this.#env.cfg().drive;
-    if (!b || !b.enabled) return;
     const d = ev && ev.data;
     const info = d && (d.info || d);
     if (!info || typeof info !== 'object') return;
     const x = Math.floor(toNum(d.x));
     const y = Math.floor(toNum(d.y));
+    // 21523 事实账先记（纯观测，不受 drive.enabled 影响）：警告验真的确真层与证伪层都读它。
+    //   只增不删（上限 64）：本场某点一旦有过玩家战，计数波/无敌人证伪对该点永久失效。
+    const seenKey = tileKey(x, y);
+    if (seenKey) {
+      if (!this.#pvpSeen.has(seenKey) && this.#pvpSeen.size >= 64) {
+        const first = this.#pvpSeen.keys().next();
+        if (!first.done) this.#pvpSeen.delete(first.value);
+      }
+      this.#pvpSeen.set(seenKey, { at: Date.now(), isEnd: !!Number(info.isEnd) });
+    }
+    const b = this.#env.cfg().drive;
+    if (!b || !b.enabled) return;
     // 点型闸：战斗在本点时读 base.pointType（权威），否则读瓦片快照 pt；读不到点型保持
     //   旧行为只记账（⓪ 派发闸对 curPt 还有硬检查，不会在 BOSS 平台误逃）。
     const fightKey = tileKey(x, y);
@@ -855,6 +962,8 @@ export class PilotEngine {
    * @param {object} ev bus 事件（{cmd,key,data:{x,y},ts}）
    */
   onOwnMarch(ev) {
+    // 21534 出发回声锚：先记再分流（含 boss.js 攻打 8521；不限 drive.enabled，纯观测）
+    this.#lastSelfMarchAt = Date.now();
     const b = this.#env.cfg().drive;
     if (!b || !b.enabled) return;
     const d = ev && ev.data;
@@ -2290,7 +2399,27 @@ export class PilotEngine {
       wake();
       return;
     }
-    if (p.keepPhase) return;
+    if (p.keepPhase) {
+      // 158 幻影行军（1128 13:23:11 evade 被拒时队伍已停泊）：本地已 ARRIVED 说明这笔单在服务器
+      //   视角没成行，清相位当拍重评；真在途保持静默（到达由 21529/startPoint 复核推进）。
+      const S1 =
+        env.secret && typeof env.secret.getNMarchState === 'function'
+          ? env.secret.getNMarchState()
+          : null;
+      const arrived1 = S1 && S1.ARRIVED != null ? Number(S1.ARRIVED) : 2;
+      const base1 = env.secret ? env.secret.getRoomBaseInfo() : null;
+      if (dropPhantomOnMoored(p, base1, arrived1)) {
+        env.log.info(
+          'pilot: %s rejected (%s) but team already moored, drop phantom march and re-evaluate. reason=rej_158_moored',
+          this.#toKind,
+          rej || 'code ' + (r && r.code),
+        );
+        this.#clearTo();
+        this.#cooldownUntil = Date.now() + Number(tuning.rejectBackoffMs);
+        wake();
+      }
+      return;
+    }
     // 拉黑分流：day=本场黑（onlyTag/unlessTag 按 #toTag 闸）；param=159995 专表短黑（只被 #paramBlocked 消费，
     //   不写 marched：#pickPlane/bossFight 不读它，写进去无消费者会 5s 循环不断）
     if (p.black === 'day') {
@@ -3968,6 +4097,11 @@ export class PilotEngine {
     this.#pvpLossStreak = 0;
     this.#pvpFled = false;
     this.#pvpFleePending = false;
+    // 警告判据账：21523 事实、到达/出发同拍锚、最近判定，均按场清零
+    this.#pvpSeen.clear();
+    this.#lastArriveAt = 0;
+    this.#lastSelfMarchAt = 0;
+    this.#warnLast = null;
     this.#lastReviveAt = 0;
     this.#reviveInFlight = false;
     // TO/WORK 相位：旧场在途/驻留对新场无意义，一并清（#workPt 由 #enterWork 重新锁存）
@@ -4309,6 +4443,16 @@ export class PilotEngine {
         workDeadlineLeftMs: this.#workDeadline ? this.#workDeadline - now : 0,
         returnPending: this.#returnPending,
         threat: this.#threat,
+        // 警告四段门控最近一次判定（纯诊断）：reason=warn_pvp_here/warn_foe_uid/warn_boss_count/warn_no_foe/warn_self_echo/warn_real
+        warn: this.#warnLast
+          ? {
+              reason: this.#warnLast.reason,
+              num: this.#warnLast.num,
+              key: this.#warnLast.key,
+              agoMs: now - this.#warnLast.at,
+            }
+          : null,
+        pvpSeen: this.#pvpSeen.size,
         cooldownLeftMs: this.#cooldownUntil ? Math.max(0, this.#cooldownUntil - now) : 0,
         realmClosed: this.#realmClosed,
         endgame: this.#endgame ? this.#endgame.phase : '',
