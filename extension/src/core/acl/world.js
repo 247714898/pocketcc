@@ -83,15 +83,15 @@ export const worldMap = {
    * 视角所在服号（当前正在看的区）：读 window.NWorldMapController.getCurServerId()
    * （游戏把控制器实例直接挂 window；serverData.currentServerId 在 initMap 置本服号，
    * 跨区观战/盟决/切区时由 SERVER_VIEW_CHANGE 链路更新为被看区 TargetId）。
-   * 子包未载/方法缺失/返回 0 时回退本服 serverId()。
+   * 子包未载/方法缺失/返回 0 或 -1（Home 态实证）时回退本服 serverId()。
    * @returns {number}
    */
   viewServerId() {
     try {
       var c = window.NWorldMapController;
       if (c && typeof c.getCurServerId === 'function') {
-        var v = Number(c.getCurServerId()) || 0;
-        if (v) return v;
+        var v = Number(c.getCurServerId());
+        if (v > 0) return v; // 只认正数：Home 下该方法返回 -1，不能当视角区/901 服号
       }
     } catch (e) {}
     return this.serverId();
