@@ -218,6 +218,25 @@ test('E 判据边界：right 回退(换对手)不判输；回合回退复位连�
   assert.equal(lostLogs(c.logs).length, 0, '异点推送是新遭遇的首笔，不跨点判输');
 });
 
+test('E 同回合回填 0 不覆盖上一回合终值（1129 第三场）：1-1 是赢，不误判连输第 2 场', () => {
+  const { eng, logs } = mkEngine();
+  eng.onPvpInfo(pvpEv(355, 213, 1, 0, 0)); // 开场
+  eng.onPvpInfo(pvpEv(355, 213, 2, 0, 1)); // 第 1 回合输：streak=1
+  assert.equal(lostLogs(logs).length, 0);
+  // 第 2 回合打到只剩 1 人时，同回合中间推送把胜场回填 0-0
+  eng.onPvpInfo(pvpEv(355, 213, 2, 0, 0));
+  eng.onPvpInfo(pvpEv(355, 213, 2, 0, 0));
+  // 第 3 回合首推带第 2 回合终值 1-1：己方赢 → 清零，而不是「对手 0→1」的第二输
+  eng.onPvpInfo(pvpEv(355, 213, 3, 1, 1));
+  assert.equal(lostLogs(logs).length, 0, '回填 0 不得把 1-1 的赢局误判为连输第 2 场');
+  // 赢局后的同回合回填也不得把基准打回 0：真连输两场仍要触发
+  eng.onPvpInfo(pvpEv(355, 213, 3, 0, 0));
+  eng.onPvpInfo(pvpEv(355, 213, 4, 1, 2)); // 输 1
+  assert.equal(lostLogs(logs).length, 0);
+  eng.onPvpInfo(pvpEv(355, 213, 5, 1, 3)); // 输 2 → 逃
+  assert.equal(lostLogs(logs).length, 1);
+});
+
 test('E 本场只逃一次 + isEnd 复位：逃过后连输不再逃；isEnd 后新遭遇可再逃（平铺载荷兼容）', () => {
   const { eng, logs } = mkEngine();
   eng.onPvpInfo(pvpEv(92, 170, 1, 0, 0));

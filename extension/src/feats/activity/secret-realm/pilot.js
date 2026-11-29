@@ -41,7 +41,8 @@
  *   在途幽灵条目自愈（`isSecretSending(8521)` 久堵且已停泊 → 绕闸发探测包）；受击逃营帐 + 回攻 / 当前点被 PVP 原地应战；
  *   战败自救：21521 落地 `deadType===1 && dataConfig(3056) > reviveNum` → 8552 `{uid}`（系统默认行为，无面板子闸）。
  *   手动接管（二轮收口）：用户手发 8521 与 intent 不匹配 → 清转向意图 + env.driveAutoOff 自动取消自动驾驶勾选
- *   （落盘持久化，再勾即恢复，无闩锁）；不抓宠（petLevel=0）已停稳 172 → beast-off-leave 档当拍 evade 撤出（不攻打/不拍）。
+ *   （落盘持久化，再勾即恢复，无闩锁）；自动驾驶档不抓宠（petLevel=0）已停稳 172 → beast-off-leave 档当拍 evade 撤出
+ *   （不攻打/不拍）；手动档（drive 关）本引擎不接管方向盘，也不影响 capture 的自动拍节奏（capture 在手动档不看 petLevel）。
  *
  * 拒绝码处置（§11，真机报文验证后定稿）：157 已在该点 → 直接进 WORK；158 在途 → 正常形态不记；163 不能行军 → 60s marched 冷却（竞品语义，不永久拉黑）；
  *   159 目标点不存在 → 拉黑该点（店则从锚点表剔除）；141 请先上平台 → 本拍改选平台；
@@ -439,9 +440,13 @@ export class PilotEngine {
   #lastReviveAt = 0;
   /** @type {boolean} 8552 在途（防同一次死亡反复消耗复活次数） */
   #reviveInFlight = false;
-  /** @type {{x:number,y:number,round:number,left:number,right:number,isEnd:boolean}|null} 21523 遭遇战回合账（null=无遭遇在途） */
+  /**
+   * @type {{x:number,y:number,round:number,left:number,right:number,isEnd:boolean}|null}
+   *   21523 遭遇战回合账（null=无遭遇在途）。left/right 存本场已见**最大**胜场：同回合中间推送
+   *   会把比分回填 0（1129 实战第三场），基准只增不减，防上一回合终值被覆盖后误判下一回合。
+   */
   #pvpRound = null;
-  /** @type {number} 本场遭遇连输场数（对手胜场 +1 且回合递增记一输，己方胜场 +1 清零；isEnd/异点/回合回退/stop 复位） */
+  /** @type {number} 本场遭遇连输场数（对手最大胜场创新高记一输，己方最大胜场创新高清零；isEnd/异点/回合回退/stop 复位） */
   #pvpLossStreak = 0;
   /** @type {boolean} 本场遭遇是否已败退过（防同场重复推送再逃；isEnd/异点/回合回退/stop 复位） */
   #pvpFled = false;
@@ -878,8 +883,11 @@ export class PilotEngine {
   /**
    * push 21523 落地（1115 问题9）：跟踪遭遇战回合账，判**连输即逃**（系统默认 tuning.drivePvpFleeLossStreak=2）。
    *   载荷 {x,y,info:{round,leftWinNum,rightWinNum,isEnd}}；输判据（用户拍板）= 该场对手胜场 +1
-   *   （round=N+1 且 rightWinNum 单调递增）→ 连输账 +1；赢（leftWinNum +1 同式）→ 连输账清零；
-   *   单调比较防换对手时胜场回退异常误判。三局两胜下 LL 与 WLL 触发、LWL 不触发。
+   *   （rightWinNum 创本场新高，含 round=N+1 首推）→ 连输账 +1；赢（leftWinNum 创本场新高同式）
+   *   → 连输账清零。胜场基准取本场历史最大值、只增不减：同回合中间推送会回填 0（1129 实战
+   *   第 2 回合 1-0 后连推 0-0），若直接覆盖上一回合终值，第 3 回合 1-1 会被误判成对手
+   *   0→1 的第二输；取最大值同时保留换对手时胜场回退异常不判输的防抖。三局两胜下 LL 与
+   *   WLL 触发、LWL 不触发。
    *   仅 drive.enabled 时跟踪；isEnd/异点/回合回退 复位连输账与已逃标记（末场结算不再逃，遭遇已结束）。
    *   两种战斗模式（1115 用户域知识+复核）：BOSS 平台（176/177/178）与玩家是 1 局定胜负的直接战斗、
    *   立即判输赢（输者飞到地图边缘），无场次；只有非 BOSS 点（井 173/捕获平台 172 等）
@@ -919,8 +927,8 @@ export class PilotEngine {
     const right = Number(info.rightWinNum) || 0;
     const isEnd = !!Number(info.isEnd);
     const prev = this.#pvpRound;
-    this.#pvpRound = { x: x, y: y, round: round, left: left, right: right, isEnd: isEnd };
     if (isEnd) {
+      this.#pvpRound = { x: x, y: y, round: round, left: left, right: right, isEnd: true };
       this.#pvpLossStreak = 0;
       this.#pvpFled = false;
       this.#pvpFleePending = false;
@@ -928,14 +936,27 @@ export class PilotEngine {
     }
     // 新账：无上一笔/上一笔已终局/异点/回合回退（换对手异常）→ 复位连输账，只记账不判输
     if (!prev || prev.isEnd || prev.x !== x || prev.y !== y || round < prev.round) {
+      this.#pvpRound = { x: x, y: y, round: round, left: left, right: right, isEnd: false };
       this.#pvpLossStreak = 0;
       this.#pvpFled = false;
       return;
     }
-    if (round !== prev.round + 1) return; // 同回合重复推送：只记账
-    if (right > prev.right) {
+    // 同场续推：胜场取本场历史最大值，只增不减。同回合中间推送会把比分回填 0（1129 实战：
+    //   第 2 回合 1-0 后连推 0-0），若直接拿新推送覆盖基准，第 3 回合 1-1 会被当成
+    //   「对手 0→1」的第二输；创新高即结算上一回合，胜场单调递增故不会重复计数。
+    const prevLeft = prev.left;
+    const prevRight = prev.right;
+    this.#pvpRound = {
+      x: x,
+      y: y,
+      round: round,
+      left: Math.max(prevLeft, left),
+      right: Math.max(prevRight, right),
+      isEnd: false,
+    };
+    if (right > prevRight) {
       this.#pvpLossStreak++; // 输一场
-    } else if (left > prev.left) {
+    } else if (left > prevLeft) {
       this.#pvpLossStreak = 0; // 赢一场清零
     } else {
       return;
