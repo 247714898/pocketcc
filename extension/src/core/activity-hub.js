@@ -10,7 +10,8 @@
  * 非零值驱动；没人声明就只在启动扫一次，后续靠推送与 refresh 单查。
  *
  * 数据源优先级：841（权威全量）> 10912（增量 extra）> 3103（单活动权威）。
- * 10912 先于 841 到达时 extra 暂存 pendingExtras，等 841 合并；快照无该活动则 3103 单查。
+ * 10912 先于 841 到达时 extra 暂存 pendingExtras，等 841/10904 合并；未知 aid 不主动
+ * 3103 单查（实证：日切推送会带来不可单查的 aid，3103 回 activity_120003 弹「参数错误」）。
  *
  * 铁律：只读订阅推送，不拦截/不改写其它监听者收到的载荷；订阅者回调逐个 try/catch 隔离；
  * 每次 841 整表替换快照，不保留已结束活动。设计取舍与迁移台账见 docs/core/activity-hub.md。
@@ -30,7 +31,7 @@ const CMD_PUSH_ONE_ACTIVITY = 10904;
 const CMD_PUSH_ONE_ACTIVITY_EXTRA = 10912;
 /** @type {number} 两次 841 的最小间隔（防订阅者并发 requestScan 刷屏） */
 const SCAN_MIN_GAP_MS = 2000;
-/** @type {number} 同一活动两次 3103 的最小间隔（多活动同时推送时削峰） */
+/** @type {number} 同一活动两次 3103 的最小间隔（feat 领取后确认等主动重查削峰） */
 const REFRESH_MIN_GAP_MS = 3000;
 
 /**
@@ -181,6 +182,9 @@ export function createActivityHub(o) {
       return false;
     }
     lastScanAt = now;
+    // 本次扫描发起前已在等的 pending：841 仍不含该活动则丢弃（841 是权威全量，
+    // 查不到的 aid 多为不可单查的隐藏活动）。扫描期间新到的 pending 留给下一轮。
+    const pendingBefore = new Set(pendingExtras.keys());
     const myGen = generation;
     const p = (async function () {
       let ret;
@@ -238,6 +242,12 @@ export function createActivityHub(o) {
         next.set(key, a);
       }
       snapshot = next;
+      for (const key of pendingBefore) {
+        if (snapshot.has(key)) continue;
+        if (pendingExtras.delete(key)) {
+          log.debug('pending extra dropped: activity absent from 841. activityId=%s', key);
+        }
+      }
       log.debug(
         'cmd 841 snapshot replaced. activities=%d;pending=%d',
         snapshot.size,
@@ -374,7 +384,6 @@ export function createActivityHub(o) {
     }
     pendingExtras.set(aid, mergeExtra(pendingExtras.get(aid), extra));
     log.debug('push extra pending until snapshot knows activity. activityId=%s', aid);
-    refresh(aid);
   }
 
   /**

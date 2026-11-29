@@ -127,18 +127,9 @@ test('10912 命中快照：合并 extra 并分发', async function () {
   s.detach();
 });
 
-test('10912 未知活动：3103 单查后入快照', async function () {
+test('10912 未知活动：只暂存 pending，不主动 3103 单查', async function () {
   const bus = makeBus();
-  const net = makeNet({
-    841: { ok: true, code: 0, data: { alist: [] } },
-    3103: function (body) {
-      return {
-        ok: true,
-        code: 0,
-        data: { id: body.id, type: 335, showUiType: 'X', extra: { b: 9 } },
-      };
-    },
-  });
+  const net = makeNet({ 841: { ok: true, code: 0, data: { alist: [] } } });
   const hub = createActivityHub({
     getBus: function () {
       return bus;
@@ -152,10 +143,28 @@ test('10912 未知活动：3103 单查后入快照', async function () {
   });
   const detach = hub.attach({ label: 'test' });
   await flush();
+  let kicked = 0;
+  hub.watch(
+    function () {
+      return true;
+    },
+    function () {
+      kicked++;
+    },
+    { label: 'w' },
+  );
   bus.emit('net.10912', { data: { aid: '99', extra: { b: 9 } } });
   await flush();
-  assert.equal(net.calls.filter((c) => c.cmd === 3103).length, 1);
-  assert.equal(hub.get('99').extra.b, 9);
+  assert.equal(net.calls.filter((c) => c.cmd === 3103).length, 0, '未知 aid 不主动单查');
+  assert.equal(hub.stats().pending, 1);
+  assert.equal(hub.get('99'), undefined);
+  // 权威 10904 到达后合并整活动，并带上 pending extra
+  bus.emit('net.10904', {
+    data: { id: '99', type: 335, showUiType: 'X', extra: { a: 1 } },
+  });
+  assert.deepEqual(hub.get('99').extra, { a: 1, b: 9 });
+  assert.equal(hub.stats().pending, 0);
+  assert.equal(kicked, 1);
   detach();
 });
 
@@ -180,11 +189,68 @@ test('10912 先于 841：extra 暂存，下一轮 841 合并', async function ()
   await flush();
   bus.emit('net.10912', { data: { aid: '7', extra: { b: 2 } } });
   await flush();
+  assert.equal(net.calls.filter((c) => c.cmd === 3103).length, 0);
   assert.equal(hub.stats().pending, 1);
   net.responses[841] = { ok: true, code: 0, data: { alist: [{ id: '7', extra: { a: 1 } }] } };
   await hub.scan();
   assert.deepEqual(hub.get('7').extra, { a: 1, b: 2 });
   assert.equal(hub.stats().pending, 0);
+  detach();
+});
+
+test('10912 未知活动：后续 841 仍不含则丢弃 pending', async function () {
+  const bus = makeBus();
+  const net = makeNet({ 841: { ok: true, code: 0, data: { alist: [] } } });
+  const hub = createActivityHub({
+    getBus: function () {
+      return bus;
+    },
+    getNet: function () {
+      return net;
+    },
+    log: quiet,
+    scanMinGapMs: 0,
+    refreshMinGapMs: 0,
+  });
+  const detach = hub.attach({ label: 'test' });
+  await flush();
+  bus.emit('net.10912', { data: { aid: '9', extra: { b: 1 } } });
+  assert.equal(hub.stats().pending, 1);
+  net.responses[841] = { ok: true, code: 0, data: { alist: [{ id: '8' }] } };
+  await hub.scan();
+  assert.equal(hub.stats().pending, 0, '841 权威表无此活动，pending 丢弃');
+  assert.equal(hub.get('9'), undefined);
+  detach();
+});
+
+test('扫描在飞期间新到的 10912 pending 不被本轮 841 丢弃', async function () {
+  const bus = makeBus();
+  const net = makeNet({ 841: { ok: true, code: 0, data: { alist: [] } } });
+  const hub = createActivityHub({
+    getBus: function () {
+      return bus;
+    },
+    getNet: function () {
+      return net;
+    },
+    log: quiet,
+    scanMinGapMs: 0,
+    refreshMinGapMs: 0,
+  });
+  const detach = hub.attach({ label: 'test' });
+  await flush();
+  let resolve841 = null;
+  net.responses[841] = function () {
+    return new Promise(function (resolve) {
+      resolve841 = resolve;
+    });
+  };
+  const p = hub.scan();
+  bus.emit('net.10912', { data: { aid: '9', extra: { b: 1 } } });
+  assert.equal(hub.stats().pending, 1);
+  resolve841({ ok: true, code: 0, data: { alist: [{ id: '8' }] } });
+  await p;
+  assert.equal(hub.stats().pending, 1, '扫描期间新到，留给下一轮');
   detach();
 });
 
