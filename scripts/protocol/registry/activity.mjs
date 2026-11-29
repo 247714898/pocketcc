@@ -669,6 +669,21 @@ export default [
     ],
   },
   {
+    cmd: 9895,
+    dir: 'C2S',
+    note: '26FEB 用户红包查询/领取（REQ_26FEB_RECEIVE_PERSONAL_RED_BAG，sendPBV2，{uuidStr,type}；type=1 查询不耗额度，type=2 领取）',
+    src: '游戏源码 RedBagUser2026Pop.reqInfo / 竞品B server-js.js L26905 RedPacket2026 / dashcam 会话 14179309129759 QUERY 4 发',
+    fields:
+      'req {uuidStr:string,type:1|2} → resp {state,itemId,records[{uid,playerInfo,itemNum,createMs,headFrameId}],sendPlayerInfo,sendHeadFrameId,endMs(Int64 毫秒),reward?}（type=2 成功带 reward）',
+    usages: [
+      {
+        name: 'CMD_PERSONAL_RED_BAG',
+        feat: 'red-bag',
+        file: 'feats/activity/red-bag/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 10029,
     dir: 'S2C',
     note: 'push 发射井个人积分/已领档位刷新',
