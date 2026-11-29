@@ -11,15 +11,19 @@ import { createLog } from '../../../core/log.js';
 import { rejectText } from '../../../core/util.js';
 import { createDrain } from '../../../core/drain.js';
 import { worldMap } from '../../../core/game-api.js';
-import { CMD_GET_WORLD_INFO, SERVER } from '../../../core/map.js';
+import { CMD_GET_WORLD_INFO, SERVER, CITY_POINT_TYPE } from '../../../core/map.js';
 import { SCAN_GRID } from './map-meta.js';
 import { mapStore } from './store.js';
+import { TREASURE_SHIP_POINT_TYPE } from './ship-model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=SCANNER） */
 const log = createLog('SCANNER');
 
 /** @type {number} 901 视口层级（高度）默认值：可被 cfg.viewLevel 覆盖（面板/工具栏 0~4 可调） */
 const VIEW_LEVEL = 1;
+
+/** @type {Set<number>} 地图面板服务的点类型（玩家城池 / 夺宝飞船）；野怪、资源等不显示也不落盘 */
+const KEEP_POINT_TYPES = new Set([CITY_POINT_TYPE, TREASURE_SHIP_POINT_TYPE]);
 
 /** @type {Array<object>} 待扫块队列（drain 逐条 shift） */
 var queue = [];
@@ -111,6 +115,7 @@ export function buildBlockQueue(startBlock) {
 /**
  * 归一并入 901 应答里的点位数组。完整扫描处理 pointList/addPoints/updatePoints；
  * 游戏自行打开地图产生的 901 应答只处理增量两项，避免与扫描器重复刷新全量点。
+ * 只收玩家城池与夺宝飞船：其余类型（野怪/资源等）不入库，列表与地图都不显示。
  * @param {object} data 901 ret.data
  * @param {number} vk 驻留桶
  * @param {number} [rnd] 扫描轮次
@@ -125,7 +130,10 @@ export function ingestWorldInfo(data, vk, rnd, includePointList) {
   if (Array.isArray(data.addPoints)) lists.push(data.addPoints);
   if (Array.isArray(data.updatePoints)) lists.push(data.updatePoints);
   let added = 0;
-  for (const list of lists) for (const p of list) if (mapStore.upsertPoint(p, vk, rnd)) added++;
+  for (const list of lists)
+    for (const p of list)
+      if (KEEP_POINT_TYPES.has(Number(p && p.pointType)) && mapStore.upsertPoint(p, vk, rnd))
+        added++;
   return added;
 }
 
