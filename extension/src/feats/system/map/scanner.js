@@ -103,6 +103,27 @@ export function buildBlockQueue(startBlock) {
 }
 
 /**
+ * 归一并入 901 应答里的点位数组。完整扫描处理 pointList/addPoints/updatePoints；
+ * 游戏自行打开地图产生的 901 应答只处理增量两项，避免与扫描器重复刷新全量点。
+ * @param {object} data 901 ret.data
+ * @param {number} vk 驻留桶
+ * @param {number} [rnd] 扫描轮次
+ * @param {boolean} [includePointList]
+ * @returns {number} 实际写入条数
+ */
+export function ingestWorldInfo(data, vk, rnd, includePointList) {
+  if (typeof data === 'string') data = safeParse(data);
+  if (!data || typeof data !== 'object') return 0;
+  const lists = [];
+  if (includePointList !== false && Array.isArray(data.pointList)) lists.push(data.pointList);
+  if (Array.isArray(data.addPoints)) lists.push(data.addPoints);
+  if (Array.isArray(data.updatePoints)) lists.push(data.updatePoints);
+  let added = 0;
+  for (const list of lists) for (const p of list) if (mapStore.upsertPoint(p, vk, rnd)) added++;
+  return added;
+}
+
+/**
  * 单块处理：发 901 → 解析入库 → 点亮钩子 → 周期落盘。永不 reject（异常吞掉，drain 继续下一块）。
  * @param {object} b 块矩形
  * @returns {Promise<void>}
@@ -156,9 +177,7 @@ async function processBlock(b) {
       curRound = mapStore.beginRound(curK);
     }
   }
-  const list = Array.isArray(data.pointList) ? data.pointList : [];
-  let added = 0;
-  for (const p of list) if (mapStore.upsertPoint(p, curK, curRound)) added++;
+  let added = ingestWorldInfo(data, curK, curRound, true);
   // 行军仅存关键项（marchId 恒字符串，>2^53 禁 Number）
   const marches = Array.isArray(data.marchList) ? data.marchList : [];
   if (marches.length) {

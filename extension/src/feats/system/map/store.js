@@ -20,6 +20,7 @@
 import { createLog } from '../../../core/log.js';
 import { storage } from '../../../core/storage.js';
 import { SERVER, cellToIndex } from '../../../core/map.js';
+import { int64String, shipExtData, TREASURE_SHIP_POINT_TYPE } from './ship-model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=MAPSTORE） */
 const log = createLog('MAPSTORE');
@@ -100,6 +101,27 @@ function extractOwner(p) {
 }
 
 /**
+ * 133 飞船扩展字段归一：marchId 恒字符串，其余只保留推算/展示需要的标量。
+ * @param {object} p
+ * @returns {object|null}
+ */
+function extractShipExt(p) {
+  if (!p || Number(p.pointType) !== TREASURE_SHIP_POINT_TYPE) return null;
+  const src = shipExtData(p);
+  const marchId = int64String(src.marchId != null ? src.marchId : p.id);
+  if (!marchId) return null;
+  return {
+    marchId,
+    fSid: numOrNull(src.fSid),
+    hideEndTime: numOrNull(src.hideEndTime),
+    attack: src.attack == null ? null : !!src.attack,
+    viewState: numOrNull(src.viewState),
+    marchSize: numOrNull(src.marchSize),
+    spId: numOrNull(src.spId),
+  };
+}
+
+/**
  * @typedef {object} TileEntity 单格实体（901 pointList 归一后的最小渲染集）
  * @property {number} cellIndex cellY·cols+cellX（桶内局部键，存键另加 vk 前缀）
  * @property {number} vk 视角桶：采集时视角所在区服号（驻留桶的唯一归属，恒等于 MapStore.loadedVk）
@@ -115,6 +137,8 @@ function extractOwner(p) {
  * @property {?number} power 归属战力（仅玩家城池等有部分）
  * @property {?number} army 玩家城池兵力/军团强度（从 p.armyPower 抽取；非城池为 null）
  * @property {?string} oname 归属玩家显示名
+ * @property {?string} atag 联盟标签（901 p.a_tag；联盟全名由 630 详情按需补全）
+ * @property {?object} ext 133 飞船扩展字段（marchId 字符串/fSid/hideEndTime/attack/viewState/marchSize/spId）
  * @property {number} v 数据版本号（同格重复扫到用于去重）
  * @property {number} [k] 点自身服号（归属判定/跳转 z 参用，跨区城飞过来时 ≠ vk）
  * @property {number} [rnd] 本轮扫描轮次号（仅运行时不落盘；块内清扫据此区分「本轮已重新确认」与陈数据）
@@ -484,6 +508,11 @@ export class MapStore {
       }
     }
     const prev = this.entities.get(key);
+    const prevAtag = prev && prev.atag != null ? prev.atag : null;
+    const tagSrc = p && p.p && p.p.a_tag != null ? p.p.a_tag : p && p.a_tag;
+    const nextAtag = tagSrc != null && tagSrc !== '' ? String(tagSrc) : null;
+    const nextExt = extractShipExt(p);
+    const extChanged = JSON.stringify(prev && prev.ext) !== JSON.stringify(nextExt);
     if (
       prev &&
       prev.v === v &&
@@ -491,12 +520,16 @@ export class MapStore {
       prev.itemId === itemId &&
       prev.level === level &&
       prev.bid === bid &&
-      prev.shield === shield
+      prev.shield === shield &&
+      prevAtag === nextAtag &&
+      !extChanged
     ) {
       if (rnd != null) prev.rnd = rnd; // 同版本去重跳过，但仍算「本轮再确认」，不被块内清扫误删
       return false;
     }
     const own = extractOwner(p);
+    const atag = nextAtag;
+    const ext = nextExt;
     const now = Date.now();
     this.entities.set(key, {
       cellIndex: idx,
@@ -513,6 +546,8 @@ export class MapStore {
       power: own.power,
       army: own.army,
       oname: own.name,
+      atag,
+      ext,
       v,
       k: p.k,
       rnd,
@@ -677,7 +712,8 @@ export class MapStore {
 
   /**
    * 紧凑序列化当前驻留桶：实体拆 x/y/t/it/lv/bd/sd/k/oid/aid/pw/ap/ow/ver 等长数组（比逐对象小一个量级）。
-   * fmt:8 = 单桶档（不再存 vk 列，视角桶由存储键 map.world.ent.<vk> 承载）。
+   * fmt:8 = 单桶档（不再存 vk 列，视角桶由存储键 map.world.ent.<vk> 承载）；
+   * fmt:9 = 额外保存联盟标签 at 与飞船扩展 ex（marchId 字符串），旧 fmt8 缺列降级 null。
    * @returns {object} 可 JSON 化的紧凑对象
    */
   serialize() {
@@ -694,6 +730,8 @@ export class MapStore {
       pw = [],
       ap = [],
       ow = [],
+      at = [],
+      ex = [],
       ver = [];
     for (const e of this.entities.values()) {
       x.push(e.cellX);
@@ -710,9 +748,11 @@ export class MapStore {
       pw.push(e.power == null ? null : e.power);
       ap.push(e.army == null ? null : e.army);
       ow.push(e.oname == null ? null : e.oname);
+      at.push(e.atag == null ? null : e.atag);
+      ex.push(e.ext == null ? null : e.ext);
     }
     return {
-      fmt: 8,
+      fmt: 9,
       cols: this.meta.cols,
       rows: this.meta.rows,
       x,
@@ -728,6 +768,8 @@ export class MapStore {
       pw,
       ap,
       ow,
+      at,
+      ex,
       ver,
     };
   }
@@ -764,6 +806,8 @@ export class MapStore {
       const power = hasOwner ? (d.pw && d.pw[i] != null ? d.pw[i] : null) : null;
       const army = hasOwner && d.ap ? (d.ap[i] == null ? null : d.ap[i]) : null; // 旧档无 ap 列→兵力降级 null（重扫后补齐）
       const oname = hasOwner ? (d.ow && d.ow[i] != null ? d.ow[i] : null) : null;
+      const atag = Array.isArray(d.at) && d.at[i] != null ? String(d.at[i]) : null;
+      const ext = Array.isArray(d.ex) && d.ex[i] && typeof d.ex[i] === 'object' ? d.ex[i] : null;
       const idx = cellToIndex(cellX, cellY, cols);
       this.entities.set(bucket + ':' + idx, {
         cellIndex: idx,
@@ -781,6 +825,8 @@ export class MapStore {
         power,
         army,
         oname,
+        atag,
+        ext,
         v,
       });
     }
