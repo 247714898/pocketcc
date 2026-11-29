@@ -277,12 +277,12 @@ test('地图与表格分隔条按比例调整，并保留表格最小可用高�
     _syncCanvas() {},
   };
   MapOverlay.prototype._applyMapRatio.call(overlay);
-  assert.equal(overlay._wrap.style.height, '574px');
-  assert.equal(attrs['aria-valuenow'], '574');
+  assert.equal(overlay._wrap.style.height, '549px');
+  assert.equal(attrs['aria-valuenow'], '549');
 
   overlay._mapRatio = 1;
   MapOverlay.prototype._applyMapRatio.call(overlay);
-  assert.equal(overlay._wrap.style.height, '740px');
+  assert.equal(overlay._wrap.style.height, '696px');
 
   overlay._mapRatio = 0;
   MapOverlay.prototype._applyMapRatio.call(overlay);
