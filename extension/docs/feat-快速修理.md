@@ -100,7 +100,7 @@
 
 按场地逐层，条件不过即静默（日志带 `reason` 字段定位静默期）。决策拆为纯函数：`model/entries.js` 把三个场地的原始队列投影成「带军种/类型的条目」（`baseWait/baseRepair/csbWait/csbRepair/avaWait/avaRepair`），`venues/base.js·csb.js·ava.js` 各自产动作，`planActions` 只做编排 + 共享预算（`venues/shared.js` 的 `makeBudget`：钻石余额、普通医院道具池、无双道具池）。
 
-1. **基地修理厂（`planBase`）**：修理 = `baseWait` 条目按 `repairBase` 过滤后**一笔 220 全发**（服务器内部先扣免费额度、超出扣材料；不再按材料持有量预算、也不拆免费/资源两批——两批拆分存在「第一批修好 → 回灌遗忘 → 陈旧 push 推回 → 第二批重开修理」的幻影重烧窗口）。
+1. **基地修理厂（`planBase`）**：修理 = `baseWait` 条目按 `repairBase` 过滤后**一笔 220 全发**（服务器内部先扣免费额度、超出扣材料；不再按材料持有量预算、也不拆免费/资源两批——两批拆分存在「第一批修好 → 回灌遗忘 → 陈旧 push 推回 → 第二批重开修理」的幻影重烧窗口）。整批被服务器以「资源不足」拒绝时，按自报 Have/Need（批内成本均一）或 `repair_cost` 保守预算裁剪可负担前缀补发一笔（修正二十一）；只在被拒后触发，首包仍全发。
    加速 = `baseRepair`（state1）所有在修队列；方式按每格 mode 取 `cellSpeedMode(cfg, 'base', arm, tier)`（普通/雷神 × 三军种共 6 档合一）：
    - 全部队列方式一致 → 全量一笔（151 钻石 / 815 道具 `param=null`，道具时间池不浪费）；
    - 两档方式不同 → 逐队列点名（124 `{id,useGold:1}` / 815 `param=队列id`），道具逐队列 ceil 折算的余量浪费只在该场景付。
@@ -142,7 +142,7 @@
 
 `createLog('QUICK-REPAIR')`，全程英文 message：
 
-- `info` = 生命周期 + 可预期业务拒绝（无伤兵/额度耗尽/材料不足/在途），带 `code` + `rejectText(ret)`；
+- `info` = 生命周期 + 可预期业务拒绝（无伤兵/额度耗尽/材料不足/在途），带 `code` + `rejectText(ret)` + `l10n.getNetMsgText` 译文（如 `resource_123001,…` → `译: ResourceNotEnough Have 3551280.0 ,Need 9297946.0`）；
 - `warn` = 真异常（`CODE_NOT_SENT` / 应答畸形 / install 缺符号）；
 - `debug` = 每拍决策细节与 `reason`。
 
@@ -159,6 +159,13 @@
 ---
 
 ## 8. 变更记录
+
+- **2026-11-29 资源不足拒绝后裁剪补发（修正二十一，雷神整批修不动根治）**（dashcam 录制 + 游戏内只读探针定位，用户批准实施）：
+  - 证据：跨服天梯场 `dashcam-rec-20261129T015538-跨服天梯`——49 台 103 级雷神（`repair_cost` `20|400,5|250000`）state0，220 整批 9 次全被 `s=25` 拒绝、零成功。探针译出拒绝串 `resource_123001,49201.0,9297946.0` = `ResourceNotEnough Have {0} ,Need {1}`（**`resource_123001` 是 l10n 文案键，不是资源 id**），最后一次 Have 3,551,280 与 `_oila` 逐位相等 → 缺石油（resId 5）。逐台成本：ThorElements 400（49 台 19,600，持有 1,664,065 富余）/ Oila 250,000（49 台 12,250,000，持有仅 3,551,280=29%）。服务器自报 Need 9,297,946 = 49×189,754（服务端结算价比 `repair_cost` 低约 24.1%），即当时余额本可修 18 台。
+  - 根因：220 原子批 + v5「不做材料预算」+ 被拒后只计 streak 重试不拆批 → 面对「只负担得起一部分」必 0 收益（streak #11 后 120s 慢心跳继续撞，官方 UI 则用 `HospitalArmySelectPopup` 让修可负担子集）。
+  - 修正：① `model/cost.js` 新增纯函数 `parseResourceShort`（`<键>,<have>,<need>` 三段原文解析，Need>Have 非负）、`affordableUnits`（均一批按服务器 Have/Need 线性折算 `floor(C×have/need)`，服务端价权威）、`affordablePrefix`（非均一批按 `repair_cost` 逐台保守贪心，缺持有量→不可判定）；② `index.js` 新增 `retryHealAffordable`——220/1427 批量治疗被拒且命中资源不足形态时，裁剪可负担前缀**补发一笔**（均一批用服务器价、非均一批用客户端价上界），成功按正常成功路径清 streak/登记在途令牌/回灌队列；0 台或成本不可判定则不补发，落回原心跳退避；③ 拒绝日志追加 `l10n.getNetMsgText` 译文。
+  - 边界：只在被拒后触发，首包仍整批全发、不预检持有量、不恢复免费/资源两批拆分（修正十九的幻影窗口防线不动）；每次被拒最多补发一笔，失败即回落通用拒绝路径。
+  - 验证：单测 `parseResourceShort`/`affordableUnits`（实证 49 台→18 台）/`affordablePrefix` 前缀与不可判定用例；prettier/eslint/build+arch 门禁；本场下次心跳预期修 18/49，其余随 Oila 回涨逐拍补修。
 
 - **2026-11-25 v5 每格 select（修理×加速合一）**（用户需求：把 checkbox 矩阵换成每格下拉，精准控制每格的修理与加速）：
   - 面板：三场地「修理范围多选 + 独立加速下拉（基地/无双各 2 个、抢修车间 1 个，共 5 个 speed select）」→ 每场地一个 `matrixselect` 控件（原生 `<table>`，每格一个 select，选项 不维修/普通维修/道具维修/钻石维修）。新增字段类型 `core/ui/field-types/matrixselect.js`（`kind:'box'`，change 写 `map[code]=mode`，标题行带全选/清空按钮）+ `.pc-mmtx-sel` 样式。

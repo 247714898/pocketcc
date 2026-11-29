@@ -72,6 +72,9 @@ const {
   prunePendingConfirmed,
   estimateGold,
   parseRepairCost,
+  parseResourceShort,
+  affordableUnits,
+  affordablePrefix,
   pickSpeedItem,
   itemSpeedParam,
   goldPlannedFor,
@@ -499,6 +502,44 @@ test('parseRepairCost："resId|amt,…" → [{resId,amount}]；非法片段忽�
   assert.deepEqual(parseRepairCost(''), []);
   assert.deepEqual(parseRepairCost(null), []);
   assert.deepEqual(parseRepairCost(123), []);
+});
+
+test('parseResourceShort：<文案键>,<have>,<need> 三段才认，且 Need>Have', () => {
+  assert.deepEqual(parseResourceShort('resource_123001,49201.0,9297946.0'), {
+    have: 49201,
+    need: 9297946,
+  });
+  assert.deepEqual(parseResourceShort('resource_123001, 3551280.0 , 9297946.0'), {
+    have: 3551280,
+    need: 9297946,
+  });
+  assert.equal(parseResourceShort('common_159995'), null);
+  assert.equal(parseResourceShort('{"s":25}'), null);
+  assert.equal(parseResourceShort('resource_123001,10,10'), null);
+  assert.equal(parseResourceShort('resource_123001,-1,10'), null);
+  assert.equal(parseResourceShort('resource_123001,10'), null);
+  assert.equal(parseResourceShort(null), null);
+});
+
+test('affordableUnits：均一批按服务器 Have/Need 线性折算（实证 49 台→18 台）', () => {
+  // 2026-11-29 真机：49 台雷神 Oila Need 9,297,946 / 持有 3,551,280；单价 189,754（19 台超持有）
+  assert.equal(affordableUnits(49, 3551280, 9297946), 18);
+  assert.equal(affordableUnits(49, 189754, 9297946), 1);
+  assert.equal(affordableUnits(49, 0, 9297946), 0);
+  assert.equal(affordableUnits(49, 9297946, 9297946), 49);
+  assert.equal(affordableUnits(3, 100, 0), 0);
+});
+
+test('affordablePrefix：按原顺序累计、全资源装得下才继续；缺持有量→null', () => {
+  const held = { 5: 250000, 20: 1000 };
+  const unit = [
+    { resId: 20, amount: 400 },
+    { resId: 5, amount: 250000 },
+  ];
+  assert.equal(affordablePrefix([unit, unit, unit], held), 1);
+  assert.equal(affordablePrefix([[], [{ resId: 20, amount: 100 }]], held), 2);
+  assert.equal(affordablePrefix([unit], null), null);
+  assert.equal(affordablePrefix([[{ resId: 99, amount: 1 }]], held), null);
 });
 
 test('estimateGold：ceil(秒/60×rate) 至少 1；rate<=0 或 leftSec<=0 返回 0', () => {

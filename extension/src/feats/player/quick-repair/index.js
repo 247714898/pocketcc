@@ -133,7 +133,15 @@ import {
 } from './constants.js';
 // 领域模型（P1 拆出，纯判据无副作用；本文件保留同名导出以满足既有单测口径）
 import { classifyUnit } from './model/classify.js';
-import { estimateGold, estimateAvaGold, speedItemNum, parseRepairCost } from './model/cost.js';
+import {
+  estimateGold,
+  estimateAvaGold,
+  speedItemNum,
+  parseRepairCost,
+  parseResourceShort,
+  affordableUnits,
+  affordablePrefix,
+} from './model/cost.js';
 import { parseQuota } from './model/quota.js';
 import {
   pickAvaMode,
@@ -765,6 +773,25 @@ function isHealBatchCmd(cmd) {
 }
 
 /**
+ * 拒绝串译文（l10n.getNetMsgText 同源，与游戏内 toast 同文案）；不可译/与原文相同返回空串。
+ * 例：`resource_123001,49201.0,9297946.0` → `译: ResourceNotEnough Have 49201.0 ,Need 9297946.0`。
+ * @param {object|null} ret 失败应答
+ * @returns {string} '' 或 `译: <译文>`
+ */
+function rejectTranslation(ret) {
+  var raw = rejectText(ret);
+  if (!raw) return '';
+  var t;
+  try {
+    t = l10n.net(raw);
+  } catch (e) {
+    t = '';
+  }
+  t = String(t || '').trim();
+  return t && t !== String(raw).trim() ? '译: ' + t : '';
+}
+
+/**
  * 治疗/加速成功后，借用游戏官方 sanctioned 的 `UserData.UpdateOrderQueues(respQueues)` 把服务器
  * 权威队列按 id 回灌本地态（源码 `HospitalComponentNew`/`HospitalArmySelectPopup` 与竞品 B
  * `hospitalStart`/`hospitalEnd` 同款）。direct-send 原本不回写客户端 OrderQueues，已治好/已加速的
@@ -793,6 +820,155 @@ function syncLocalQueues(act, ret) {
     log.debug('UpdateOrderQueues sync failed (%s): %s', act.kind, (e && e.message) || e);
     return false;
   }
+}
+
+// ─────────────────────── 资源不足拒绝后的裁剪补发（修正二十一） ───────────────────────
+
+/**
+ * 按去重令牌读本批逐台 `repair_cost`（令牌第二段是 orderId/部队 uuid，现读 UserData 不缓存）。
+ * @param {string[]} tokens 去重令牌（id#orderId#endTime / id#army#et）
+ * @returns {Array<{raw:string, costs:Array<{resId:number,amount:number}>}>|null} 任一不可读返回 null
+ */
+function repairCostsOf(tokens) {
+  var u = userData();
+  if (!u || typeof u.getArmyByArmyUuid !== 'function') return null;
+  var out = [];
+  for (var i = 0; i < tokens.length; i++) {
+    var parts = String(tokens[i]).split('#');
+    var orderId = parts.length >= 2 ? parts[1] : '';
+    var army = null;
+    if (orderId) {
+      try {
+        army = u.getArmyByArmyUuid(orderId);
+      } catch (e) {
+        army = null;
+      }
+    }
+    var d = army && army.Data;
+    if (!d) return null;
+    out.push({ raw: String(d.repair_cost || ''), costs: parseRepairCost(d.repair_cost) });
+  }
+  return out;
+}
+
+/**
+ * 本批各资源持有量（源码 UserData.Resource.getResource 枚举口径）；任一不可判定返回 null。
+ * @param {number[]} resIds 资源 id 集
+ * @returns {Object<string, number>|null}
+ */
+function heldResources(resIds) {
+  var u = userData();
+  if (!u || !u.Resource || typeof u.Resource.getResource !== 'function') return null;
+  var out = Object.create(null);
+  for (var i = 0; i < resIds.length; i++) {
+    var v;
+    try {
+      v = u.Resource.getResource(Number(resIds[i]));
+    } catch (e) {
+      v = null;
+    }
+    if (v == null) return null;
+    v = Number(v);
+    if (!Number.isFinite(v)) return null;
+    out[String(resIds[i])] = v;
+  }
+  return out;
+}
+
+/**
+ * 计算资源不足批的可负担前缀台数：
+ *   - 整批 `repair_cost` 完全相同 → 用服务器自报 Have/Need 线性折算（服务端价权威、含结算折扣）；
+ *   - 成本不一致但都读得到 → 用 repair_cost 逐台保守贪心（客户端价是上界）；
+ *   - 任一台部队对象/资源持有量不可判定 → null（放弃裁剪，保持原整批重试语义）。
+ * @param {number} count 批内台数
+ * @param {string[]} tokens 与实发 id 同序的去重令牌
+ * @param {{have:number, need:number}} short 服务器自报 Have/Need
+ * @returns {number|null} 可负担前缀台数（可能为 0）
+ */
+function trimHealSubset(count, tokens, short) {
+  var per = repairCostsOf(tokens);
+  if (!per || per.length !== count) return null;
+  var same = true;
+  for (var i = 1; i < per.length; i++) {
+    if (per[i].raw !== per[0].raw) {
+      same = false;
+      break;
+    }
+  }
+  if (same && per[0].raw) return affordableUnits(count, short.have, short.need);
+  var resIds = [];
+  for (var a = 0; a < per.length; a++) {
+    for (var b = 0; b < per[a].costs.length; b++) {
+      var rid = per[a].costs[b].resId;
+      if (resIds.indexOf(rid) < 0) resIds.push(rid);
+    }
+  }
+  var held = heldResources(resIds);
+  if (!held) return null;
+  var k = affordablePrefix(
+    per.map(function (e) {
+      return e.costs;
+    }),
+    held,
+  );
+  return k == null ? null : k;
+}
+
+/**
+ * 「资源不足」整批拒绝后的降级：裁剪出可负担前缀、补发一笔（修正二十一）。
+ *   只在 220/1427 批量治疗被拒后触发一次——首包仍整批全发、不预检持有量、不拆免费/资源两批
+ *   （幻影重烧窗口的根因是两批拆分，本路径只在被拒后走，不改变首包语义）。
+ * 均一成本用服务器自报 Have/Need 折算（服务端价权威，比客户端 repair_cost 更贴真实扣费）；
+ * 非均一退回 repair_cost 保守贪心；0 台或读不到成本时不补发，交回通用拒绝处理（心跳退避）。
+ * @param {object} act 已发动作
+ * @param {string[]} sentIds 实发 id
+ * @param {string[]} tokens 与 sentIds 同序去重令牌
+ * @param {object} ret 失败应答
+ * @returns {Promise<string|null>} 'sent' 补发成功 | 'skipped' 已停摆 | null 未裁剪
+ */
+async function retryHealAffordable(act, sentIds, tokens, ret) {
+  var short = parseResourceShort(rejectText(ret));
+  if (!short) return null;
+  var count = sentIds.length;
+  var k = trimHealSubset(count, tokens, short);
+  if (k == null || k <= 0 || k >= count) return null;
+  var subIds = sentIds.slice(0, k);
+  var subTokens = tokens.slice(0, k);
+  var body = Object.assign({}, act.body, { ids: subIds });
+  var one = await net.sendGuarded(act.cmd, body, {
+    onError: function (err) {
+      log.warn('cmd %d trim-retry send threw: %s', act.cmd, err && err.message);
+    },
+  });
+  if (!aliveFn()) return 'skipped';
+  var why = rejectTranslation(ret);
+  if (one && one.ok) {
+    rejectStreak = 0;
+    markPending(act.fp, subTokens);
+    syncLocalQueues(act, one);
+    log.info(
+      '%s sent (trimmed %d/%d after resource-short; have %s, need %s). cmd=%d;body=%s%s',
+      act.label,
+      k,
+      count,
+      short.have,
+      short.need,
+      act.cmd,
+      JSON.stringify(body),
+      why ? ' (' + why + ')' : '',
+    );
+    kick();
+    return 'sent';
+  }
+  log.warn(
+    'cmd %d resource-short trim-retry %d/%d still failed (code=%s;data=%s).',
+    act.cmd,
+    k,
+    count,
+    one ? one.code : CODE_NOT_SENT,
+    (one && rejectText(one)) || '-',
+  );
+  return null;
 }
 
 /**
@@ -877,15 +1053,23 @@ async function execAction(act) {
       log.debug('cmd %d stale-phantom param error (%s); retry on next event.', act.cmd, act.kind);
       return 'rejected';
     }
+    // 资源不足整批拒绝（服务器自报 Have/Need）：裁剪可负担前缀补发一笔（修正二十一）——
+    // 只在被拒后触发一次；0 台可修/成本不可判定则不补发，落回心跳重试。
+    if (isHealBatchCmd(act.cmd) && sentIds && sentIds.length > 1) {
+      var trimmed = await retryHealAffordable(act, sentIds, tokens, ret);
+      if (trimmed) return trimmed;
+    }
     rejectStreak++;
+    var why = rejectTranslation(ret);
     // 其余可预期业务拒绝（无伤兵/额度耗尽/材料不足）：依「全废时钟」不登记抑制，由 kick/心跳自然重试。
     log.info(
-      'cmd %d rejected (%s, streak #%d). code=%s;data=%s',
+      'cmd %d rejected (%s, streak #%d). code=%s;data=%s%s',
       act.cmd,
       act.kind,
       rejectStreak,
       code,
       rejectText(ret) || '-',
+      why ? ' (' + why + ')' : '',
     );
     return 'rejected';
   }
@@ -1355,6 +1539,9 @@ export {
   speedItemNum,
   estimateGold,
   parseRepairCost,
+  parseResourceShort,
+  affordableUnits,
+  affordablePrefix,
   pickSpeedItem,
   itemSpeedParam,
   goldPlannedFor,
