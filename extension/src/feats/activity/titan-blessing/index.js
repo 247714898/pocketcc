@@ -26,11 +26,17 @@
  *   ③ 同一只箱 10 秒内只能点一次 → 消费间隔 1s + 台账一次一派已天然满足。
  *
  * 两链驱动：
- *   主链：13226 → 判本人/判台账/判拉黑 → 坐标现成，直接 902（不再发 9595）；入队即记台账。
+ *   主链：13226 → 判本人/判同箱（坐标+endTime）/判拉黑 → 坐标现成，直接 902（不再发 9595）；入队即记台账。
  *   兜底链：hub 推送且 extra.hasRed → 单槽去重 + 冷却 → 入队 → 9595 查坐标 → 过台账闸 → 902。
  *     保留只为覆盖「脚本启动前联盟已有的箱」；activityId 从 hub 快照锁存（实录 81200400，9595 必需）。
- *   台账清理：13228（箱子消失）推来时按 uuid 精确出队、无 uuid 时按派兵顺序 FIFO 出一条，
- *     兜底 TTL 用 13226 的 endTime 到期自动剔除。这样即便 9595 反复报同一只不可领的箱，也不会重复派。
+ *     主链近期（10s）收过 13226 时不查 9595：13226 与 10904 同簇同秒，箱已被主链派兵锁定，
+ *     9595 必回空（code=3）并触发游戏「当前无可领取的奖励」提示（20261130 实录每簇弹一次）。
+ *   台账口径：以「坐标 + endTime」判同一只箱（13226 无 uuid、13228 有 uuid 无坐标，两侧无法配对）。
+ *     同坐标 endTime 变化即新箱：覆盖台账重新派兵。实测联盟常在刚被领走的旧坐标立刻发新箱，
+ *     只按坐标去重会让新箱被 already-handled 拦死（20261130 录制 48 分钟漏派 22 只，聊天窗有图未派兵）。
+ *   台账清理：13228（箱子消失）推来时按 uuid 精确出队（当前协议下 uuid 分支基本不命中，保留兼容），
+ *     否则按派兵顺序 FIFO 出一条；endTime 到期自动剔除。FIFO 与服务器消失顺序错位只会让某只箱
+ *     少一次重试机会——同坐标新箱由 endTime 代际判据兜底，不会被残留台账拦住。
  *
  * 额度上限：extra.totalNum=本期已领、extra.left=本期剩余可领；left<=0 即本期触顶，置 claimLimitReached 闸门，
  *   主链/兜底链/消费三处一并停派并清空残留队列（否则领满后盟友每发一只箱都会被派出去又被服务器拒 → 死循环刷屏）；
@@ -87,6 +93,9 @@ const LEDGER_FALLBACK_TTL_MS = 6 * 60 * 60 * 1000;
 /** @type {number} 兜底链（9595）两次查箱之间的最小间隔毫秒：活动推送按箱计数，一簇能推 3 条 */
 const FALLBACK_SCAN_COOLDOWN_MS = 5000;
 
+/** @type {number} 主链近期活跃窗口毫秒：距最近一次 13226 入队在此窗内就不查 9595（同簇箱已被主链锁定，必回空并弹提示） */
+const GIFT_FRESH_WINDOW_MS = 10000;
+
 /**
  * 模块内部配置：{ consumeInterval:number(ms) }。消费间隔为内置常量，不在面板暴露。
  * @type {object}
@@ -112,13 +121,13 @@ var detachHub = null;
 /** @type {function():void|null} hub 活动变化退订（pause 释放） */
 var unwatchHub = null;
 
-/** @type {object[]} 待消费的拾取事件队列（pause 保留、恢复续跑）：{src:'gift'|'activity', x?, y?, activityId?} */
+/** @type {object[]} 待消费的拾取事件队列（pause 保留、恢复续跑）：{src:'gift'|'activity', x?, y?, endTime?, activityId?} */
 var queue = [];
 
 /**
- * 坐标台账："x,y" → {uuid:string|null, endTime:number(ms,0=未知), sent:boolean}。
- * 语义 = 「这只箱本会话已处理过，不再重复派」。清理靠 13228（按 uuid 精确，无 uuid 时 FIFO 出队）与 TTL 到期。
- * ⚠️ uuid 是雪花量级（>2^53），只按字符串存，绝不做 Number()。
+ * 坐标台账："x,y" → {endTime:number(ms,0=未知), at:number(入账ms), sent:boolean, sentAt:number(派兵ms)}。
+ * 去重口径 = 「坐标 + endTime 同一只箱」：endTime 变化即新箱，覆盖重派（13226 无 uuid，无法按箱号对齐）。
+ * 清理靠 13228（uuid 精确，无 uuid 时 FIFO 出队）与 endTime 到期。
  * @type {Map<string, object>}
  */
 var ledger = new Map();
@@ -129,7 +138,7 @@ var pendingKeys = [];
 /** @type {Object<string, number>} 坐标键 → 连续被拒次数（达 REJECT_STREAK_BLACKLIST 即转写进 rejected） */
 var rejectStreak = {};
 
-/** @type {Object<string, number>} 坐标键 → 拉黑时刻（连续被拒达阈后本会话不再重派，直到台账项被 13228/TTL 清掉时一并解除） */
+/** @type {Object<string, number>} 坐标键 → 拉黑时刻（连续被拒达阈后本会话不再重派，直到台账项被 13228/TTL/同坐标新箱覆盖时一并解除） */
 var rejected = {};
 
 /** @type {number} 最近一次从 10904 锁存到的活动 id（9595 必需参数；实录 81200400），0=还没见过泰坦祝福推送 */
@@ -140,6 +149,9 @@ var fallbackPending = false;
 
 /** @type {number} 兜底链上次实际查箱的时刻（ms），配合 FALLBACK_SCAN_COOLDOWN_MS 限频 */
 var fallbackScanAt = 0;
+
+/** @type {number} 主链最近一次 13226 入队时刻（ms）：兜底链的“主链活跃”闸门，防每簇白查 9595 弹「无可领取」 */
+var lastGiftAt = 0;
 
 /**
  * @type {boolean} 兜底链启动种子是否已消费：周期 841 快照的通知只在启动后首次入队一次
@@ -200,12 +212,27 @@ function posKey(x, y) {
 }
 
 /**
- * 台账是否已含该坐标（已派过/已领/已拉黑）
+ * 台账是否已含该坐标（兜底链 9595 专用：查回坐标无 endTime，只能按坐标保守拦截）
  * @param {string} key
  * @returns {boolean}
  */
 function seenPos(key) {
   return ledger.has(key);
+}
+
+/**
+ * 主链判重：该坐标台账里是否就是这只箱（坐标 + endTime 双匹配）。
+ * 13226 无 uuid、13228 有 uuid 无坐标，只能拿 endTime 当代际号：同箱重推 endTime 不变，新箱必递增。
+ * 任一侧缺 endTime 时无法判代际，按同箱保守拦截（退化为旧坐标去重口径）。
+ * @param {string} key
+ * @param {number} endTime 本次 13226 的 endTime（0=未知）
+ * @returns {boolean}
+ */
+function isSameBox(key, endTime) {
+  var rec = ledger.get(key);
+  if (!rec) return false;
+  if (!endTime || !rec.endTime) return true;
+  return rec.endTime === endTime;
 }
 
 /**
@@ -233,25 +260,36 @@ function purgeLedger() {
 }
 
 /**
- * 记入台账并登记待消失队列（主链入队时就调，让后续重复推送/兜底链查回同一坐标能被立即拦住）
+ * 记入台账并登记待消失队列（主链入队时就调，让后续重复推送/兜底链查回同一坐标能被立即拦住）。
+ * endTime 与台账不同 = 同坐标新箱：重置 sent 标记（新箱还没派过），旧箱的连拒计数由调用方清理。
  * @param {string} key "x,y"
  * @param {number} endTime 箱到期毫秒时间戳（13226 的 endTime；未知传 0）
- * @param {boolean} sent 是否已派过兵（派兵后置真，仅供日志与 FIFO 优先级参考）
+ * @param {boolean} sent 本次是否刚派过兵（派兵后置真，供日志与 FIFO 优先级参考）
  * @returns {void}
  */
 function markLedger(key, endTime, sent) {
-  var rec = ledger.get(key) || {};
-  rec.endTime = endTime > 0 ? endTime : rec.endTime || 0;
-  rec.at = rec.at || Date.now();
-  if (sent) rec.sent = true;
-  ledger.set(key, rec);
+  var rec = ledger.get(key);
+  if (!rec) {
+    rec = { endTime: 0, at: Date.now(), sent: false, sentAt: 0 };
+    ledger.set(key, rec);
+  }
+  if (endTime > 0 && rec.endTime > 0 && endTime !== rec.endTime) {
+    rec.sent = false;
+    rec.sentAt = 0;
+  }
+  if (endTime > 0) rec.endTime = endTime;
+  if (sent) {
+    rec.sent = true;
+    rec.sentAt = Date.now();
+  }
   if (pendingKeys.indexOf(key) < 0) pendingKeys.push(key);
 }
 
 /**
- * 13228 到账的清理：uuid 已知就精确删，未知按最早入队的已派坐标 FIFO 出一条。
- * 泰坦祝福的箱一次只会被一只行军领走，我们的派兵顺序与服务器消失顺序实践中一致；
- * 错位只会让某只箱少一次重试机会，TTL 与下一条推送都会自愈，不影响正确性。
+ * 13228 到账的清理：uuid 已知就精确删；未知按最早入队的坐标 FIFO 出一条。
+ * ⚠️ 13226 无 uuid，台账项的 uuid 恒未知，uuid 精确分支实际不会命中（保留兼容）；
+ * FIFO 顺序与服务器消失顺序会错位（盟友领走/到期都推 13228），错位只会让某只箱少一次重试机会，
+ * 同坐标新箱由 isSameBox 的 endTime 代际判据兜底，不会被残留台账拦住。
  * @param {string} uuid 箱子唯一标识（字符串，勿转数字）
  * @returns {void}
  */
@@ -347,8 +385,9 @@ function onActivityChange(activity, reason) {
 
 /**
  * 13226 新箱广播入口（主链）：坐标与发送人都在载荷里，判完直接入队，省掉一次 9595。
- * 两道闸：本人发的箱 → 丢（实录证实自己发的也推给自己，不拦就是 902 被拒死循环）；台账已有该坐标 → 丢。
- * 入队即记台账（不等到派兵）：同一坐标紧随其后的重复推送、以及兜底链 9595 查回同一只箱，都会被这道闸拦住。
+ * 两道闸：本人发的箱 → 丢（实录证实自己发的也推给自己，不拦就是 902 被拒死循环）；
+ * 台账里同坐标同 endTime 的箱 → 丢（重推）。同坐标但 endTime 变化 = 新箱：覆盖台账重新入队，
+ * 并清掉旧箱的连拒计数（新箱重新给满重试预算）；否则已领走的旧坐标再发箱会被台账永久拦死。
  * @param {object} ev net 事件，ev.data={uid:string, playerInfo:string, x, y, endTime:ms}
  */
 function onGiftPush(ev) {
@@ -361,24 +400,32 @@ function onGiftPush(ev) {
   if (claimLimitReached) return;
 
   var key = posKey(d.x, d.y);
+  var endTime = d.endTime > 0 ? d.endTime : 0;
   // 两侧都 String()：推送里 uid 是字符串，getUid() 也是字符串口径；切勿用 gameData.myPid()（Number 会丢精度）
   if (String(d.uid) === myUid()) {
     log.debug('gift skip. reason=self; key=%s;uid=%s', key, d.uid);
     return;
   }
-  if (seenPos(key)) {
-    log.debug('gift skip. reason=already-handled; key=%s', key);
+  if (isSameBox(key, endTime)) {
+    log.debug('gift skip. reason=already-handled; key=%s;endTime=%s', key, endTime);
     return;
   }
-  // 被服务器连拒达阈的坐标本会话不再重派（防字段口径意外退化成刷屏）
-  if (rejected[key]) {
-    log.debug('gift skip. reason=blacklisted; key=%s', key);
-    return;
+  if (ledger.has(key)) {
+    var prev = ledger.get(key);
+    delete rejectStreak[key];
+    delete rejected[key];
+    log.debug(
+      'gift new box supersedes old. key=%s;endTime=%s;prevEndTime=%s',
+      key,
+      endTime,
+      prev.endTime,
+    );
   }
 
-  markLedger(key, d.endTime > 0 ? d.endTime : 0, false);
+  markLedger(key, endTime, false);
+  lastGiftAt = Date.now();
   log.debug('gift push received (main), enqueue. key=%s;from=%s', key, d.uid);
-  queue.push({ src: 'gift', x: d.x | 0, y: d.y | 0 });
+  queue.push({ src: 'gift', x: d.x | 0, y: d.y | 0, endTime: endTime });
   kick();
 }
 
@@ -448,7 +495,7 @@ function configure(partial) {
 
 /**
  * 单条拾取流程（drain 的 process）：主链直接用坐标派兵；兜底链先 9595 查坐标再派。永不 reject
- * @param {object} ev 入队事件 {src:'gift'|'activity', x?, y?}
+ * @param {object} ev 入队事件 {src:'gift'|'activity', x?, y?, endTime?}
  * @returns {Promise<void>}
  */
 async function pickUpFlow(ev) {
@@ -463,6 +510,16 @@ async function pickUpFlow(ev) {
     key = posKey(ev.x, ev.y);
     var rec = ledger.get(key);
     endTime = (rec && rec.endTime) || 0;
+    // 该坐标已被后来的新箱覆盖（旧事件还在队里）：作废旧事件，由新箱事件负责，避免拿旧代际白派
+    if (ev.endTime > 0 && endTime > 0 && ev.endTime !== endTime) {
+      log.debug(
+        'pick up skip. reason=superseded; key=%s;evEnd=%s;boxEnd=%s',
+        key,
+        ev.endTime,
+        endTime,
+      );
+      return;
+    }
     if (rejected[key]) {
       log.debug('pick up skip. reason=blacklisted; key=%s', key);
       return;
@@ -471,6 +528,13 @@ async function pickUpFlow(ev) {
     // 兜底链：本簇新箱已由主链处理时，9595 查回的坐标会被下面的台账闸拦住（不派、不刷屏）
     fallbackPending = false;
     fallbackScanAt = Date.now();
+    // 主链近期（GIFT_FRESH_WINDOW_MS）刚收到 13226：本簇箱已被主链派兵锁定（13226 与 10904 同簇同秒），
+    // 9595 只会查到被锁定的箱或空；空应答 code=3 会触发游戏「当前无可领取的奖励」提示 → 直接跳过。
+    // 13226 丢失时 lastGiftAt 自然过期，兜底能力保留（启动前已有的箱仍由快照种子覆盖）。
+    if (Date.now() - lastGiftAt < GIFT_FRESH_WINDOW_MS) {
+      log.debug('find box skip. reason=gift-fresh; since=%dms', Date.now() - lastGiftAt);
+      return;
+    }
     if (!activityId) {
       log.debug('find box skip. reason=no-activity-id');
       return;
@@ -781,6 +845,7 @@ function run(ctx) {
   rejected = {};
   fallbackPending = false;
   fallbackScanAt = 0;
+  lastGiftAt = 0;
   fallbackSeedDone = false;
   claimLimitReached = false;
   periodLeft = null;
