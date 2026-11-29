@@ -142,7 +142,7 @@ function extractShipExt(p) {
  * @property {number} v 数据版本号（同格重复扫到用于去重）
  * @property {number} [k] 点自身服号（归属判定/跳转 z 参用，跨区城飞过来时 ≠ vk）
  * @property {number} [rnd] 本轮扫描轮次号（仅运行时不落盘；块内清扫据此区分「本轮已重新确认」与陈数据）
- * @property {number} [ts] 最近一次写入时间戳 ms（仅运行时不落盘；列表排序/新点闪烁用）
+ * @property {number} [ts] 最近一次 901 确认时间戳 ms（133 飞船经 tt 列落盘，其余类型仅记录写入时刻；飞船列表按它做 5 分钟老化）
  * @property {*} [id] 实体唯一 id（多格建筑归并用，>2^53 可能已在 JSON.parse 丢精度，仅尽力保留）
  */
 
@@ -549,6 +549,12 @@ export class MapStore {
       !extChanged
     ) {
       if (rnd != null) prev.rnd = rnd; // 同版本去重跳过，但仍算「本轮再确认」，不被块内清扫误删
+      // 飞船的 ts 语义是「最后一次 901 确认」：字段没变也要刷新，列表 5 分钟老化不能把活船误判为残留。
+      if (prev.pointType === TREASURE_SHIP_POINT_TYPE) {
+        prev.ts = Date.now();
+        this._dirtyBuckets.add(String(bucket));
+        this.dirty = true;
+      }
       return false;
     }
     const own = extractOwner(p);
@@ -736,6 +742,28 @@ export class MapStore {
   }
 
   /**
+   * 删除驻留桶某格实体（服务器已权威宣告不存在的残留点收口；只动本地缓存，不改游戏态）。
+   * @param {number} vk 视角桶服号
+   * @param {number} cellX
+   * @param {number} cellY
+   * @returns {boolean} 是否删除
+   */
+  removePoint(vk, cellX, cellY) {
+    if (this.loadedVk !== (vk | 0)) return false;
+    const y = cellY | 0;
+    const x = cellX | 0;
+    const row = this._rows.get(y);
+    const key = row && row.get(x);
+    if (key == null) return false;
+    this.entities.delete(key);
+    row.delete(x);
+    if (!row.size) this._rows.delete(y);
+    this.dirty = true;
+    this._dirtyBuckets.add(String(vk));
+    return true;
+  }
+
+  /**
    * 读取驻留桶矩形内的实体引用（只读，不复制实体）。供扫描块级列表更新与地图视口裁剪共用。
    * 复杂度只随覆盖格数增长，不随整桶实体数增长。
    * @param {number} vk 视角桶
@@ -782,7 +810,8 @@ export class MapStore {
   /**
    * 紧凑序列化当前驻留桶：实体拆 x/y/t/it/lv/bd/sd/k/oid/aid/pw/ap/ow/ver 等长数组（比逐对象小一个量级）。
    * fmt:8 = 单桶档（不再存 vk 列，视角桶由存储键 map.world.ent.<vk> 承载）；
-   * fmt:9 = 额外保存联盟标签 at 与飞船扩展 ex（marchId 字符串），旧 fmt8 缺列降级 null。
+   * fmt:9 = 额外保存联盟标签 at 与飞船扩展 ex（marchId 字符串），旧 fmt8 缺列降级 null；
+   * fmt:10 = 飞船（133）额外保存 ts 到 tt 列：列表判活在重启后仍须有效，缺失列时读回按桶索引 ts 兜底。
    * @returns {object} 可 JSON 化的紧凑对象
    */
   serialize() {
@@ -801,7 +830,8 @@ export class MapStore {
       ow = [],
       at = [],
       ex = [],
-      ver = [];
+      ver = [],
+      tt = [];
     for (const e of this.entities.values()) {
       x.push(e.cellX);
       y.push(e.cellY);
@@ -819,9 +849,11 @@ export class MapStore {
       ow.push(e.oname == null ? null : e.oname);
       at.push(e.atag == null ? null : e.atag);
       ex.push(e.ext == null ? null : e.ext);
+      // 只有飞船点需要跨重启判活；普通城池/资源点不写时间，避免整桶体积翻倍。
+      tt.push(e.pointType === TREASURE_SHIP_POINT_TYPE ? e.ts || 0 : 0);
     }
     return {
-      fmt: 9,
+      fmt: 10,
       cols: this.meta.cols,
       rows: this.meta.rows,
       x,
@@ -840,6 +872,7 @@ export class MapStore {
       at,
       ex,
       ver,
+      tt,
     };
   }
 
@@ -855,6 +888,9 @@ export class MapStore {
     const bucket = vk | 0;
     const cols = d.cols || this.meta.cols;
     const hasAttr = Array.isArray(d.it) || Array.isArray(d.lv);
+    const hasTt = Array.isArray(d.tt);
+    // 旧档缺 tt 列：飞船按桶索引的最后落盘时刻兜底，让 5 分钟老化在升级后立即生效。
+    const bucketTs = Number((this.meta.buckets[String(bucket)] || {}).ts) || 0;
     const hasOwner = Array.isArray(d.oid);
     const hasBid = Array.isArray(d.bd);
     const hasShield = Array.isArray(d.sd);
@@ -880,6 +916,8 @@ export class MapStore {
       const ext = Array.isArray(d.ex) && d.ex[i] && typeof d.ex[i] === 'object' ? d.ex[i] : null;
       const idx = cellToIndex(cellX, cellY, cols);
       const key = bucket + ':' + idx;
+      const ts =
+        hasTt && d.tt[i] ? Number(d.tt[i]) : pointType === TREASURE_SHIP_POINT_TYPE ? bucketTs : 0;
       this._indexEntity(cellX, cellY, key);
       this.entities.set(key, {
         cellIndex: idx,
@@ -900,6 +938,7 @@ export class MapStore {
         atag,
         ext,
         v,
+        ts,
       });
     }
   }

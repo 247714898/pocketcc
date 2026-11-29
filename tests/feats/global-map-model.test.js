@@ -1,4 +1,4 @@
-// 全局地图 A/B 表格的领域模型回归：雪花 ID、外来船判据、轮次区间、133/157 拆分与 fmt 9 持久化。
+// 全局地图 A/B 表格的领域模型回归：雪花 ID、外来船判据、133/157 拆分与 fmt 10 持久化。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -7,9 +7,6 @@ import {
   int64String,
   decodeShipStartMs,
   isIncomingLocalShip,
-  estimateRoundRange,
-  deriveFieldDurationSeconds,
-  formatRoundRange,
 } from '../../extension/src/feats/system/map/ship-model.js';
 import {
   normalizeSubs,
@@ -45,41 +42,6 @@ test('外来本区飞船必须同时满足 133、k=本服、fSid 外服', () => 
   assert.equal(isIncomingLocalShip({ ...point, m: { marchId: SHIP_ID, fSid: 4030 } }, 4402), true);
 });
 
-test('轮次按 Δ1=90s、D=38/50/61 给出快慢区间并钳制在 1~10', () => {
-  const start = decodeShipStartMs(SHIP_ID);
-  const first = estimateRoundRange(start, start + 90 * 1000);
-  assert.deepEqual([first.lo, first.mid, first.hi], [1, 1, 1]);
-  const mid = estimateRoundRange(start, start + (90 + 50 * 3) * 1000);
-  assert.deepEqual([mid.lo, mid.mid, mid.hi], [3, 4, 4]);
-  assert.ok(mid.lo <= mid.mid && mid.mid <= mid.hi);
-  const late = estimateRoundRange(start, start + 3600 * 1000);
-  assert.deepEqual([late.lo, late.mid, late.hi], [10, 10, 10]);
-});
-
-test('21379 死亡轮次反解 D，并用该场节奏收窄后续推算', () => {
-  const start = decodeShipStartMs(SHIP_ID);
-  const d = deriveFieldDurationSeconds(start, start + (90 + 50 * 3.5) * 1000, 4);
-  assert.ok(Math.abs(d - 50) < 1e-9);
-  assert.equal(deriveFieldDurationSeconds(start, start, 0), 0);
-  const range = estimateRoundRange(start, start + (90 + 245) * 1000, { fieldDurationSeconds: d });
-  assert.equal(range.calibrated, true);
-  assert.ok(range.lo <= range.mid && range.mid <= range.hi);
-  assert.equal(
-    formatRoundRange(range, 0),
-    range.lo === range.hi ? `第 ${range.mid} 轮` : `第 ${range.lo}~${range.hi} 轮`,
-  );
-  assert.equal(formatRoundRange(range, 4), '第 4 轮');
-});
-
-test('hideEndTime 校正中档并触发终局提示', () => {
-  const start = decodeShipStartMs(SHIP_ID);
-  const hideEnd = start + 600 * 1000;
-  const range = estimateRoundRange(start, hideEnd - 60 * 1000, { hideEndMs: hideEnd });
-  assert.equal(range.endingSoon, true);
-  assert.equal(range.remainingMs, 60 * 1000);
-  assert.equal(range.mid, 9);
-});
-
 test('133/157 拆分，旧 p_treasure 偏好迁移为两个独立开关', () => {
   assert.deepEqual(normalizeSubs(['p_treasure']), ['p_treasure_ship', 'p_sea_treasure']);
   assert.deepEqual(normalizeSubs(['p_treasure_ship', 'bad-key']), ['p_treasure_ship']);
@@ -98,7 +60,7 @@ test('落单敌人：100 级、有主野外、非本人非本盟、距群体定�
   assert.equal(isSoloEnemy(e, { selfPid: 1, selfAid: 2 }, null), false);
 });
 
-test('fmt 9 持久化保留联盟 tag 与字符串飞船 ID，并兼容读取 fmt 8', async () => {
+test('fmt 10 持久化保留联盟 tag、字符串飞船 ID 与飞船最后确认时间，并兼容旧 fmt', async () => {
   globalThis.window = { addEventListener() {} };
   const { MapStore } = await import('../../extension/src/feats/system/map/store.js');
   const store = new MapStore();
@@ -126,7 +88,12 @@ test('fmt 9 持久化保留联盟 tag 与字符串飞船 ID，并兼容读取 fm
     4402,
   );
   const saved = store.serialize();
-  assert.equal(saved.fmt, 9);
+  assert.equal(saved.fmt, 10);
+  // 只有 133 写 tt 列：飞船跨重启仍能按最后确认时间做 5 分钟老化。
+  const savedShipIdx = saved.t.indexOf(133);
+  const savedCityIdx = saved.t.indexOf(1);
+  assert.ok(saved.tt[savedShipIdx] > 0);
+  assert.equal(saved.tt[savedCityIdx], 0);
   const restored = new MapStore();
   restored.loadedVk = 4402;
   restored.deserialize(saved, 4402);
@@ -134,14 +101,41 @@ test('fmt 9 持久化保留联盟 tag 与字符串飞船 ID，并兼容读取 fm
   const city = Array.from(restored.entities.values()).find((e) => e.pointType === 1);
   assert.equal(ship.ext.marchId, SHIP_ID);
   assert.equal(ship.ext.fSid, 4030);
+  assert.equal(ship.ts, saved.tt[savedShipIdx]);
   assert.equal(city.atag, 'HIOI');
 
   const legacy = new MapStore();
   legacy.loadedVk = 4402;
-  legacy.deserialize({ ...saved, fmt: 8, at: undefined, ex: undefined }, 4402);
+  legacy.meta.buckets = { 4402: { ts: 1795836000000 } };
+  legacy.deserialize({ ...saved, fmt: 8, at: undefined, ex: undefined, tt: undefined }, 4402);
   const legacyCity = Array.from(legacy.entities.values()).find((e) => e.pointType === 1);
+  const legacyShip = Array.from(legacy.entities.values()).find((e) => e.pointType === 133);
   assert.equal(legacyCity.atag, null);
-  assert.equal(Array.from(legacy.entities.values()).find((e) => e.pointType === 133).ext, null);
+  assert.equal(legacyShip.ext, null);
+  // 旧档缺 tt：飞船按桶索引的最后落盘时刻兜底，升级后立即恢复老化能力。
+  assert.equal(legacyShip.ts, 1795836000000);
+});
+
+test('133 同版本重复确认也刷新最后确认时间，活船不会被 5 分钟老化误删', async () => {
+  globalThis.window = { addEventListener() {} };
+  const { MapStore } = await import('../../extension/src/feats/system/map/store.js');
+  const store = new MapStore();
+  store.loadedVk = 4402;
+  const point = {
+    x: 70,
+    y: 528,
+    k: 4402,
+    pointType: 133,
+    v: 1,
+    extData: { marchId: SHIP_ID, fSid: 4030 },
+  };
+  store.upsertPoint(point, 4402, 1);
+  const first = Array.from(store.entities.values())[0].ts;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(store.upsertPoint({ ...point }, 4402, 2), false);
+  const second = Array.from(store.entities.values())[0].ts;
+  assert.ok(second > first, `first=${first}, second=${second}`);
+  assert.equal(Array.from(store.entities.values())[0].rnd, 2);
 });
 
 test('夺宝页取消 8 秒自动轮询，只在主动扫描或游戏自发应答时更新', () => {
@@ -335,8 +329,66 @@ test('MapIntel 外来船 marchSize 为 0 时按 7571 infos 名单计算真实人
     onChange() {},
   });
   intel.ensureShips([{ id: SHIP_ID }], 4402);
+  // 7571 应答即入缓存（7578 串行延后，不影响人数）。
   await new Promise((resolve) => setTimeout(resolve, 160));
   assert.equal(intel.ship(SHIP_ID).detail.memberCount, 2);
+});
+
+test('MapIntel 7571 业务拒绝时不再追问 7578，并通知本地收口', async () => {
+  const { MapIntel } = await import('../../extension/src/feats/system/map/map-intel.js');
+  const sent = [];
+  const gone = [];
+  const intel = new MapIntel({
+    sendGuarded: async (cmd) => {
+      sent.push(cmd);
+      // 服务器对已消失的船返回 header.s=3；Ok 为 false 且无 data。
+      return {
+        ok: false,
+        reason: 'cs_treasure394',
+        data: { header: { s: 3, d: 'cs_treasure394' } },
+      };
+    },
+    onChange() {},
+    onShipGone: (id) => gone.push(id),
+  });
+  intel.ensureShips([{ id: SHIP_ID }], 4402);
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.deepEqual(sent, [7571]);
+  assert.equal(intel.ship(SHIP_ID), null);
+  assert.equal(intel.isGone(SHIP_ID), true);
+  assert.deepEqual(gone, [SHIP_ID]);
+  // 已判死的船在本会话内永不再查（扫图反复刷新也不会重撞业务拒绝）。
+  intel.ensureShips([{ id: SHIP_ID }], 4402);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(sent, [7571]);
+});
+
+test('MapIntel 7571 成功先入缓存，7578 迟迟未归也保留人数', async () => {
+  const { MapIntel } = await import('../../extension/src/feats/system/map/map-intel.js');
+  const intel = new MapIntel({
+    sendGuarded: async (cmd) => {
+      if (cmd === 7571) {
+        return {
+          ok: true,
+          data: {
+            crossTreasurePointInfo: {
+              mainUid: '42',
+              infos: [{ uid: '42', playerInfo: JSON.stringify({ username: '玩家甲' }) }],
+              marchSize: 0,
+            },
+          },
+        };
+      }
+      // 7578 永不应答：不能拖住 7571 已到的人数/船名。
+      return new Promise(() => {});
+    },
+    onChange() {},
+  });
+  intel.ensureShips([{ id: SHIP_ID }], 4402);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const rec = intel.ship(SHIP_ID);
+  assert.ok(rec && rec.detail);
+  assert.equal(rec.detail.memberCount, 1);
 });
 
 test('MapIntel 合并连续详情通知，reset 取消待发刷新', async () => {
@@ -925,4 +977,96 @@ test('组合排序按主键→次键依次比较', async () => {
     sorted.map((r) => r.name + r.level),
     ['a95', 'a90', 'b90'],
   );
+});
+
+test('飞船详情 7578 只用 type=1，且与 7571 串行间隔发送', () => {
+  const intel = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-intel.js', import.meta.url),
+    'utf8',
+  );
+  // 7578 type=1 是游戏队伍详情面板同款（成员列表）；type=2 是拦截列表，不适用于任意船。
+  assert.match(intel, /const SHIP_MARCHES_CMD = 7578;/);
+  assert.match(intel, /crossTreasureGetMarchInfos: \{ treasureId: bits\.int64\(id\), type: 1 \}/);
+  assert.doesNotMatch(intel, /type:\s*2/);
+  // 7571 与 7578 同毫秒并发曾触发服务器断连：必须先 7571、隔 SHIP_MARCH_DELAY_MS 再 7578。
+  const infoAt = intel.indexOf('SHIP_INFO_CMD,');
+  const marchAt = intel.indexOf('SHIP_MARCHES_CMD,');
+  assert.ok(infoAt >= 0 && marchAt > infoAt);
+  assert.match(intel, /await delay\(SHIP_MARCH_DELAY_MS\);/);
+});
+
+test('扫描期间发布列表会合并 7571 详情，人数不吃旧缓存', () => {
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/global-map.js', import.meta.url),
+    'utf8',
+  );
+  const publish = src.slice(src.indexOf('function publishList('));
+  assert.match(publish, /applyShipDetail\(row\);/);
+});
+
+test('夺宝列表在人数前展示队伍总兵力，成员名单默认收起可展开', () => {
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  const troopsIdx = src.indexOf("label: '队伍总兵力'");
+  const membersIdx = src.indexOf("label: '人数'");
+  assert.ok(troopsIdx >= 0 && membersIdx > troopsIdx);
+  // 默认收起：展开集合初始为空，成员 sub 行仅对该 id 展开时渲染。
+  assert.match(src, /this\._expandedShips = new Set\(\);/);
+  assert.match(src, /this\._expandedShips\.has\(String\(it\.id\)\)/);
+  assert.match(src, /data-shipexp=/);
+  assert.match(src, /const expanded = this\._expandedShips\.has\(String\(it\.id\)\);/);
+});
+
+test('901 不再推送的夺宝船按最后更新时间老化，不从列表与详情查询里复活', () => {
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/global-map.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(src, /const SHIP_STALE_MS = 5 \* 60 \* 1000;/);
+  const shipRow = src.slice(src.indexOf('function shipRow('));
+  assert.match(shipRow, /env\.now - e\.ts > SHIP_STALE_MS\) return null;/);
+  assert.match(shipRow, /ensureIntel\(\)\.isGone\(id\)\) return null;/);
+  const publish = src.slice(
+    src.indexOf('function publishList('),
+    src.indexOf('function refreshList('),
+  );
+  assert.match(publish, /mapStore\.pointAt\(Number\(row\.k\) \|\| env\.vk, row\.cx, row\.cy\)/);
+  assert.match(publish, /listShips\.delete\(key\);/);
+  // 7571 判死即删列表行 + 驻留桶实体，画布同步清幽灵点位。
+  assert.match(src, /onShipGone: \(id\) => dropGoneShip\(id\)/);
+  const drop = src.slice(
+    src.indexOf('function dropGoneShip('),
+    src.indexOf('function refreshList('),
+  );
+  assert.match(drop, /mapStore\.removePoint\(/);
+  assert.match(drop, /listShips\.delete\(key\)/);
+  assert.match(drop, /markEntitiesDirty\(\)/);
+});
+
+test('夺宝列表不再展示轮次，轮次推算代码与 21379 订阅已移除', () => {
+  const read = (name) =>
+    readFileSync(new URL(`../../extension/src/feats/system/map/${name}`, import.meta.url), 'utf8');
+  const overlay = read('map-overlay.js');
+  const model = read('ship-model.js');
+  const globalMap = read('global-map.js');
+  const intel = read('map-intel.js');
+  assert.equal(overlay.includes('roundMid'), false);
+  assert.equal(overlay.includes('roundText'), false);
+  assert.equal(overlay.includes('pcg-round'), false);
+  assert.equal(overlay.includes('回合'), false);
+  for (const name of [
+    'estimateRoundRange',
+    'deriveFieldDurationSeconds',
+    'formatRoundRange',
+    'ROUND_DURATION_SECONDS',
+    'MAX_ROUND',
+  ]) {
+    assert.equal(model.includes(name), false, name);
+  }
+  assert.equal(globalMap.includes('applyShipTiming'), false);
+  assert.equal(globalMap.includes('ctx.on.push(21379'), false);
+  assert.equal(intel.includes('applyRewardPush'), false);
+  assert.equal(intel.includes('fieldDurationPrior'), false);
 });

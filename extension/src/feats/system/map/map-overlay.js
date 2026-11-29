@@ -69,8 +69,8 @@ const PLAYER_COLS = [
 ];
 const SHIP_COLS = [
   { key: 'name', label: '飞船名称', width: 390, type: 'text' },
+  { key: 'troopsTotal', label: '队伍总兵力', width: 130, type: 'number', align: 'right' },
   { key: 'members', label: '人数', width: 100, type: 'number', align: 'right' },
-  { key: 'roundMid', label: '回合', width: 100, type: 'number', align: 'right' },
   { key: 'departAt', label: '出发时长', width: 140, type: 'number', align: 'right' },
   { key: 'coord', label: '定位', width: 150, type: 'text', align: 'right' },
 ];
@@ -231,7 +231,6 @@ const CSS = `
   .pcg-uid{color:#8fa0b5;font-variant-numeric:tabular-nums;}
   .pcg-sub{display:flex;flex-wrap:wrap;gap:2px 8px;margin-top:2px;color:#8fa0b5;font-size:10px;line-height:1.35;white-space:normal;}
   .pcg-sub span{overflow:hidden;text-overflow:ellipsis;max-width:100%;}
-  .pcg-round.soon{color:#ffb35c;}
   .pcg-coord{border:none;background:transparent;color:#7db8ff;font:inherit;font-size:11px;padding:0;cursor:pointer;text-decoration:underline;
     text-decoration-color:rgba(125,184,255,.35);text-underline-offset:2px;font-variant-numeric:tabular-nums;}
   .pcg-coord:hover{color:#b5d7ff;text-decoration-color:currentColor;}
@@ -370,6 +369,8 @@ const CSS = `
   .pcg-namewrap{min-width:0;}
   .pcg-player-namewrap{display:flex;align-items:center;gap:5px;min-width:0;}
   .pcg-name{color:var(--text);font-weight:600;}
+  .pcg-shipexp{flex:0 0 auto;display:grid;width:16px;height:16px;padding:0;place-items:center;border:0;border-radius:4px;background:transparent;color:var(--text-3);font-size:10px;line-height:1;cursor:pointer;}
+  .pcg-shipexp:hover{color:var(--gold);background:var(--gold-bg);}
   .pcg-player-namewrap .pcg-name{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .pcg-level{display:inline-block;flex:0 0 auto;margin-left:0;padding:0 4px;border-radius:4px;color:var(--blue);background:var(--blue-bg);font-size:9px;font-weight:500;vertical-align:1px;}
   .pcg-uid{color:var(--text-3);}
@@ -381,7 +382,6 @@ const CSS = `
     color:var(--text);background:var(--panel);font-size:10.5px;text-decoration:none;font-variant-numeric:tabular-nums;}
   .pcg-coord svg{width:11px;height:11px;color:var(--blue);}
   .pcg-coord:hover{border-color:#3d5c84;background:#182a43;}
-  .pcg-round.soon{color:var(--warning);}
   .pcg-lempty{padding:24px 12px;color:var(--text-3);text-align:center;}
   @media (max-width:1050px){.pcg-list{margin:10px;}.pcg-pane{padding:11px;}.pcg-legend{display:none;}}
   @media (max-width:900px){.pcg-dim{display:none;}.pcg-mapactions{margin-left:auto;}}
@@ -490,6 +490,8 @@ export class MapOverlay extends OverlayShell {
     this._paintIdx = [];
     /** @type {Object<string,Array<object>>} 两页排序切片后的可见行，详情补全只查询这些行 */
     this._visibleRows = { player: [], ship: [] };
+    /** @type {Set<string>} 已展开成员名单的飞船 id（默认收起） */
+    this._expandedShips = new Set();
     /** @type {Object<string,Map<string,{el:HTMLElement,html:string,row:object}>>} 稳定行键差量缓存 */
     this._rowCache = { player: new Map(), ship: new Map() };
     /** @type {Object<string,string>} 表头排序签名；列宽/行更新不重建表头 */
@@ -504,7 +506,7 @@ export class MapOverlay extends OverlayShell {
     /** @type {Object<string,{keys:Array<{key:string,dir:number}>}>} 每页组合排序键（首键为主排序） */
     this._sort = {
       player: { keys: [{ key: 'name', dir: 1 }] },
-      ship: { keys: [{ key: 'roundMid', dir: -1 }] },
+      ship: { keys: [{ key: 'departAt', dir: -1 }] },
     };
     this._widths = {
       player: Object.assign({}, DEFAULT_WIDTHS.player),
@@ -1127,30 +1129,34 @@ export class MapOverlay extends OverlayShell {
         } else {
           if (c.key === 'name') {
             const deployments = Array.isArray(it.deployments) ? it.deployments : [];
-            const sub = deployments
-              .map(
-                (p) =>
-                  `<span>${esc(p.name || p.id || '未知')} · ${esc(fmtLargeNum(p.power || 0))} · ${esc(formatTroops(p.troops || 0))}</span>`,
-              )
-              .join('');
+            const expanded = this._expandedShips.has(String(it.id));
+            // 成员名单默认收起，点箭头才展开（每人昵称 + 兵力）。
+            const toggle = deployments.length
+              ? `<button class="pcg-shipexp" type="button" data-shipexp="${esc(it.id)}" aria-expanded="${expanded}" title="${expanded ? '收起成员名单' : '展开成员名单'}">${expanded ? '▾' : '▸'}</button>`
+              : '';
+            const sub = expanded
+              ? deployments
+                  .map((p) => {
+                    const label = esc(p.name || p.id || '未知');
+                    return `<span>${label}${p.troops ? ' · ' + esc(formatTroops(p.troops)) : ''}</span>`;
+                  })
+                  .join('')
+              : '';
             text =
-              `<span class="pcg-namecell"><span class="pcg-ship-icon">◇</span><span class="pcg-namewrap">` +
+              `<span class="pcg-namecell">${toggle}<span class="pcg-ship-icon">◇</span><span class="pcg-namewrap">` +
               `<span class="pcg-name" title="${esc(it.name || '')}">${esc(it.name || '未知飞船')}</span>` +
               (sub ? `<span class="pcg-sub">${sub}</span>` : '') +
               `</span></span>`;
             cls += ' name';
+          } else if (c.key === 'troopsTotal') {
+            const total = Number(it.troopsTotal) || 0;
+            text = total > 0 ? esc(formatTroops(total)) : `<span class="pcg-uid">—</span>`;
           } else if (c.key === 'members')
             text =
               it.membersKnown === false
                 ? `<span class="pcg-uid" title="正在获取飞船人数">— / ${esc(it.maxMembers || 5)}</span>`
                 : esc(it.members) + ' / ' + esc(it.maxMembers || 5);
-          else if (c.key === 'roundMid') {
-            text = esc(it.roundText || it.roundMid);
-            if (it.endingSoon) cls += ' pcg-round soon';
-            extra = it.calibrated
-              ? ' title="已用死亡轮次/隐身结束时间校正"'
-              : ' title="按雪花开始时间与快/中/慢三档推算"';
-          } else if (c.key === 'departAt')
+          else if (c.key === 'departAt')
             text = `<span data-depart="${it.departAt}">${esc(formatElapsed(it.departAt, Date.now()))}</span>`;
           else if (c.key === 'coord')
             text = `<button class="pcg-coord" type="button" data-coord="${index}" title="点击定位">${COORD_ICON}${esc(coordText(it))}</button>`;
@@ -1309,6 +1315,13 @@ export class MapOverlay extends OverlayShell {
           b.classList.toggle('on', on);
           b.setAttribute(ARIA_PRESSED, String(on));
         });
+        return this._paintTables();
+      }
+      const shipExp = e.target.closest('[data-shipexp]');
+      if (shipExp) {
+        const id = shipExp.dataset.shipexp;
+        if (this._expandedShips.has(id)) this._expandedShips.delete(id);
+        else this._expandedShips.add(id);
         return this._paintTables();
       }
       const sortBtn = e.target.closest('[data-sort]');

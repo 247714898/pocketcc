@@ -1,18 +1,14 @@
 /**
  * 夺宝飞船纯查询模型（全局地图 feat 私有）。
  *
- * 协议事实来自《夺宝飞船开始时间与轮次推算分析》：
+ * 协议事实来自《夺宝飞船开始时间推算分析》：
  *   - 901 pointType=133 的 extData.marchId 是 64 位雪花 ID，全链路只按字符串/BigInt 处理；
  *   - 外来本区飞船 = pointType 133 && k==本服 sid && extData.fSid!=本服 sid；
- *   - 7571 对外来船返回 round=0，不能直接显示，只能按 Δ1=90s、D=38/50/61s 推算区间；
- *   - 21379 的 round/endTime 是死亡轮次真值，可反解该场 D；hideEndTime 用于终局提示。
+ *   - hideEndTime 用于列表隐身结束后的裁剪。
  */
 export const TREASURE_SHIP_POINT_TYPE = 133;
 export const SEA_TREASURE_POINT_TYPE = 157;
 export const SHIP_EPOCH_MS = 1500825600000n;
-export const DEFAULT_DELTA1_SECONDS = 90;
-export const ROUND_DURATION_SECONDS = Object.freeze({ fast: 38, mid: 50, slow: 61 });
-export const MAX_ROUND = 10;
 
 /**
  * Int64/Long/数字串 → 十进制字符串。裸 {_low,_high} 用 BigInt 拼装，绝不经过 Number。
@@ -101,71 +97,6 @@ export function isIncomingLocalShip(point, selfSid) {
   return from > 0 && from !== self;
 }
 
-/**
- * 轮次区间推算。fieldDurationSeconds 非空时用 21379 反解值收窄到 ±1 轮；
- * hideEndTime 仅用于校正中档节奏与终局提示，不把隐身时刻误当死亡时刻。
- * @param {number} startMs
- * @param {number} nowMs
- * @param {{delta1Seconds?:number, fieldDurationSeconds?:number, hideEndMs?:number}} [opts]
- * @returns {{lo:number,mid:number,hi:number,estimated:boolean,calibrated:boolean,endingSoon:boolean,remainingMs:number}|null}
- */
-export function estimateRoundRange(startMs, nowMs, opts) {
-  if (!Number.isFinite(startMs) || !startMs || !Number.isFinite(nowMs)) return null;
-  const delta1 = Number.isFinite(opts && opts.delta1Seconds)
-    ? Math.max(0, opts.delta1Seconds)
-    : DEFAULT_DELTA1_SECONDS;
-  const elapsed = Math.max(0, (nowMs - startMs) / 1000 - delta1);
-  let loD = ROUND_DURATION_SECONDS.slow;
-  let midD = ROUND_DURATION_SECONDS.mid;
-  let hiD = ROUND_DURATION_SECONDS.fast;
-  let calibrated = false;
-  const fieldD = Number(opts && opts.fieldDurationSeconds);
-  if (Number.isFinite(fieldD) && fieldD >= 20 && fieldD <= 180) {
-    midD = fieldD;
-    loD = Math.max(20, fieldD - 1);
-    hiD = Math.min(180, fieldD + 1);
-    calibrated = true;
-  } else {
-    const hideEndMs = Number(opts && opts.hideEndMs);
-    if (Number.isFinite(hideEndMs) && hideEndMs > startMs) {
-      const hideD = (hideEndMs - startMs) / 1000 - delta1;
-      const perRound = hideD / MAX_ROUND;
-      // 只接受接近实测范围的反解值，避免异常 hideEndTime 把模型拉飞。
-      if (perRound >= 30 && perRound <= 90) midD = (midD + perRound) / 2;
-    }
-  }
-  const clampRound = (n) => Math.max(1, Math.min(MAX_ROUND, Math.floor(n)));
-  const lo = clampRound(1 + elapsed / loD);
-  const mid = clampRound(1 + elapsed / midD);
-  const hi = clampRound(1 + elapsed / hiD);
-  const remainingMs = Number.isFinite(opts && opts.hideEndMs)
-    ? Math.max(0, opts.hideEndMs - nowMs)
-    : 0;
-  return {
-    lo: Math.min(lo, mid),
-    mid,
-    hi: Math.max(mid, hi),
-    estimated: true,
-    calibrated,
-    endingSoon: mid >= 8 || (remainingMs > 0 && remainingMs <= 120000),
-    remainingMs,
-  };
-}
-
-/**
- * 21379 死亡轮次反解该场平均轮时长（秒）。
- * @param {number} startMs
- * @param {number} lootAtMs
- * @param {number} round
- * @returns {number} 0=样本无效
- */
-export function deriveFieldDurationSeconds(startMs, lootAtMs, round) {
-  const r = Number(round);
-  if (!Number.isFinite(startMs) || !startMs || !Number.isFinite(lootAtMs) || !(r > 0.5)) return 0;
-  const d = ((lootAtMs - startMs) / 1000 - DEFAULT_DELTA1_SECONDS) / (r - 0.5);
-  return Number.isFinite(d) && d >= 20 && d <= 180 ? d : 0;
-}
-
 /** @param {number} ms @param {number} [nowMs] */
 export function formatDepartureElapsed(ms, nowMs) {
   if (!Number.isFinite(ms) || !ms) return '—';
@@ -176,17 +107,4 @@ export function formatDepartureElapsed(ms, nowMs) {
   if (hours > 0) return `${hours}时${String(minutes).padStart(2, '0')}分`;
   if (minutes > 0) return `${minutes}分${String(seconds).padStart(2, '0')}秒`;
   return `${seconds}秒`;
-}
-
-/**
- * @param {{lo:number,mid:number,hi:number,calibrated?:boolean}|null} range
- * @param {number} [exactRound]
- * @returns {string}
- */
-export function formatRoundRange(range, exactRound) {
-  const exact = Number(exactRound);
-  if (Number.isFinite(exact) && exact > 0) return `第 ${Math.floor(exact)} 轮`;
-  if (!range) return '—';
-  if (range.lo === range.hi) return `第 ${range.mid} 轮`;
-  return `第 ${range.lo}~${range.hi} 轮`;
 }

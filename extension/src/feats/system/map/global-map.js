@@ -32,19 +32,16 @@ import { getTerrainBase } from './terrain.js';
 import * as scanner from './scanner.js';
 import { DEFAULTS, FILTER_TREE, SCAN_GRID, normalizeSubs, isSoloEnemy } from './map-meta.js';
 import { MapIntel } from './map-intel.js';
-import {
-  TREASURE_SHIP_POINT_TYPE,
-  decodeShipStartMs,
-  deriveFieldDurationSeconds,
-  estimateRoundRange,
-  formatRoundRange,
-} from './ship-model.js';
+import { TREASURE_SHIP_POINT_TYPE, decodeShipStartMs } from './ship-model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=GLOBALMAP） */
 const log = createLog('GLOBALMAP');
 
 /** @type {string} 浮层几何存储键（UID 命名空间下） */
 const GEOM_KEY = 'pocketcc.map.geom';
+
+/** 夺宝船在 901 快照里消失超该时长即移出列表（活动结束的残留点位不再展示/查询）。 */
+const SHIP_STALE_MS = 5 * 60 * 1000;
 
 /** @type {object|null} reactor 上下文 */
 var ctxRef = null;
@@ -72,7 +69,7 @@ var dataBooted = false;
 var loadSeq = 0;
 /** @type {number} 定位请求世代号（等待在飞 901 期间又点坐标时，只执行最后一次） */
 var locateSeq = 0;
-/** @type {MapIntel|null} 只读详情缓存（630/7571/7578） */
+/** @type {MapIntel|null} 只读详情缓存（630/7571） */
 var intel = null;
 /** @type {?number} B 页是否为当前标签页 */
 var activeTab = 'player';
@@ -109,6 +106,7 @@ function ensureIntel() {
     sendGuarded: (cmd, body, opts) =>
       ctxRef && ctxRef.net ? ctxRef.net.sendGuarded(cmd, body, opts) : Promise.resolve(null),
     onChange: () => refreshListThrottled(),
+    onShipGone: (id) => dropGoneShip(id),
     log,
   });
   return intel;
@@ -281,23 +279,54 @@ function playerRow(e, env) {
   };
 }
 
-function applyShipTiming(row, startMs, hideEndMs, env) {
-  const reward = ensureIntel().reward(row.id);
-  const fieldD = reward
-    ? deriveFieldDurationSeconds(startMs, reward.lootAt || reward.ts, reward.round)
-    : 0;
-  if (fieldD) ensureIntel().noteFieldDuration(fieldD);
-  const range = estimateRoundRange(startMs, env.now, {
-    fieldDurationSeconds: fieldD || ensureIntel().fieldDurationPrior(env.now),
-    hideEndMs,
-  });
-  row.roundLo = range ? range.lo : 1;
-  row.roundMid = range ? range.mid : 1;
-  row.roundHi = range ? range.hi : 10;
-  row.roundText = formatRoundRange(range, 0);
-  row.calibrated = !!(range && range.calibrated);
-  row.endingSoon = !!(range && range.endingSoon);
-  row.remainingMs = range ? range.remainingMs : 0;
+/**
+ * 把 7571 名单与 7578 行军详情合并到缓存行：详情应答晚于行创建，扫描期间 publishList 只复用旧行，
+ * 每次发布前重新合并，否则人数/主玩家名/总兵力停在首次生成时的占位值。
+ */
+function applyShipDetail(row) {
+  const detail = ensureIntel().ship(row.id);
+  const ship = detail && detail.detail;
+  const marches = detail && Array.isArray(detail.marches) ? detail.marches : [];
+  if (!ship && !marches.length) return;
+  const byId = new Map();
+  for (const m of marches) if (m && m.id) byId.set(String(m.id), m);
+  const players = ship && Array.isArray(ship.players) ? ship.players : [];
+  const deployments = [];
+  const seen = new Set();
+  for (const p of players) {
+    if (!p || !p.id || seen.has(String(p.id))) continue;
+    seen.add(String(p.id));
+    deployments.push(shipDeployment(p.id, p.name, byId.get(String(p.id))));
+  }
+  for (const m of byId.values()) {
+    if (seen.has(String(m.id))) continue;
+    deployments.push(shipDeployment(m.id, m.name, m));
+  }
+  if (ship && ship.mainName) row.name = ship.mainName + '的飞船';
+  row.deployments = deployments;
+  // 队伍总兵力口径同游戏 PabTeamMarchItem：所有成员 maxArmyPower 之和。
+  row.troopsTotal = deployments.reduce((sum, p) => sum + (Number(p.troops) || 0), 0);
+  const members = Math.max(
+    Number(ship && ship.memberCount) || 0,
+    Number(ship && ship.marchSize) || 0,
+    players.length,
+    row.membersKnown ? row.members || 0 : 0,
+  );
+  if (members > 0) {
+    row.members = members;
+    row.membersKnown = true;
+  }
+}
+
+/** 成员行：7571 只省昵称，7578（type=1）补战力/兵力/等级。 */
+function shipDeployment(id, name, march) {
+  return {
+    id,
+    name: String(name || (march && march.name) || ''),
+    power: Number(march && march.power) || 0,
+    troops: Number(march && march.troops) || 0,
+    level: Number(march && march.level) || 0,
+  };
 }
 
 function shipRow(e, env) {
@@ -307,34 +336,21 @@ function shipRow(e, env) {
   const startMs = decodeShipStartMs(id);
   if (!env.sid || Number(e.k) !== env.sid || !fromSid || fromSid === env.sid || !id || !startMs)
     return null;
+  // 服务器已权威宣告不存在的船：即便 901 快照里还有，也不再建行/查询。
+  if (ensureIntel().isGone(id)) return null;
+  // 901 已不再推送的船（活动结束/已消失）不进列表：详情查询只会拿到业务拒绝。
+  if (e.ts && env.now - e.ts > SHIP_STALE_MS) return null;
   const g = cellToGame(e.cellX, e.cellY);
-  const detail = ensureIntel().ship(id);
-  const ship = detail && detail.detail;
-  const marchById = new Map();
-  if (detail && Array.isArray(detail.marches)) {
-    for (const m of detail.marches) if (m && m.id) marchById.set(String(m.id), m);
-  }
-  if (ship && Array.isArray(ship.players)) {
-    for (const p of ship.players) {
-      if (!p || !p.id || marchById.has(p.id)) continue;
-      marchById.set(p.id, { id: p.id, name: p.name, power: 0, troops: 0, level: 0 });
-    }
-  }
-  const deployments = Array.from(marchById.values());
-  const memberCount = Math.max(
-    Number(ship && ship.memberCount) || 0,
-    Number(ship && ship.marchSize) || 0,
-    Number(ext.marchSize) || 0,
-    deployments.length,
-  );
+  const extMarchSize = Number(ext.marchSize) || 0;
   const row = {
     id,
-    name: ship && ship.mainName ? ship.mainName + '的飞船' : '飞船 ' + id.slice(-6),
-    members: memberCount,
-    membersKnown: memberCount > 0,
+    name: '飞船 ' + id.slice(-6),
+    members: extMarchSize,
+    membersKnown: extMarchSize > 0,
     maxMembers: 5,
     departAt: startMs,
-    deployments,
+    deployments: [],
+    troopsTotal: 0,
     cx: e.cellX,
     cy: e.cellY,
     gx: g.x,
@@ -344,7 +360,7 @@ function shipRow(e, env) {
     hideEndMs: ext.hideEndTime ? ext.hideEndTime * 1000 : 0,
     ts: e.ts || 0,
   };
-  applyShipTiming(row, startMs, row.hideEndMs, env);
+  applyShipDetail(row);
   return row;
 }
 
@@ -368,17 +384,29 @@ function ensureListCache(vk) {
   listShips.clear();
 }
 
-/** 只发布缓存；扫描中不再逐块转换整桶实体。飞船轮次/隐身仍按当前时间轻量更新。 */
+/** 只发布缓存；扫描中不再逐块转换整桶实体。飞船隐身结束仍按当前时间轻量裁剪。 */
 function publishList(env) {
   env = env || listEnv();
   ensureListCache(env.vk);
   const ships = [];
   for (const [key, row] of listShips) {
+    // 缓存行不随扫描刷新：实时用实体最后更新时间判活，避免对已消失的船反复查详情。
+    const ev = mapStore.pointAt(Number(row.k) || env.vk, row.cx, row.cy);
+    if (!ev || (ev.ts && env.now - ev.ts > SHIP_STALE_MS)) {
+      listShips.delete(key);
+      continue;
+    }
+    // 7571 已判死但尚未从缓存删干净的残行（扫描/切区竞态）：不再展示也不再查询。
+    if (ensureIntel().isGone(row.id)) {
+      listShips.delete(key);
+      continue;
+    }
+    row.ts = ev.ts;
     if (row.hideEndMs && row.hideEndMs < env.now - 30000) {
       listShips.delete(key);
       continue;
     }
-    applyShipTiming(row, row.departAt, row.hideEndMs, env);
+    applyShipDetail(row);
     ships.push(row);
   }
   const players = Array.from(listPlayers.values());
@@ -389,6 +417,29 @@ function publishList(env) {
   });
   ensureIntel().ensurePlayers(visible.players);
   if (activeTab === 'ship') ensureIntel().ensureShips(visible.ships, env.sid);
+}
+
+/**
+ * 7571 权威判定飞船已不存在：即时从列表与本地桶收口，画布/表格不再展示幽灵点位。
+ * 本会话的停查由 MapIntel._gone 负责；这里只清本地视图与实体，不改游戏态。
+ * @param {string} id 飞船 marchId（雪花字符串）
+ */
+function dropGoneShip(id) {
+  const sid = String(id || '');
+  if (!sid) return;
+  let removed = 0;
+  for (const e of mapStore.entities.values()) {
+    if (e.pointType !== TREASURE_SHIP_POINT_TYPE) continue;
+    if (String((e.ext && e.ext.marchId) || '') !== sid) continue;
+    if (mapStore.removePoint(e.vk != null ? e.vk : lastVk || 0, e.cellX, e.cellY)) removed++;
+  }
+  for (const [key, row] of listShips) {
+    if (String(row.id) === sid) listShips.delete(key);
+  }
+  if (overlay && overlay.view) overlay.view.markEntitiesDirty();
+  Promise.resolve(mapStore.persist()).catch(() => {});
+  refreshListThrottled();
+  log.info('ship gone. id=%s removed=%d', sid, removed);
 }
 
 /**
@@ -830,9 +881,6 @@ function run(ctx) {
     if (scanner.ingestWorldInfo(ev && ev.data, vk, 0, false) && overlay && overlay.view)
       overlay.view.markEntitiesDirty();
     refreshListThrottled();
-  });
-  ctx.on.push(21379, (ev) => {
-    if (ensureIntel().applyRewardPush(ev && ev.data)) refreshList();
   });
   ctx.on.push(21380, () => {
     // 推送只提示，不自动发 901；用户点击「开始扫描」后主动采集。
