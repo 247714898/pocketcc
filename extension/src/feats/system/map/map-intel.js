@@ -12,6 +12,8 @@ const PLAYER_TTL_MS = 10 * 60 * 1000;
 const SHIP_TTL_MS = 45 * 1000;
 const PLAYER_QUEUE_CAP = 60;
 const SHIP_QUEUE_CAP = 30;
+/** 多个 630/7571/7578 同时回包时合并 UI 通知，避免每个应答重建整张表。 */
+const CHANGE_NOTIFY_MS = 120;
 
 function parsePlayerInfo(value) {
   if (!value) return {};
@@ -50,22 +52,31 @@ export class MapIntel {
     this._rewards = new Map();
     this._playerPending = new Set();
     this._shipPending = new Set();
+    /** @type {Map<string,number>} 详情查询失败后的最早重试时刻 */
+    this._playerRetryAt = new Map();
+    this._shipRetryAt = new Map();
     this._playerQueue = [];
     this._shipQueue = [];
     this._playerActive = 0;
     this._shipActive = 0;
     this._fieldDSamples = [];
     this._generation = 0;
+    /** @type {ReturnType<typeof setTimeout>|null} 合并详情变更通知。 */
+    this._changeTimer = null;
   }
 
   reset() {
     // 令 pause 前仍在飞的查询失效：迟到应答不得回填新生命周期或触发刷新。
     this._generation++;
+    if (this._changeTimer) clearTimeout(this._changeTimer);
+    this._changeTimer = null;
     this._players.clear();
     this._ships.clear();
     this._rewards.clear();
     this._playerPending.clear();
     this._shipPending.clear();
+    this._playerRetryAt.clear();
+    this._shipRetryAt.clear();
     this._playerQueue = [];
     this._shipQueue = [];
     this._fieldDSamples = [];
@@ -116,6 +127,7 @@ export class MapIntel {
       if (!uid || row.aid == null) continue;
       const old = this._players.get(uid);
       if (old && now - old.ts < PLAYER_TTL_MS) continue;
+      if (now < (this._playerRetryAt.get(uid) || 0)) continue;
       if (this._playerPending.has(uid) || this._playerQueue.length >= PLAYER_QUEUE_CAP) continue;
       this._playerPending.add(uid);
       this._playerQueue.push(uid);
@@ -130,6 +142,7 @@ export class MapIntel {
       if (!id) continue;
       const old = this._ships.get(id);
       if (old && now - old.ts < SHIP_TTL_MS && old.detail && old.marches) continue;
+      if (now < (this._shipRetryAt.get(id) || 0)) continue;
       if (this._shipPending.has(id) || this._shipQueue.length >= SHIP_QUEUE_CAP) continue;
       this._shipPending.add(id);
       this._shipQueue.push({ id, sid: Number(selfSid) || 0 });
@@ -154,7 +167,11 @@ export class MapIntel {
   async _loadPlayer(uid, generation) {
     try {
       const ret = await this._host.sendGuarded(PLAYER_INFO_CMD, { uid: String(uid) });
-      if (generation !== this._generation || !ret || !ret.ok || !ret.data) return;
+      if (generation !== this._generation) return;
+      if (!ret || !ret.ok || !ret.data) {
+        this._defer(this._playerRetryAt, uid);
+        return;
+      }
       // 630 走旧 JSON 通道，真实应答 data 可能是 JSON 字符串；sendPB 应答才是对象。
       const d = parsePlayerInfo(ret.data);
       if (!d || typeof d !== 'object' || Array.isArray(d)) return;
@@ -164,9 +181,11 @@ export class MapIntel {
         allianceTag: d.allianceTag ? String(d.allianceTag) : old ? old.allianceTag : '',
         ts: Date.now(),
       });
+      this._playerRetryAt.delete(uid);
       this._changed();
     } catch (_) {
-      // 查询失败保持降级展示（联盟 tag/aid），下个 TTL 再试。
+      // 查询失败保持降级展示（联盟 tag/aid），指数退避后再试。
+      this._defer(this._playerRetryAt, uid);
     }
   }
 
@@ -249,10 +268,14 @@ export class MapIntel {
       }
       if (base.detail || base.marches) {
         this._ships.set(id, base);
+        this._shipRetryAt.delete(id);
         this._changed();
+      } else {
+        this._defer(this._shipRetryAt, id);
       }
     } catch (_) {
       // 与 630 相同：详情缺失不阻断基础雪花推算。
+      this._defer(this._shipRetryAt, id);
     }
   }
 
@@ -278,9 +301,22 @@ export class MapIntel {
     return rec;
   }
 
+  /** 查询失败指数退避，避免每个扫描刷新都重试同一批 630/7571/7578。 */
+  _defer(retryMap, id) {
+    const previous = retryMap.get(id) || 0;
+    const wait = previous ? Math.min(60000, Math.max(1000, previous - Date.now()) * 2) : 1000;
+    retryMap.set(id, Date.now() + wait);
+  }
+
   _changed() {
-    try {
-      this._host.onChange();
-    } catch (_) {}
+    if (this._changeTimer) return;
+    const generation = this._generation;
+    this._changeTimer = setTimeout(() => {
+      this._changeTimer = null;
+      if (generation !== this._generation) return;
+      try {
+        this._host.onChange();
+      } catch (_) {}
+    }, CHANGE_NOTIFY_MS);
   }
 }

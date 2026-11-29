@@ -303,7 +303,7 @@ test('MapIntel 解析 630 的 JSON 字符串应答并补全联盟全名', async 
     onChange() {},
   });
   intel.ensurePlayers([{ id: '42', aid: 7 }]);
-  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setTimeout(resolve, 160));
   assert.deepEqual(sent, [[630, { uid: '42' }]]);
   assert.equal(intel.player('42').allianceName, '测试联盟全名');
 });
@@ -333,12 +333,189 @@ test('MapIntel 外来船 marchSize 为 0 时按 7571 infos 名单计算真实人
     onChange() {},
   });
   intel.ensureShips([{ id: SHIP_ID }], 4402);
-  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setTimeout(resolve, 160));
   assert.equal(intel.ship(SHIP_ID).detail.memberCount, 2);
 });
 
-test('901 增量归并处理 addPoints/updatePoints，游戏应答不重复吃 pointList', async () => {
+test('MapIntel 合并连续详情通知，reset 取消待发刷新', async () => {
+  const { MapIntel } = await import('../../extension/src/feats/system/map/map-intel.js');
+  let changes = 0;
+  const intel = new MapIntel({
+    sendGuarded: async () => ({ ok: true, data: { allianceName: '联盟' } }),
+    onChange: () => changes++,
+  });
+  intel.ensurePlayers([
+    { id: '1', aid: 1 },
+    { id: '2', aid: 2 },
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(changes, 0);
+  await new Promise((resolve) => setTimeout(resolve, 130));
+  assert.equal(changes, 1);
+  intel.ensurePlayers([{ id: '3', aid: 3 }]);
+  intel.reset();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(changes, 1);
+});
+
+test('表格网格按 fr 铺满，隐藏页不重建 DOM，时钟不逐秒重绘筛选表', async () => {
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(src, /Math\.max\(1, this\._widths\[tab\]\[c\.key\]\) \+ 'fr'/);
+  assert.match(src, /if \(tab !== this\._tab\) return/);
+  assert.match(src, /count !== this\._filterCounts\.player/);
+  assert.match(src, /overflow-x:hidden/);
+  assert.match(src, /\.pcg-titlebar\{/);
+  assert.match(src, /\.pcg-toolbar\{/);
+});
+
+test('向下拖动分隔条放大地图，向上拖动收小地图', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const listeners = {};
+  const el = {
+    offsetHeight: 10,
+    classList: { add() {}, remove() {} },
+    setAttribute() {},
+    hasPointerCapture: () => false,
+    addEventListener: (name, fn) => {
+      listeners[name] = fn;
+    },
+  };
+  const overlay = {
+    _splitter: el,
+    _body: { clientHeight: 1000 },
+    _mapRatio: 0.5,
+    _applyMapRatio() {},
+  };
+  MapOverlay.prototype._wireSplitter.call(overlay);
+  listeners.pointerdown({
+    button: 0,
+    pointerId: 1,
+    clientY: 100,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  listeners.pointermove({ pointerId: 1, clientY: 160, preventDefault() {} });
+  assert.ok(Math.abs(overlay._mapRatio - 0.5634) < 0.001);
+  listeners.pointermove({ pointerId: 1, clientY: 40, preventDefault() {} });
+  assert.ok(Math.abs(overlay._mapRatio - 0.4366) < 0.001);
+  listeners.keydown({ key: 'ArrowDown', preventDefault() {} });
+  assert.ok(Math.abs(overlay._mapRatio - 0.4566) < 0.001);
+  listeners.keydown({ key: 'ArrowUp', preventDefault() {} });
+  assert.ok(Math.abs(overlay._mapRatio - 0.4366) < 0.001);
+});
+
+test('块内清扫只查矩形格子，并保留本轮已确认与块外点', async () => {
   globalThis.window = { addEventListener() {} };
+  const { MapStore } = await import('../../extension/src/feats/system/map/store.js');
+  const store = new MapStore();
+  store.loadedVk = 4402;
+  store.meta.cols = 20;
+  store.meta.rows = 20;
+  const point = (x, y) => ({ x: x * 2, y, pointType: 1, k: 4402, v: 1 });
+  store.upsertPoint(point(2, 3), 4402, 1); // 块内旧点
+  store.upsertPoint(point(3, 3), 4402, 2); // 块内但已在本轮确认
+  store.upsertPoint(point(12, 13), 4402, 1); // 块外
+  assert.equal(store.purgeRange(4402, 2, 3, 3, 2, 2), 1);
+  assert.equal(store.entities.has('4402:62'), false);
+  assert.equal(store.entities.has('4402:63'), true);
+  assert.equal(store.entities.has('4402:272'), true);
+});
+
+test('相同筛选点位不重复标脏 Canvas；位置变化仍重建', async () => {
+  const { MapView } = await import('../../extension/src/feats/system/map/render.js');
+  let invalidations = 0;
+  const view = {
+    allowedPoints: null,
+    _pointKey: MapView.prototype._pointKey,
+    _entityDirty: false,
+    invalidate: () => invalidations++,
+  };
+  MapView.prototype.setAllowedPoints.call(view, [{ cx: 1, cy: 2, k: 4402 }]);
+  MapView.prototype.setAllowedPoints.call(view, [{ cx: 1, cy: 2, k: 4402 }]);
+  assert.equal(invalidations, 1);
+  MapView.prototype.setAllowedPoints.call(view, [{ cx: 2, cy: 2, k: 4402 }]);
+  assert.equal(invalidations, 2);
+});
+
+test('静态底图缓存签名覆盖 DPR 与扫描网格几何', async () => {
+  const { MapView } = await import('../../extension/src/feats/system/map/render.js');
+  const view = {
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    _w: 800,
+    _h: 500,
+    _dpr: 1,
+    cols: 204,
+    rows: 476,
+    showGrid: true,
+    _gg: { nx: 7, ny: 13, gw: 116.57, gh: 76, offY: 0 },
+    _viewSigNow: MapView.prototype._viewSigNow,
+  };
+  const initial = MapView.prototype._baseSigNow.call(view);
+  view._dpr = 2;
+  assert.notEqual(MapView.prototype._baseSigNow.call(view), initial);
+  view._dpr = 1;
+  view._gg = { ...view._gg, gh: 80 };
+  assert.notEqual(MapView.prototype._baseSigNow.call(view), initial);
+  view._gg = { ...view._gg, gh: 76 };
+  view.showGrid = false;
+  assert.notEqual(MapView.prototype._baseSigNow.call(view), initial);
+});
+
+test('扫描动画以 30ms 最小间隔绘制，减少动态效果时不限帧', async () => {
+  const { MapView } = await import('../../extension/src/feats/system/map/render.js');
+  const callbacks = [];
+  const oldRaf = globalThis.requestAnimationFrame;
+  const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');
+  let now = 0;
+  globalThis.requestAnimationFrame = (callback) => {
+    callbacks.push(callback);
+    return callbacks.length;
+  };
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+  try {
+    const drawTimes = [];
+    const view = {
+      _raf: null,
+      _reduceMotion: false,
+      scanning: true,
+      _trail: [],
+      _lastDrawAt: 0,
+      _draw: () => drawTimes.push(now),
+      invalidate: MapView.prototype.invalidate,
+    };
+    MapView.prototype.invalidate.call(view);
+    now = 10;
+    callbacks.shift()();
+    now = 20;
+    callbacks.shift()();
+    assert.deepEqual(drawTimes, []);
+    now = 40;
+    callbacks.shift()();
+    now = 55;
+    MapView.prototype.invalidate.call(view);
+    now = 70;
+    callbacks.shift()();
+    assert.deepEqual(drawTimes, [40, 70]);
+
+    view._reduceMotion = true;
+    now = 71;
+    MapView.prototype.invalidate.call(view);
+    callbacks.shift()();
+    assert.deepEqual(drawTimes, [40, 70, 71]);
+  } finally {
+    if (oldRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = oldRaf;
+    if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
+    else delete performance.now;
+  }
+});
+
+test('901 增量归并处理 addPoints/updatePoints，游戏应答不重复吃 pointList', async () => {
   const { ingestWorldInfo } = await import('../../extension/src/feats/system/map/scanner.js');
   const { mapStore } = await import('../../extension/src/feats/system/map/store.js');
   mapStore.entities.clear();
@@ -364,4 +541,185 @@ test('901 增量归并处理 addPoints/updatePoints，游戏应答不重复吃 p
   assert.equal(ingestWorldInfo({ updatePoints: [{ ...p2, v: 2 }] }, 4402, 1, false), 1);
   assert.equal(Array.from(mapStore.entities.values())[0].v, 2);
   assert.equal(ingestWorldInfo({ pointList: [p1] }, 4402, 1, false), 0);
+});
+
+test('搜索模式移到工具栏左上角，底部不再保留标签栏与提示区', () => {
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  const toolbar = src.slice(
+    src.indexOf('<div class="pcg-toolbar"'),
+    src.indexOf('</div></div>`', src.indexOf('<div class="pcg-toolbar"')),
+  );
+  assert.match(toolbar, /pcg-mode-label">搜索模式/);
+  assert.match(toolbar, /class="pcg-modes" role="tablist"/);
+  assert.match(src, /modes\.addEventListener\('click'/);
+  assert.match(src, /modes\.addEventListener\('keydown'/);
+  assert.equal(src.includes('pcg-tabs'), false);
+  assert.equal(src.includes('pcg-foot'), false);
+  assert.equal(src.includes('pcg-window-letter'), false);
+});
+
+test('矩形实体查询只访问覆盖格，清扫后不返回已删点', async () => {
+  globalThis.window = { addEventListener() {} };
+  const { MapStore } = await import('../../extension/src/feats/system/map/store.js');
+  const store = new MapStore();
+  store.loadedVk = 4402;
+  store.meta.cols = 20;
+  store.meta.rows = 20;
+  const point = (x, y, v) => ({ x: x * 2, y, pointType: 1, k: 4402, v });
+  store.upsertPoint(point(2, 3, 1), 4402, 1);
+  store.upsertPoint(point(3, 3, 1), 4402, 1);
+  store.upsertPoint(point(12, 13, 1), 4402, 1);
+  assert.deepEqual(
+    store.entitiesInRange(4402, 2, 3, 2, 1).map((e) => e.cellX),
+    [2, 3],
+  );
+  assert.equal(store.entitiesInRange(4336, 0, 0, 20, 20).length, 0);
+  store.purgeRange(4402, 2, 3, 2, 1, 2);
+  assert.equal(store.entitiesInRange(4402, 2, 3, 2, 1).length, 0);
+  assert.equal(store.entitiesInRange(4402, 12, 13, 1, 1).length, 1);
+});
+
+test('列表作用域实体渲染按目标点反查，不再遍历整桶或视口全部点', async () => {
+  const { MapView } = await import('../../extension/src/feats/system/map/render.js');
+  const calls = [];
+  let rangeCalls = 0;
+  const context = { setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fill() {} };
+  const oldDocument = globalThis.document;
+  globalThis.document = {
+    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
+  };
+  try {
+    const view = {
+      store: {
+        loadedVk: 4402,
+        entities: new Map(),
+        pointAt(...args) {
+          calls.push(args);
+          return [{ cellX: 2, cellY: 3, vk: 4402, k: 4402, pointType: 1 }][0];
+        },
+        entitiesInRange() {
+          rangeCalls++;
+          return [];
+        },
+      },
+      allowedPoints: new Set(['4402:2:3']),
+      activeVk: 4402,
+      _ctx: {},
+      _w: 100,
+      _h: 80,
+      _dpr: 1,
+      entityCanvas: null,
+      _entityDirty: true,
+      _viewSig: '',
+      _pointKey: MapView.prototype._pointKey,
+      _s2w: (x, y) => ({ x, y }),
+      _w2s: () => ({ x: 10, y: 10 }),
+      _viewSigNow: () => 'test',
+    };
+    MapView.prototype._rebuildEntities.call(view);
+    assert.equal(rangeCalls, 0);
+    assert.deepEqual(calls, [[4402, 2, 3]]);
+  } finally {
+    globalThis.document = oldDocument;
+  }
+});
+
+test('详情查询失败后退避，不会每次列表刷新都重试', async () => {
+  const { MapIntel } = await import('../../extension/src/feats/system/map/map-intel.js');
+  let sent = 0;
+  const intel = new MapIntel({
+    sendGuarded: async () => {
+      sent++;
+      return { ok: false };
+    },
+    onChange() {},
+  });
+  intel.ensurePlayers([{ id: '42', aid: 7 }]);
+  await new Promise((resolve) => setImmediate(resolve));
+  intel.ensurePlayers([{ id: '42', aid: 7 }]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent, 1);
+  assert.ok(intel._playerRetryAt.get('42') > Date.now());
+});
+
+test('扫描中取消周期整桶快照，并跳过扫描 901 的二次消费', () => {
+  const scanner = readFileSync(
+    new URL('../../extension/src/feats/system/map/scanner.js', import.meta.url),
+    'utf8',
+  );
+  const globalMap = readFileSync(
+    new URL('../../extension/src/feats/system/map/global-map.js', import.meta.url),
+    'utf8',
+  );
+  assert.equal(scanner.includes('doneCount % 10 === 0'), false);
+  assert.match(scanner, /if \(!running\) await mapStore\.persist\(\)/);
+  assert.match(globalMap, /ctx\.on\.req\(CMD_GET_WORLD_INFO/);
+  assert.match(globalMap, /if \(isScanResponse\(ev\)\) return/);
+  assert.match(globalMap, /scanReqLog\[i\]\.ts <= ev\.reqTime/);
+  assert.match(globalMap, /scanReqLog\.splice\(index, 1\)/);
+  assert.match(globalMap, /scanner\.isCurrentRequest\(ev\.data\)/);
+  assert.match(scanner, /export function isCurrentRequest\(data\)/);
+  assert.match(scanner, /activeRequestBody === data/);
+  assert.match(globalMap, /refreshListBlock\(b\)/);
+  assert.match(globalMap, /entitiesInRange\(env\.vk, b\.cx0/);
+  assert.match(
+    globalMap,
+    /if \(scanner\.isRunning\(\)\) scanner\.stop\(\);\s*\/\/ 停扫只阻止下一块[\s\S]*?await scanner\.whenIdle\(\);[\s\S]*?await mapStore\.clearPersisted\(\)/,
+  );
+});
+
+test('停止扫描后 whenIdle 仍等待在飞 901 归并和块内收尾', async () => {
+  const scanner = await import('../../extension/src/feats/system/map/scanner.js');
+  const { mapStore } = await import('../../extension/src/feats/system/map/store.js');
+  mapStore.entities.clear();
+  mapStore.loadedVk = 4402;
+  let release;
+  let blockDone = false;
+  let sentBody = null;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  const ctx = {
+    net: {
+      sendGuarded: (_cmd, body) => {
+        sentBody = body;
+        return pending;
+      },
+    },
+  };
+  assert.equal(
+    scanner.start(
+      ctx,
+      { k: 4402, dwellMs: 800, jitterMs: 0 },
+      {
+        onBlock: () => {
+          blockDone = true;
+        },
+      },
+    ),
+    true,
+  );
+  assert.equal(scanner.isBusy(), true);
+  assert.equal(scanner.isCurrentRequest(sentBody), true);
+  assert.equal(scanner.isCurrentRequest({ ...sentBody }), false);
+  let idle = false;
+  const firstWait = scanner.whenIdle().then(() => {
+    idle = true;
+  });
+  const secondWait = scanner.whenIdle();
+  scanner.stop();
+  await Promise.resolve();
+  assert.equal(scanner.isRunning(), false);
+  assert.equal(idle, false);
+  assert.equal(blockDone, false);
+
+  release({ ok: true, code: 0, data: { pointList: [] } });
+  await Promise.all([firstWait, secondWait]);
+  assert.equal(idle, true);
+  assert.equal(blockDone, true);
+  assert.equal(scanner.isBusy(), false);
+  await scanner.whenIdle(); // 收手后再次等待立即完成
 });

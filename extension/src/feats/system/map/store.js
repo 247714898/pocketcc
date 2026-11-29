@@ -178,6 +178,8 @@ export class MapStore {
   constructor() {
     /** @type {Map<string, TileEntity>} "vk:cellIndex" -> 实体（仅驻留当前桶） */
     this.entities = new Map();
+    /** @type {Map<number, Map<number, string>>} 空间索引 cellY -> cellX -> entities 键，块内清扫只访问本块行。 */
+    this._rows = new Map();
     /** @type {Map<string, {marchId:string, cellX:number, cellY:number}>} marchId -> 行军关键项（v1 仅存跳转所需，随桶驱逐） */
     this.marches = new Map();
     /** @type {MapMeta} 索引（默认本服尺寸、未扫） */
@@ -418,6 +420,7 @@ export class MapStore {
     if (this.loadedVk != null) {
       await this.persist(); // 旧桶脏数据先落盘（无变化则内部跳过）
       this.entities.clear(); // 再丢弃内存：全图不常驻，驻留量恒为一个桶
+      this._rows.clear();
       this.marches.clear();
       this.loadedVk = null;
     }
@@ -461,7 +464,17 @@ export class MapStore {
     return this.loadedVk === (vk | 0);
   }
 
-  // ── 写入 ──────────────────────────────────────────────────────────
+  // ── 写入 ──────────────────────────────────────────────
+
+  /** 写入时维护行空间索引；同格替换不重复登记。 */
+  _indexEntity(cellX, cellY, key) {
+    let row = this._rows.get(cellY);
+    if (!row) {
+      row = new Map();
+      this._rows.set(cellY, row);
+    }
+    row.set(cellX, key);
+  }
 
   /**
    * upsert 一条 901 归一后的实体点（game 坐标入口，内部转 cell），落入驻留桶。
@@ -512,7 +525,18 @@ export class MapStore {
     const tagSrc = p && p.p && p.p.a_tag != null ? p.p.a_tag : p && p.a_tag;
     const nextAtag = tagSrc != null && tagSrc !== '' ? String(tagSrc) : null;
     const nextExt = extractShipExt(p);
-    const extChanged = JSON.stringify(prev && prev.ext) !== JSON.stringify(nextExt);
+    const extChanged =
+      (prev && prev.ext) !== nextExt &&
+      (!prev ||
+        !prev.ext ||
+        !nextExt ||
+        prev.ext.marchId !== nextExt.marchId ||
+        prev.ext.fSid !== nextExt.fSid ||
+        prev.ext.hideEndTime !== nextExt.hideEndTime ||
+        prev.ext.attack !== nextExt.attack ||
+        prev.ext.viewState !== nextExt.viewState ||
+        prev.ext.marchSize !== nextExt.marchSize ||
+        prev.ext.spId !== nextExt.spId);
     if (
       prev &&
       prev.v === v &&
@@ -531,6 +555,7 @@ export class MapStore {
     const atag = nextAtag;
     const ext = nextExt;
     const now = Date.now();
+    if (!prev) this._indexEntity(cellX, cellY, key);
     this.entities.set(key, {
       cellIndex: idx,
       vk: bucket,
@@ -624,8 +649,8 @@ export class MapStore {
   /**
    * 块内清扫：删驻留桶中落在指定 cell 矩形内、且本轮未被重新确认（rnd !== keepRound）的实体。
    * 调用时机：该块新数据写入之后（块矩形并集=全图，逐块扫完即全桶更新完毕）。
-   * 邻块重叠带回的本轮新点 rnd 相同，不会被误删。
-   * 因内存只驻留一个桶，这里遍历的就是该桶本身——开销随桶大小而非全图增长。
+   * 邻块重叠带回的本轮新点 rnd 相同，不会被误删。实体按 cellIndex 唯一定位，
+   * 因此只检查矩形覆盖的格子，不再为每块扫描整桶（复杂度从 O(块数×桶长) 降为 O(覆盖格数)）。
    * @param {number} vk 视角桶服号
    * @param {number} cx0 块左上 cell x（含）
    * @param {number} cy0 块左上 cell y（含）
@@ -636,15 +661,29 @@ export class MapStore {
    */
   purgeRange(vk, cx0, cy0, cw, ch, keepRound) {
     if (this.loadedVk !== (vk | 0)) return 0; // 非驻留桶：内存里本就没有它的数据，无可清扫
-    const cx1 = cx0 + cw,
-      cy1 = cy0 + ch;
+    const cols = this.meta.cols;
+    const rows = this.meta.rows;
+    const x0 = Math.max(0, Math.floor(cx0));
+    const x1 = Math.min(cols, Math.ceil(cx0 + cw));
+    const y0 = Math.max(0, Math.floor(cy0));
+    const y1 = Math.min(rows, Math.ceil(cy0 + ch));
     let n = 0;
-    for (const [key, e] of this.entities) {
-      if (e.rnd === keepRound) continue; // 本轮已写/已再确认
-      if (e.cellX >= cx0 && e.cellX < cx1 && e.cellY >= cy0 && e.cellY < cy1) {
-        this.entities.delete(key); // 迭代中删 Map 条目安全
-        n++;
+    for (let y = y0; y < y1; y++) {
+      const row = this._rows.get(y);
+      if (!row) continue;
+      for (let x = x0; x < x1; x++) {
+        const key = row.get(x);
+        if (key == null) continue;
+        const e = this.entities.get(key);
+        if (!e || e.rnd === keepRound) continue;
+        // 理论矩形与空间索引已对齐；保留坐标复核，兼容旧档异常 x/y。
+        if (e.cellX >= cx0 && e.cellX < cx0 + cw && e.cellY >= cy0 && e.cellY < cy0 + ch) {
+          this.entities.delete(key);
+          row.delete(x);
+          n++;
+        }
       }
+      if (!row.size) this._rows.delete(y);
     }
     if (n) this.dirty = true;
     return n;
@@ -694,6 +733,36 @@ export class MapStore {
   pointAt(vk, cellX, cellY) {
     if (this.loadedVk !== (vk | 0)) return undefined;
     return this.entities.get(vk + ':' + cellToIndex(cellX, cellY, this.meta.cols));
+  }
+
+  /**
+   * 读取驻留桶矩形内的实体引用（只读，不复制实体）。供扫描块级列表更新与地图视口裁剪共用。
+   * 复杂度只随覆盖格数增长，不随整桶实体数增长。
+   * @param {number} vk 视角桶
+   * @param {number} cx0 左上 cell x（含）
+   * @param {number} cy0 左上 cell y（含）
+   * @param {number} cw 宽（右缘不含）
+   * @param {number} ch 高（下缘不含）
+   * @returns {object[]} 实体引用数组
+   */
+  entitiesInRange(vk, cx0, cy0, cw, ch) {
+    if (this.loadedVk !== (vk | 0)) return [];
+    const x0 = Math.max(0, Math.floor(cx0));
+    const x1 = Math.min(this.meta.cols, Math.ceil(cx0 + cw));
+    const y0 = Math.max(0, Math.floor(cy0));
+    const y1 = Math.min(this.meta.rows, Math.ceil(cy0 + ch));
+    const out = [];
+    for (let y = y0; y < y1; y++) {
+      const row = this._rows.get(y);
+      if (!row) continue;
+      for (let x = x0; x < x1; x++) {
+        const key = row.get(x);
+        if (key == null) continue;
+        const e = this.entities.get(key);
+        if (e) out.push(e);
+      }
+    }
+    return out;
   }
 
   /**
@@ -782,6 +851,7 @@ export class MapStore {
   deserialize(d, vk) {
     if (!d || !Array.isArray(d.x)) return;
     this.entities.clear();
+    this._rows.clear();
     const bucket = vk | 0;
     const cols = d.cols || this.meta.cols;
     const hasAttr = Array.isArray(d.it) || Array.isArray(d.lv);
@@ -809,7 +879,9 @@ export class MapStore {
       const atag = Array.isArray(d.at) && d.at[i] != null ? String(d.at[i]) : null;
       const ext = Array.isArray(d.ex) && d.ex[i] && typeof d.ex[i] === 'object' ? d.ex[i] : null;
       const idx = cellToIndex(cellX, cellY, cols);
-      this.entities.set(bucket + ':' + idx, {
+      const key = bucket + ':' + idx;
+      this._indexEntity(cellX, cellY, key);
+      this.entities.set(key, {
         cellIndex: idx,
         vk: bucket,
         cellX,
@@ -887,6 +959,7 @@ export class MapStore {
    */
   clear() {
     this.entities.clear();
+    this._rows.clear();
     this.marches.clear();
     this.meta.buckets = {};
     this.loadedVk = null;
@@ -907,6 +980,7 @@ export class MapStore {
     if (this.loadedVk === b) {
       n = this.entities.size;
       this.entities.clear();
+      this._rows.clear();
       this.marches.clear();
     } else {
       n = m ? m.count | 0 : 0;

@@ -126,6 +126,8 @@ export class MapView {
     } catch (e) {}
     /** @type {number|null} rAF 句柄 */
     this._raf = null;
+    /** @type {number} 上次动画帧时刻；扫描态限帧 30fps，给列表与游戏主线程留出余量。 */
+    this._lastDrawAt = 0;
     /** @type {{x:number,y:number,moved:boolean}|null} 拖拽态 */
     this._drag = null;
     /** @type {number} CSS 像素宽/高 */
@@ -135,6 +137,10 @@ export class MapView {
     this._dpr = 1;
     /** @type {string} 上次实体缓存对应的视图签名（缩放/平移/尺寸），变化即重建 */
     this._viewSig = '';
+    /** @type {HTMLCanvasElement|null} 地形+网格静态缓存，扫描动画不再逐帧重画矢量网格。 */
+    this._baseCanvas = null;
+    /** @type {string} 静态层签名；空表示尚未缓存。 */
+    this._baseSig = '';
     this._bind();
     /** 调试句柄：控制台可经 canvas.__pcmap 拿到实时 MapView（与 window.pocketcc 调试面同风格） */
     try {
@@ -232,7 +238,20 @@ export class MapView {
    * @param {Array<{cx:number,cy:number,k?:number}>|null} rows null=恢复旧调用方的不限制行为
    */
   setAllowedPoints(rows) {
-    this.allowedPoints = rows == null ? null : new Set(rows.map((r) => this._pointKey(r)));
+    const next = rows == null ? null : new Set(rows.map((r) => this._pointKey(r)));
+    const old = this.allowedPoints;
+    // 详情/计时刷新常带来完全相同的位置集合；相同就不必重建实体层和请求动画帧。
+    if (next && old && next.size === old.size) {
+      let same = true;
+      for (const key of next) {
+        if (!old.has(key)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    } else if (next === old) return;
+    this.allowedPoints = next;
     this._entityDirty = true;
     this.invalidate();
   }
@@ -397,6 +416,16 @@ export class MapView {
     if (this._raf != null) return;
     this._raf = requestAnimationFrame(() => {
       this._raf = null;
+      const now = performance.now();
+      if (
+        !this._reduceMotion &&
+        (this.scanning || this._trail.length) &&
+        now - this._lastDrawAt < 30
+      ) {
+        this.invalidate();
+        return;
+      }
+      this._lastDrawAt = now;
       this._draw();
     });
   }
@@ -447,9 +476,6 @@ export class MapView {
   _draw() {
     const ctx = this.ctx;
     if (!ctx || !this._w) return;
-    ctx.clearRect(0, 0, this._w, this._h);
-    ctx.fillStyle = '#0c0f14';
-    ctx.fillRect(0, 0, this._w, this._h);
     ctx.imageSmoothingEnabled = true; // 草地底/实体圆点缩放保持平滑（网格为矢量线不受影响）
 
     const tl = this._w2s(0, 0);
@@ -457,16 +483,42 @@ export class MapView {
     const wpx = this.cols * s * CELL_ASPECT,
       hpx = this.rows * s;
 
-    // 1) 草地底图层
-    if (this.terrainCanvas) {
-      ctx.drawImage(this.terrainCanvas, tl.x, tl.y, wpx, hpx);
-    } else {
-      ctx.fillStyle = '#41603a';
-      ctx.fillRect(tl.x, tl.y, wpx, hpx);
+    // 1+2) 静态地形与网格按视图签名缓存；扫描逐帧动画只合成位图，不重复描数百条格线。
+    const baseSig = this._baseSigNow();
+    let baseChanged = baseSig !== this._baseSig;
+    if (this._baseCanvas && this._baseCanvas._terrain !== this.terrainCanvas) baseChanged = true;
+    if (!this._baseCanvas || baseChanged) {
+      const dpr = this._dpr || 1;
+      let base = this._baseCanvas;
+      if (
+        !base ||
+        base.width !== Math.round(this._w * dpr) ||
+        base.height !== Math.round(this._h * dpr)
+      ) {
+        base = document.createElement('canvas');
+        base.width = Math.round(this._w * dpr);
+        base.height = Math.round(this._h * dpr);
+      }
+      base._terrain = this.terrainCanvas;
+      const bc = base.getContext('2d');
+      bc.setTransform(dpr, 0, 0, dpr, 0, 0);
+      bc.clearRect(0, 0, this._w, this._h);
+      bc.fillStyle = '#0c0f14';
+      bc.fillRect(0, 0, this._w, this._h);
+      bc.imageSmoothingEnabled = true;
+      if (this.terrainCanvas) bc.drawImage(this.terrainCanvas, tl.x, tl.y, wpx, hpx);
+      else {
+        bc.fillStyle = '#41603a';
+        bc.fillRect(tl.x, tl.y, wpx, hpx);
+      }
+      this._drawGrid(bc, s, tl);
+      this._baseCanvas = base;
+      this._baseSig = baseSig;
     }
-
-    // 2) 坐标网格 + 刻度 + 全图边界（矢量，屏幕空间；玩家靠此定位）
-    this._drawGrid(ctx, s, tl);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this._baseCanvas, 0, 0);
+    ctx.restore();
 
     // 3) 实体层（屏幕空间正圆点，按视图签名缓存；缩放/平移/数据变化才重建）
     const sig = this._viewSigNow();
@@ -501,6 +553,24 @@ export class MapView {
     );
   }
 
+  /** 静态层签名：视图/DPR/尺寸/网格几何/显隐任一变化都必须重绘底图。 */
+  _baseSigNow() {
+    const g = this._gg;
+    return (
+      this._viewSigNow() +
+      '|dpr=' +
+      this._dpr +
+      '|' +
+      this.cols +
+      'x' +
+      this.rows +
+      '|grid=' +
+      [g.nx, g.ny, g.gw, g.gh, g.offY].join(',') +
+      ':' +
+      String(this.showGrid)
+    );
+  }
+
   /** 重建实体点：屏幕空间正圆点（固定像素半径，随视图缩放/平移重排，视口外剔除） */
   _rebuildEntities() {
     const dpr = this._dpr || 1;
@@ -521,7 +591,32 @@ export class MapView {
     const now = Date.now(); // 护盾跨档判据的基准时刻（本轮重建共用，避免逐点取时）
     // A/B 列表已自行完成搜索与筛选；列表作用域开启后，旧图例/护盾/归属筛选不再二次隐藏结果。
     const listScoped = this.allowedPoints != null;
-    for (const e of this.store.entities.values()) {
+    const vk =
+      this.activeVk != null ? this.activeVk : this.store.loadedVk != null ? this.store.loadedVk : 0;
+    let candidates = this.store.entities.values();
+    if (listScoped && typeof this.store.pointAt === 'function') {
+      // 列表已限制为最多 500 个目标：按坐标逐点反查，绘制成本与扫描桶总量无关。
+      candidates = [];
+      for (const key of this.allowedPoints) {
+        const parts = key.split(':');
+        if (parts.length !== 3) continue;
+        const e = this.store.pointAt(vk, Number(parts[1]), Number(parts[2]));
+        if (e && this._pointKey(e) === key) candidates.push(e);
+      }
+    } else if (typeof this.store.entitiesInRange === 'function') {
+      // 非列表作用域保留视口矩形查询；测试替身缺少 pointAt 时也走此兼容路径。
+      const margin = R + 1;
+      const tl = this._s2w(-margin, -margin);
+      const br = this._s2w(this._w + margin, this._h + margin);
+      candidates = this.store.entitiesInRange(
+        vk,
+        Math.floor(tl.x),
+        Math.floor(tl.y),
+        Math.ceil(br.x - tl.x),
+        Math.ceil(br.y - tl.y),
+      );
+    }
+    for (const e of candidates) {
       if (listScoped && !this.allowedPoints.has(this._pointKey(e))) continue;
       if (!listScoped && this.activeVk != null) {
         // 视角桶：旧档无 vk 时退按点自身服号，都无则 0
