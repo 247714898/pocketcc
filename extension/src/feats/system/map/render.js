@@ -4,7 +4,9 @@
  *   实体层：store 里的点，离屏缓存成一张 1px/cell 的点图，仅在数据/筛选变化时重建（主渲染只 drawImage）；
  *   雷达层：扫描动效组合——覆盖范围发光描边 + 已扫块余晖拖尾 + 整行滑过的雷达扫波（尾带+亮线）+
  *           起扫块虚线框十字标记；扫波前跨块边线才释放该块数据显示。逐帧轻绘。
- * 交互：滚轮以光标为锚缩放、指针拖拽平移；宽度优先模式 zoom=1 铺满全图宽度（高度不足时上下裁剪），放大后可平移。
+ * 交互：滚轮以光标为锚缩放、指针拖拽平移；宽度优先模式下最小缩放（zoom=1）整图刚好铺满显示区域
+ *       （格子随视口长宽拉宽），放大后保持同一格子形状可平移查看细节；扫描中换行自动纵向跟随
+ *       当前扫描行（用户拖拽后让位，复位/重新开扫恢复）。
  *       点击（非拖拽）某格 → cell 反算 → cellToGame → nav.flyTo 复用原生导航（只读+发包红线，不改游戏数据）。
  *
  * 布局口径：正交 cell 网格（每 cell 一方格），非等距菱形——色块抽象图够用且点击命中零歧义；
@@ -21,9 +23,9 @@ const log = createLog('MAPRENDER');
 /** @type {number} 实体点屏幕半径（CSS px，不随缩放变化，保证始终可读且为正圆） */
 const ENTITY_DOT_R = 2.6;
 
-/** @type {number} 最大放大倍率（相对 fit-to-view） */
+/** @type {number} 最大放大倍率（相对全图铺满基准） */
 const MAX_ZOOM = 12;
-/** @type {number} 最小（等比缩到刚好完整展示扫描网格 = 1，含图外 padding 区） */
+/** @type {number} 最小缩放下限：宽度优先模式下 zoom=1 即整图铺满显示区域（含图外 padding 区） */
 const MIN_ZOOM = 1;
 
 export class MapView {
@@ -53,6 +55,8 @@ export class MapView {
     this._ctx = { selfPid: 0, selfAid: 0, selfServer: 0 };
     /** @type {?number} 当前视角桶（只看该区采到的点；null=不过滤，视角号取不到时的降级） */
     this.activeVk = null;
+    /** @type {?Set<number>} 显示点类型白名单（找玩家/找飞船分页各只看自己的类型；null=不限制） */
+    this.pointTypes = null;
     /** @type {string} 归属筛选模式：all/self/ally/enemy/none */
     this.ownerMode = 'all';
     /** @type {number} 本人 pid（归属分类基准，Number 不 |0 截断） */
@@ -130,6 +134,8 @@ export class MapView {
     this._lastDrawAt = 0;
     /** @type {{x:number,y:number,moved:boolean}|null} 拖拽态 */
     this._drag = null;
+    /** @type {boolean} 扫描中是否让视口纵向跟随当前扫描行（用户手动拖拽后让位，fit/重新开扫复位） */
+    this._followScan = true;
     /** @type {number} CSS 像素宽/高 */
     this._w = 0;
     this._h = 0;
@@ -150,12 +156,22 @@ export class MapView {
 
   // ── 视图变换（world=cell 单位 ↔ screen=CSS 像素） ──
 
-  /** @returns {number} 有效缩放：fit-to-view 基准（x 按 cell 宽高比，y 按网格总高含向外 padding）× 用户 zoom */
+  /** @returns {number} 每 cell 纵向像素：宽度优先模式下 zoom=1 即全图高度适配，放大按此基准 */
   _scale() {
     const sp = this._gridSpan();
     const widthFit = this._w / (this.cols * CELL_ASPECT);
-    const base = this._fitWidth ? widthFit : Math.min(widthFit, this._h / (sp.bot - sp.top));
+    const heightFit = this._h / (sp.bot - sp.top);
+    const base = this._fitWidth ? heightFit : Math.min(widthFit, heightFit);
     return base * this.zoom;
+  }
+
+  /**
+   * 每 cell 横向像素：宽度优先模式下 zoom=1 即全图宽度适配，格子随视口长宽比例拉宽；
+   * 放大后保持同一格子形状。
+   * @returns {number}
+   */
+  _scaleX() {
+    return this._fitWidth ? (this._w / this.cols) * this.zoom : this._scale() * CELL_ASPECT;
   }
 
   /** 扫描网格纵向范围（cell）：定标格超出地图边界的部分析出为图外 padding，视口/裁剪/绘制均按此完整展示 */
@@ -164,35 +180,32 @@ export class MapView {
     return { top: Math.min(0, g.offY), bot: Math.max(this.rows, g.offY + g.ny * g.gh) };
   }
 
-  /** world(cell) → screen(CSS px)：x 乘 CELL_ASPECT 还原真实足迹比例 */
+  /** world(cell) → screen(CSS px)：x/y 分别按横向/纵向缩放映射 */
   _w2s(wx, wy) {
-    const s = this._scale();
     return {
-      x: this._w / 2 + (wx - this.cols / 2) * s * CELL_ASPECT + this.panX,
-      y: this._h / 2 + (wy - this.rows / 2) * s + this.panY,
+      x: this._w / 2 + (wx - this.cols / 2) * this._scaleX() + this.panX,
+      y: this._h / 2 + (wy - this.rows / 2) * this._scale() + this.panY,
     };
   }
 
-  /** screen(CSS px) → world(cell)：x 除以 (s·CELL_ASPECT) 反算 */
+  /** screen(CSS px) → world(cell)：x/y 分别按横向/纵向缩放反算 */
   _s2w(sx, sy) {
-    const s = this._scale();
     return {
-      x: (sx - this._w / 2 - this.panX) / (s * CELL_ASPECT) + this.cols / 2,
-      y: (sy - this._h / 2 - this.panY) / s + this.rows / 2,
+      x: (sx - this._w / 2 - this.panX) / this._scaleX() + this.cols / 2,
+      y: (sy - this._h / 2 - this.panY) / this._scale() + this.rows / 2,
     };
   }
 
-  /** 平移夹持：普通模式 zoom=1 锁居中；宽度优先模式允许纵向平移查看被裁剪区域 */
+  /** 平移夹持：全图铺满态锁居中；放大后按地图矩形与视口差集限制平移 */
   _clampPan() {
     if (this.zoom <= MIN_ZOOM && !this._fitWidth) {
       this.panX = 0;
       this.panY = 0;
       return;
     }
-    const s = this._scale();
     const sp = this._gridSpan();
-    const halfW = (this.cols * s * CELL_ASPECT) / 2,
-      halfH = ((sp.bot - sp.top) * s) / 2;
+    const halfW = (this.cols * this._scaleX()) / 2,
+      halfH = ((sp.bot - sp.top) * this._scale()) / 2;
     const limX = Math.max(0, halfW - this._w / 2),
       limY = Math.max(0, halfH - this._h / 2);
     this.panX = Math.max(-limX, Math.min(limX, this.panX));
@@ -216,6 +229,7 @@ export class MapView {
     this.canvas.style.width = cssW + 'px';
     this.canvas.style.height = cssH + 'px';
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this._clampPan(); // 尺寸变化后平移边界随之改变，先钳制避免越界留白
     this.invalidate();
   }
 
@@ -272,6 +286,21 @@ export class MapView {
       selfAid: ctx.selfAid || 0,
       selfServer: ctx.selfServer || 0,
     };
+    this._entityDirty = true;
+    this.invalidate();
+  }
+
+  /**
+   * 设地图显示的点类型白名单（找玩家页=城池、找夺宝飞船页=飞船；null=不限制）。
+   * 扫描入库只保留这两类点，白名单再按当前页二次收口。
+   * @param {?Array<number>} types
+   */
+  setPointTypes(types) {
+    const next = Array.isArray(types) && types.length ? new Set(types) : null;
+    const old = this.pointTypes;
+    if (!next && !old) return;
+    if (next && old && next.size === old.size && [...next].every((t) => old.has(t))) return;
+    this.pointTypes = next;
     this._entityDirty = true;
     this.invalidate();
   }
@@ -352,6 +381,7 @@ export class MapView {
         this._waveFrac = 0;
         this._waveShown = 0;
         this._entityDirty = true;
+        this._followScanRow(j);
       } // 换行：冲刷上行未释放数据；蛇形行尾与下行起点同侧，x 几乎不动
       this._targetFrac = j & 1 ? nx - i : i + 1; // 目标=行内已完成块数（向西行自右端起计）
       this._trail.push({ i, j, t: now });
@@ -375,12 +405,27 @@ export class MapView {
     this.invalidate();
   }
 
-  /** 把指定格平移到画布中心（zoom=1 全图已在视中，仅重绘） */
+  /**
+   * 扫描换行时把视口纵向对到当前行：宽度优先模式下全图高于视口，不跟随则扫波常落在视口外。
+   * 只在仍存在纵向裁剪（zoom 高于全图适配）且用户未手动拖拽（_followScan）时生效；
+   * 换行才动作一次，不逐帧改视图。
+   * @param {number} j 块网格行号
+   */
+  _followScanRow(j) {
+    if (!this._followScan || !this._fitWidth || this.zoom <= MIN_ZOOM + 1e-6) return;
+    const g = this._gg;
+    const rowMid = g.offY + (j + 0.5) * g.gh;
+    const prev = this.panY;
+    this.panY = -(rowMid - this.rows / 2) * this._scale();
+    this._clampPan();
+    if (Math.abs(this.panY - prev) >= 0.5) this.invalidate();
+  }
+
+  /** 把指定格平移到画布中心（最小缩放整图铺满时已在视中，仅重绘） */
   recenter(cellX, cellY) {
-    if (this.zoom > MIN_ZOOM) {
-      const s = this._scale();
-      this.panX = -((cellX + 0.5 - this.cols / 2) * s * CELL_ASPECT);
-      this.panY = -((cellY + 0.5 - this.rows / 2) * s);
+    if (this.zoom > MIN_ZOOM + 1e-6) {
+      this.panX = -((cellX + 0.5 - this.cols / 2) * this._scaleX());
+      this.panY = -((cellY + 0.5 - this.rows / 2) * this._scale());
       this._clampPan();
     }
     this.invalidate();
@@ -396,6 +441,7 @@ export class MapView {
 
   /** 扫描态（true 时逐帧脉动动画） */
   setScanning(on) {
+    const was = this.scanning;
     this.scanning = !!on;
     if (!this.scanning) {
       // 停扫：扫波/测速复位，实体层冲刷一次（末块数据不压箱），其余晖自然播完
@@ -407,6 +453,8 @@ export class MapView {
       this._waveLastT = 0;
       this._waveShown = 0;
       this._entityDirty = true;
+    } else if (!was) {
+      this._followScan = true; // 新一轮扫描恢复纵向跟随（覆盖上一轮用户拖拽造成的让位）
     }
     this.invalidate();
   }
@@ -440,11 +488,12 @@ export class MapView {
     this.invalidate();
   }
 
-  /** 复位到「刚好完整展示全图」（zoom=1、平移清零） */
+  /** 复位到「全图刚好铺满显示区域」（最小缩放、平移清零） */
   fit() {
-    this.zoom = 1;
+    this.zoom = MIN_ZOOM;
     this.panX = 0;
     this.panY = 0;
+    this._followScan = true; // 复位视图 = 重新接受扫描行跟随
     this.invalidate();
   }
 
@@ -480,7 +529,7 @@ export class MapView {
 
     const tl = this._w2s(0, 0);
     const s = this._scale();
-    const wpx = this.cols * s * CELL_ASPECT,
+    const wpx = this.cols * this._scaleX(),
       hpx = this.rows * s;
 
     // 1+2) 静态地形与网格按视图签名缓存；扫描逐帧动画只合成位图，不重复描数百条格线。
@@ -589,10 +638,13 @@ export class MapView {
     const R = ENTITY_DOT_R;
     const TAU = Math.PI * 2;
     const now = Date.now(); // 护盾跨档判据的基准时刻（本轮重建共用，避免逐点取时）
-    // A/B 列表已自行完成搜索与筛选；列表作用域开启后，旧图例/护盾/归属筛选不再二次隐藏结果。
+    // A/B 列表已自行完成搜索与筛选；列表作用域开启后，图例/护盾/归属筛选不再二次隐藏结果。
     const listScoped = this.allowedPoints != null;
+    // 单桶驻留：entitiesInRange/pointAt 均以 loadedVk 归属守卫，查询必须用驻留桶；
+    // 视角桶只在两者一致时作冗余校验（切桶窗口期以驻留桶为准，避免整图突然打空）。
     const vk =
-      this.activeVk != null ? this.activeVk : this.store.loadedVk != null ? this.store.loadedVk : 0;
+      this.store.loadedVk != null ? this.store.loadedVk : this.activeVk != null ? this.activeVk : 0;
+    const checkVk = this.activeVk != null && this.activeVk === vk ? this.activeVk : null;
     let candidates = this.store.entities.values();
     if (listScoped && typeof this.store.pointAt === 'function') {
       // 列表已限制为最多 500 个目标：按坐标逐点反查，绘制成本与扫描桶总量无关。
@@ -617,11 +669,13 @@ export class MapView {
       );
     }
     for (const e of candidates) {
+      // 类型白名单先于一切筛选：当前页只画自己的目标类型（野怪/资源等不显示）
+      if (this.pointTypes && !this.pointTypes.has(Number(e.pointType))) continue;
       if (listScoped && !this.allowedPoints.has(this._pointKey(e))) continue;
-      if (!listScoped && this.activeVk != null) {
-        // 视角桶：旧档无 vk 时退按点自身服号，都无则 0
-        const vk = e.vk != null ? e.vk : e.k != null ? e.k : 0;
-        if (vk !== this.activeVk) continue;
+      if (!listScoped && checkVk != null) {
+        // 视角桶冗余校验：旧档无 vk 时退按点自身服号，都无则 0
+        const evk = e.vk != null ? e.vk : e.k != null ? e.k : 0;
+        if (evk !== checkVk) continue;
       }
       if (
         !listScoped &&
@@ -666,7 +720,7 @@ export class MapView {
 
   /**
    * 屏幕空间绘网格：主网格=扫描块网格（nx×ny 均分全图，与扫描块/高亮对齐）、次网格=块内逐轴等分，末尾画全图边框。
-   * 均分保证无右边/下边不均裁切格；x 按 CELL_ASPECT 拉伸保持真实足迹比例；不标坐标数字。
+   * 均分保证无右边/下边不均裁切格；x 按横向缩放（视口长宽比例）绘制；不标坐标数字。
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} s 每 cell 垂直像素
    * @param {{x:number,y:number}} tl 世界 (0,0) 的屏幕坐标
@@ -675,7 +729,7 @@ export class MapView {
     if (!this.showGrid) return;
     const cols = this.cols,
       rows = this.rows;
-    const sx = s * CELL_ASPECT,
+    const sx = this._scaleX(),
       sy = s;
     const wpx = cols * sx,
       hpx = rows * sy;
@@ -744,7 +798,7 @@ export class MapView {
   /** 块网格下标 i/j → 屏幕矩形（与 _drawGrid 同一套定标固定格几何；首末行可探出地图，由调用方裁剪） */
   _blockRectPx(i, j, s, tl) {
     const g = this._gg;
-    const bwpx = (g.gw / 2) * s * CELL_ASPECT,
+    const bwpx = (g.gw / 2) * this._scaleX(),
       bhpx = g.gh * s;
     return {
       x: tl.x + Math.max(0, Math.min(g.nx - 1, i)) * bwpx,
@@ -756,7 +810,7 @@ export class MapView {
 
   /** 雷达动效层：发光覆盖框 + 余晖拖尾 + 整行滑过的雷达扫波 + 起扫块十字标记 */
   _drawRadar(ctx, s, tl) {
-    const AS = CELL_ASPECT;
+    const sx = this._scaleX();
     const cols = this.cols,
       rows = this.rows;
     const now = Date.now();
@@ -764,10 +818,12 @@ export class MapView {
     const sp = this._gridSpan();
     ctx.save();
     ctx.beginPath();
-    ctx.rect(tl.x, tl.y + sp.top * s, cols * s * AS, (sp.bot - sp.top) * s);
+    ctx.rect(tl.x, tl.y + sp.top * s, cols * sx, (sp.bot - sp.top) * s);
     ctx.clip();
-    // 1) 覆盖范围（当前桶 bound）发光描边；尚无数据时默认按全图范围出边框（边框常驻可见）
-    const b = this.store.bucketMeta(this.activeVk != null ? this.activeVk : 0).bound;
+    // 1) 覆盖范围（驻留桶 bound，与实体查询同源）发光描边；尚无数据时默认按全图范围出边框（边框常驻可见）
+    const metaVk =
+      this.store.loadedVk != null ? this.store.loadedVk : this.activeVk != null ? this.activeVk : 0;
+    const b = this.store.bucketMeta(metaVk).bound;
     const hasBound = isFinite(b.minX) && isFinite(b.maxX) && b.maxX > b.minX && b.maxY > b.minY;
     {
       const minX = hasBound ? Math.max(0, b.minX) : 0,
@@ -780,12 +836,7 @@ export class MapView {
         ctx.shadowBlur = 4;
         ctx.strokeStyle = hasBound ? 'rgba(120,180,255,.4)' : 'rgba(120,180,255,.28)';
         ctx.lineWidth = 1;
-        ctx.strokeRect(
-          tl.x + minX * s * AS,
-          tl.y + minY * s,
-          (maxX - minX) * s * AS,
-          (maxY - minY) * s,
-        );
+        ctx.strokeRect(tl.x + minX * sx, tl.y + minY * s, (maxX - minX) * sx, (maxY - minY) * s);
         ctx.restore();
       }
     }
@@ -805,7 +856,7 @@ export class MapView {
       const g = this._gg;
       const nx = g.nx,
         ny = g.ny;
-      const wpx = cols * s * AS;
+      const wpx = cols * sx;
       const bhpx = g.gh * s;
       const j = Math.max(0, Math.min(ny - 1, this._waveRow));
       const ry = Math.max(tl.y + sp.top * s, tl.y + g.offY * s + j * bhpx); // 裁剪界=网格顶（含 padding）
@@ -875,9 +926,9 @@ export class MapView {
           y0 = Math.max(0, Math.min(rows, cb.cy));
         const w0 = Math.min(cb.cw, cols - x0),
           h0 = Math.min(cb.ch, rows - y0);
-        x = tl.x + x0 * s * AS;
+        x = tl.x + x0 * sx;
         y = tl.y + y0 * s;
-        w = w0 * s * AS;
+        w = w0 * sx;
         h = h0 * s;
       }
       if (w > 0 && h > 0) {
@@ -924,10 +975,9 @@ export class MapView {
       const before = this._s2w(sx, sy);
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
       this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom * factor));
-      // 以光标为锚：缩放后让 before 仍落在同一屏幕点（x 方向含 CELL_ASPECT，与 _w2s 一致）
-      const s = this._scale();
-      this.panX = sx - this._w / 2 - (before.x - this.cols / 2) * s * CELL_ASPECT;
-      this.panY = sy - this._h / 2 - (before.y - this.rows / 2) * s;
+      // 以光标为锚：缩放后让 before 仍落在同一屏幕点（x 用横向缩放，与 _w2s 一致）
+      this.panX = sx - this._w / 2 - (before.x - this.cols / 2) * this._scaleX();
+      this.panY = sy - this._h / 2 - (before.y - this.rows / 2) * this._scale();
       this._clampPan();
       this.invalidate();
     };
@@ -941,7 +991,10 @@ export class MapView {
       if (!this._drag) return;
       const dx = e.clientX - this._drag.x,
         dy = e.clientY - this._drag.y;
-      if (Math.abs(dx) + Math.abs(dy) > 4) this._drag.moved = true;
+      if (Math.abs(dx) + Math.abs(dy) > 4) {
+        this._drag.moved = true;
+        this._followScan = false; // 用户手动平移：本轮扫描不再抢视口
+      }
       this.panX = this._drag.ox + dx;
       this.panY = this._drag.oy + dy;
       this._clampPan();

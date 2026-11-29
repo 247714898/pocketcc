@@ -17,8 +17,9 @@
 import { createLog } from '../../../core/log.js';
 import { esc as utilEsc } from '../../../core/util.js';
 import { MapView } from './render.js';
-import { SERVER, fmtLargeNum } from '../../../core/map.js';
+import { SERVER, fmtLargeNum, CITY_POINT_TYPE } from '../../../core/map.js';
 import { FILTER_TREE, SUB_MAP } from './map-meta.js';
+import { TREASURE_SHIP_POINT_TYPE } from './ship-model.js';
 import { OverlayShell, clampGeom as overlayClamp } from '../../../core/overlay.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=MAPOVERLAY） */
@@ -57,9 +58,10 @@ const OWN_MODES = [
 
 /** A/B 表格列定义：宽度可拖拽/键盘调整，排序与渲染共用 key。 */
 const PLAYER_COLS = [
-  { key: 'name', label: '玩家名称', width: 190, type: 'text' },
-  { key: 'id', label: 'UID', width: 130, type: 'text' },
   { key: 'alliance', label: '联盟名称', width: 140, type: 'text' },
+  { key: 'name', label: '玩家名称', width: 180, type: 'text' },
+  { key: 'id', label: 'UID', width: 120, type: 'text' },
+  { key: 'level', label: '玩家等级', width: 80, type: 'number', align: 'right' },
   { key: 'basePower', label: '基地战力', width: 110, type: 'number', align: 'right' },
   { key: 'baseTroops', label: '基地兵力', width: 110, type: 'number', align: 'right' },
   { key: 'shieldEnd', label: '护盾时间', width: 130, type: 'number', align: 'right' },
@@ -108,16 +110,15 @@ const CSS = `
     color:#cdd8e6;font:inherit;font-size:12px;padding:2px 4px;cursor:pointer;}
   .pcg-sel option{background:#1a2028;color:#e8eef7;}
   .pcg-lbl{font-size:11px;color:#8b98a9;}
-  .pcg-prog{flex:1;min-width:80px;display:flex;align-items:center;gap:8px;font-size:11px;color:#8b98a9;}
-  .pcg-track{flex:1;height:5px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden;}
-  .pcg-fill{height:100%;width:0;background:linear-gradient(90deg,#4a9fff,#5be0a0);transition:width .2s;}
+  .pcg-prog{flex:1 1 240px;min-width:160px;display:flex;align-items:center;gap:10px;font-size:11px;color:#8b98a9;}
+  .pcg-track{flex:1 1 auto;height:9px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden;
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);}
+  .pcg-fill{display:block;height:100%;width:0;background:linear-gradient(90deg,#3f8cff,#6fc0ff);transition:width .2s;}
   .pcg-legend{position:relative;display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:7px 0 3px;}
   .pcg-dot{width:9px;height:9px;border-radius:2px;display:inline-block;}
   .pcg-body{flex:1 1 auto;min-height:0;display:flex;background:#0c0f14;}
   .pcg-cwrap{flex:1 1 auto;min-width:0;position:relative;}
   .pcg-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair;}
-  .pcg-status{position:absolute;left:8px;bottom:6px;font-size:11px;color:#9fb0c4;background:rgba(10,14,20,.7);
-    padding:2px 8px;border-radius:5px;pointer-events:none;white-space:nowrap;}
   .pcg-toast{position:absolute;left:50%;top:44%;transform:translateX(-50%);max-width:86%;padding:5px 12px;
     border-radius:6px;background:rgba(8,10,14,.92);border:1px solid rgba(255,255,255,.2);color:#ffd0b8;
     font-size:12px;pointer-events:none;opacity:0;transition:opacity .2s;z-index:3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -218,8 +219,8 @@ const CSS = `
   .pcg-sort{display:flex;align-items:center;justify-content:inherit;gap:5px;width:100%;min-width:0;border:none;background:transparent;
     color:#9fb0c4;font:inherit;font-size:11px;padding:7px 2px;cursor:pointer;text-align:inherit;white-space:nowrap;}
   .pcg-sort:hover{color:#e4eefb;}
-  .pcg-sort .arrow{font-size:9px;color:#5aa2ff;opacity:0;}
-  .pcg-sort[aria-sort="ascending"] .arrow,.pcg-sort[aria-sort="descending"] .arrow{opacity:1;}
+  .pcg-sort .arrow{font-size:9px;color:#5aa2ff;opacity:.32;}
+  .pcg-sort .arrow.on{opacity:1;font-weight:700;}
   .pcg-resizer{position:absolute;top:3px;right:-3px;bottom:3px;width:7px;cursor:col-resize;touch-action:none;z-index:3;}
   .pcg-resizer::after{content:"";position:absolute;left:3px;top:3px;bottom:3px;width:1px;background:rgba(255,255,255,.14);}
   .pcg-resizer:hover::after,.pcg-resizer:focus-visible::after{width:2px;background:#5aa2ff;}
@@ -278,7 +279,9 @@ const CSS = `
   .pcg-mapviewactions .pcg-btn{height:26px;padding:0 8px;border-color:var(--line);border-radius:7px;
     background:var(--panel-2);color:var(--text-2);font-size:10px;}
   .pcg-mapviewactions .pcg-btn:hover{border-color:#3a5274;background:var(--panel-3);color:var(--text);}
-  .pcg-prog{flex:0 1 150px;min-width:96px;color:var(--text-3);font-size:10px;}
+  .pcg-prog{flex:1 1 240px;min-width:170px;color:var(--text-3);font-size:10px;}
+    .pcg-track{height:9px;border-radius:999px;background:var(--panel-3);box-shadow:inset 0 0 0 1px var(--line);}
+    .pcg-fill{background:linear-gradient(90deg,#3f8cff,#6fc0ff);}
   .pcg-body{flex-direction:column;background:var(--bg);}
   .pcg-cwrap{flex:0 0 auto;width:auto;height:58%;min-height:160px;margin:14px 14px 0;overflow:hidden;
     background:var(--panel);border:1px solid var(--line);border-radius:14px;}
@@ -290,13 +293,11 @@ const CSS = `
   .pcg-splitter:hover::before,.pcg-splitter:focus-visible::before,.pcg-splitter.dragging::before{background:var(--blue);}
   .pcg-splitter:focus-visible::after{box-shadow:0 0 0 2px var(--blue);}
   .pcg-canvas{opacity:1;pointer-events:auto;}
-  .pcg-status{position:static;display:inline-flex;flex:0 1 320px;align-items:center;margin-left:auto;padding:3px 8px;
-    border:1px solid var(--line);border-radius:6px;color:var(--text-3);background:var(--panel-2);font-size:10px;
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .pcg-status[hidden]{display:none;}
   .pcg-toast{top:auto;bottom:42px;border-color:var(--line);background:rgba(9,17,31,.95);color:#ffd6ad;font-size:11px;}
   .pcg-list{flex:1 1 auto;min-width:0;min-height:0;margin:14px;border:1px solid var(--line);border-radius:14px;
     background:var(--panel);overflow:hidden;}
+  .pcg-listhead{display:flex;align-items:center;gap:10px;flex:0 0 auto;padding:10px 14px;
+    border-bottom:1px solid var(--line-soft);}
   .pcg-mode-label{color:var(--text-3);font-size:10px;white-space:nowrap;}
   .pcg-modes{display:flex;align-items:center;gap:4px;flex:0 0 auto;}
   .pcg-modes .pcg-tab{display:flex;align-items:center;gap:7px;height:28px;padding:0 10px;border:1px solid var(--line);
@@ -321,13 +322,30 @@ const CSS = `
   .pcg-lsearch{flex:1 1 auto;min-width:0;margin:0;padding:0;border:0;outline:0;background:transparent;color:var(--text);font-size:12px;}
   .pcg-lsearch::placeholder{color:var(--text-3);}
   .pcg-key-hint{padding:1px 5px;border:1px solid var(--line);border-radius:4px;color:var(--text-3);background:var(--panel);font-size:9px;}
-  .pcg-filters{gap:6px;}
+  .pcg-filters{display:flex;gap:8px;flex-wrap:wrap;}
+  .pcg-fgroup{display:flex;align-items:center;gap:5px;height:30px;padding:0 8px;border:1px solid var(--line);
+    border-radius:9px;background:var(--panel-2);}
+  .pcg-flabel{color:var(--text-3);font-size:10px;white-space:nowrap;}
+  .pcg-fop{color:var(--text-3);font-size:10px;}
+  .pcg-fnum{width:52px;height:22px;margin:0;padding:0 6px;border:1px solid var(--line-soft);border-radius:6px;
+    background:var(--panel);color:var(--text);font-size:11px;font-variant-numeric:tabular-nums;
+    -moz-appearance:textfield;appearance:textfield;}
+  .pcg-fnum::-webkit-inner-spin-button,.pcg-fnum::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}
+  .pcg-fnum:focus{outline:none;border-color:#3f6898;}
   .pcg-filter{height:26px;padding:0 10px;border:1px solid transparent;border-radius:999px;color:var(--text-2);
     background:var(--panel-3);font-size:11px;}
   .pcg-filter:hover{color:var(--text);background:#20334e;}
   .pcg-filter.on{border-color:rgba(98,168,255,.35);color:var(--blue);background:var(--blue-bg);font-weight:600;}
   .pcg-lcount{display:none;}
-  .pcg-tablewrap{flex:1 1 auto;min-height:96px;margin-top:11px;padding-right:2px;border:0;overflow-x:hidden;overflow-y:auto;}
+  .pcg-tablewrap{flex:1 1 auto;min-height:96px;margin-top:11px;padding-right:2px;border:0;overflow-x:hidden;overflow-y:auto;
+    scrollbar-width:thin;scrollbar-color:#2e4058 transparent;}
+  .pcg-tablewrap::-webkit-scrollbar{width:8px;height:8px;}
+  .pcg-tablewrap::-webkit-scrollbar-track{background:transparent;}
+  .pcg-tablewrap::-webkit-scrollbar-thumb{background:#2e4058;border-radius:999px;background-clip:padding-box;
+    border:2px solid transparent;}
+  .pcg-tablewrap::-webkit-scrollbar-thumb:hover{background:#3a5274;background-clip:padding-box;border:2px solid transparent;}
+  .pcg-tablewrap::-webkit-scrollbar-button{display:none;}
+  .pcg-tablewrap::-webkit-scrollbar-corner{background:transparent;}
   .pcg-table{display:flex;min-width:0;width:100%;flex-direction:column;gap:5px;}
   .pcg-tr{width:100%;min-width:0;border:1px solid var(--line-soft);border-radius:9px;background:var(--panel-2);}
   .pcg-thead{position:sticky;top:0;z-index:6;background:var(--panel-3);box-shadow:none;}
@@ -481,7 +499,13 @@ export class MapOverlay extends OverlayShell {
     this._tab = 'player';
     this._playerFilter = 'all';
     this._shipFilter = 'all';
-    this._sort = { player: { key: 'name', dir: 1 }, ship: { key: 'roundMid', dir: -1 } };
+    /** @type {?number} 玩家等级下限（null=不限；与护盾过滤为「与」关系） */
+    this._playerLevelMin = null;
+    /** @type {Object<string,{keys:Array<{key:string,dir:number}>}>} 每页组合排序键（首键为主排序） */
+    this._sort = {
+      player: { keys: [{ key: 'name', dir: 1 }] },
+      ship: { keys: [{ key: 'roundMid', dir: -1 }] },
+    };
     this._widths = {
       player: Object.assign({}, DEFAULT_WIDTHS.player),
       ship: Object.assign({}, DEFAULT_WIDTHS.ship),
@@ -566,11 +590,6 @@ export class MapOverlay extends OverlayShell {
         `<div class="pcg-titlebar" title="拖动移动窗口"><span class="pcg-grip">⠿</span><span class="pcg-title">世界地图</span>` +
         `<span class="pcg-tspacer"></span><button class="pcg-close" title="关闭" aria-label="关闭">✕</button></div>` +
         `<div class="pcg-toolbar" role="toolbar" aria-label="世界地图工具">` +
-        `<span class="pcg-mode-label">搜索模式</span><div class="pcg-modes" role="tablist" aria-label="搜索模式">` +
-        `<button class="pcg-tab" type="button" role="tab" id="pcg-tab-player" aria-controls="pcg-pane-player" aria-selected="true" data-tab="player">` +
-        `<span class="pcg-tabtitle">地图-搜索玩家</span><span class="pcg-tabcount" data-tabcount="player">0</span></button>` +
-        `<button class="pcg-tab" type="button" role="tab" id="pcg-tab-ship" aria-controls="pcg-pane-ship" aria-selected="false" tabindex="-1" data-tab="ship">` +
-        `<span class="pcg-tabtitle">夺宝-抓小偷</span><span class="pcg-tabcount" data-tabcount="ship">0</span></button></div>` +
         `<span class="pcg-live">已就绪</span><span class="pcg-dim">/ ${SERVER.gameXMax || 408} × ${SERVER.gameYMax || 952}</span>` +
         `<span class="pcg-srvbadge" hidden></span>` +
         `<div class="pcg-legend"><span><i class="pcg-legend-dot"></i>玩家目标</span><span><i class="pcg-legend-dot gold"></i>夺宝飞船</span></div>` +
@@ -583,7 +602,6 @@ export class MapOverlay extends OverlayShell {
         `<button class="pcg-btn act-zout" title="缩小" aria-label="缩小">－</button>` +
         `<button class="pcg-btn act-grid" title="切换坐标网格" aria-pressed="true">网格</button></div>` +
         `<span class="pcg-prog"><span class="pcg-text">未扫描</span><span class="pcg-track"><span class="pcg-fill"></span></span></span>` +
-        `<span class="pcg-status">当前视野：王座大陆 · 地图仅显示当前列表筛选结果</span>` +
         `</div></div>` +
         `<div hidden style="display:none">${legend}${shield}</div>` +
         `<div class="pcg-body"><div class="pcg-cwrap">` +
@@ -591,15 +609,25 @@ export class MapOverlay extends OverlayShell {
         `<div class="pcg-toast" role="status" aria-live="polite"></div></div>` +
         `<div class="pcg-splitter" role="separator" aria-orientation="horizontal" aria-label="调整地图与表格显示比例" tabindex="0"></div>` +
         `<div class="pcg-list">` +
+        `<div class="pcg-listhead"><span class="pcg-mode-label">搜索模式</span>` +
+        `<div class="pcg-modes" role="tablist" aria-label="搜索模式">` +
+        `<button class="pcg-tab" type="button" role="tab" id="pcg-tab-player" aria-controls="pcg-pane-player" aria-selected="true" data-tab="player">` +
+        `<span class="pcg-tabtitle">找玩家</span><span class="pcg-tabcount" data-tabcount="player">0</span></button>` +
+        `<button class="pcg-tab" type="button" role="tab" id="pcg-tab-ship" aria-controls="pcg-pane-ship" aria-selected="false" tabindex="-1" data-tab="ship">` +
+        `<span class="pcg-tabtitle">找夺宝飞船</span><span class="pcg-tabcount" data-tabcount="ship">0</span></button></div></div>` +
         `<section class="pcg-pane" id="pcg-pane-player" role="tabpanel" aria-labelledby="pcg-tab-player">` +
         `<div class="pcg-tools"><label class="pcg-searchbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>` +
         `<span class="sr-only" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">搜索玩家昵称</span>` +
         `<input class="pcg-lsearch" type="search" aria-label="搜索玩家昵称" placeholder="玩家昵称" autocomplete="off"/><span class="pcg-key-hint">Enter</span></label>` +
         `<div class="pcg-filters" aria-label="玩家筛选">` +
+        `<div class="pcg-fgroup" role="group" aria-label="等级过滤">` +
+        `<span class="pcg-flabel">等级</span><span class="pcg-fop" aria-hidden="true">≥</span>` +
+        `<input class="pcg-fnum pcg-lvmin" type="number" min="0" max="100" step="1" placeholder="不限" aria-label="玩家等级下限" title="只显示等级不低于该值的玩家" /></div>` +
+        `<div class="pcg-fgroup" role="group" aria-label="护盾过滤">` +
+        `<span class="pcg-flabel">护盾</span>` +
         `<button class="pcg-filter on" type="button" data-pfilter="all" aria-pressed="true">全部</button>` +
         `<button class="pcg-filter" type="button" data-pfilter="has" aria-pressed="false">有盾</button>` +
-        `<button class="pcg-filter" type="button" data-pfilter="none" aria-pressed="false">无盾</button>` +
-        `<button class="pcg-filter" type="button" data-pfilter="solo" aria-pressed="false">落单</button></div></div>` +
+        `<button class="pcg-filter" type="button" data-pfilter="none" aria-pressed="false">无盾</button></div></div></div>` +
         `<div class="pcg-lcount"></div><div class="pcg-tablewrap"><div class="pcg-table" data-table="player"></div></div></section>` +
         `<section class="pcg-pane" id="pcg-pane-ship" role="tabpanel" aria-labelledby="pcg-tab-ship" hidden>` +
         `<div class="pcg-tools"><div class="pcg-filters" aria-label="飞船筛选">` +
@@ -615,7 +643,6 @@ export class MapOverlay extends OverlayShell {
     this._canvas = win.querySelector('.pcg-canvas');
     this._wrap = win.querySelector('.pcg-cwrap');
     this._splitter = win.querySelector('.pcg-splitter');
-    this._statusEl = win.querySelector('.pcg-status');
     this._livePill = win.querySelector('.pcg-live');
     this._srvBadge = win.querySelector('.pcg-srvbadge');
     this._toast = win.querySelector('.pcg-toast');
@@ -638,6 +665,7 @@ export class MapOverlay extends OverlayShell {
         this._notify('onCellContext', i, j);
       },
     });
+    this.view.setPointTypes(this._pointTypesOf(this._tab));
 
     this._wireBlockGameEvents();
     this._wireHead();
@@ -751,7 +779,7 @@ export class MapOverlay extends OverlayShell {
   }
 
   /**
-   * 更新进度显示。
+   * 更新扫描进度条与状态胶囊。
    * @param {{done:number,total:number,running:boolean}} p
    * @param {string} [note] 覆盖度/新鲜度附注
    */
@@ -762,7 +790,7 @@ export class MapOverlay extends OverlayShell {
     if (p.running)
       this._progText.textContent = `扫描 ${p.done}/${p.total}` + (note ? ' · ' + note : '');
     else if (p.total > 0 && p.done >= p.total)
-      this._progText.textContent = `完成 ${p.done}/${p.total}` + (note ? ' · ' + note : '');
+      this._progText.textContent = `已完成 ${p.done}/${p.total}` + (note ? ' · ' + note : '');
     else this._progText.textContent = note || '未扫描';
     // 扫描态驱动雷达动画与状态胶囊。
     if (this.view) this.view.setScanning(p.running);
@@ -808,14 +836,6 @@ export class MapOverlay extends OverlayShell {
     });
     const other = this._win.querySelector('input[data-g="other"]');
     if (other) other.checked = !!this._showOther;
-  }
-
-  /** 状态角标（数据时间/覆盖度等） */
-  setStatus(text) {
-    if (this._statusEl) {
-      this._statusEl.hidden = !text;
-      this._statusEl.textContent = text || '';
-    }
   }
 
   /** 区号徽标（当前视角桶）：k=0/空时隐藏 */
@@ -884,7 +904,8 @@ export class MapOverlay extends OverlayShell {
         return false;
       if (this._playerFilter === 'has' && !(p.shieldEnd > now)) return false;
       if (this._playerFilter === 'none' && p.shieldEnd > now) return false;
-      if (this._playerFilter === 'solo' && !p.solo) return false;
+      // 等级组与护盾组独立生效（与关系）：等级未知视为不命中
+      if (this._playerLevelMin != null && !(Number(p.level) >= this._playerLevelMin)) return false;
       return true;
     });
   }
@@ -894,21 +915,33 @@ export class MapOverlay extends OverlayShell {
     return this._ships.slice();
   }
 
+  /** 单列比较：坐标按 gx/gy，文本按中文数字序，数值直减；null 降级为 0/空串 */
+  _compareBy(a, b, key, dir) {
+    if (key === 'coord') return (a.gx - b.gx || a.gy - b.gy) * dir;
+    const numeric = key === 'shieldEnd' || key === 'level';
+    let av = a[key],
+      bv = b[key];
+    if (av == null) av = numeric ? 0 : '';
+    if (bv == null) bv = numeric ? 0 : '';
+    if (typeof av === 'string' || typeof bv === 'string')
+      return String(av).localeCompare(String(bv), 'zh-CN', { numeric: true }) * dir;
+    return (Number(av) - Number(bv)) * dir;
+  }
+
+  /** 默认方向：文本/坐标升序，数值（等级/战力/兵力/护盾）降序 */
+  _defaultDir(key) {
+    return key === 'name' || key === 'id' || key === 'alliance' || key === 'coord' ? 1 : -1;
+  }
+
+  /** 组合排序：按键序列依次比较，首键相同再比下一键 */
   _sortRows(rows, tab) {
-    const state = this._sort[tab];
-    const dir = state.dir;
+    const keys = this._sort[tab].keys;
     return rows.slice().sort((a, b) => {
-      let av = tab === 'player' && state.key === 'coord' ? coordText(a) : a[state.key];
-      let bv = tab === 'player' && state.key === 'coord' ? coordText(b) : b[state.key];
-      if (state.key === 'coord') {
-        av = a.gx - b.gx || a.gy - b.gy;
-        bv = 0;
+      for (const st of keys) {
+        const r = this._compareBy(a, b, st.key, st.dir);
+        if (r) return r;
       }
-      if (av == null) av = state.key === 'shieldEnd' ? 0 : '';
-      if (bv == null) bv = state.key === 'shieldEnd' ? 0 : '';
-      if (typeof av === 'string' || typeof bv === 'string')
-        return String(av).localeCompare(String(bv), 'zh-CN', { numeric: true }) * dir;
-      return (Number(av) - Number(bv)) * dir;
+      return 0;
     });
   }
 
@@ -921,11 +954,36 @@ export class MapOverlay extends OverlayShell {
     this._renderMapPoints(players, ships);
   }
 
-  /** 恢复原 Canvas 网格，但实体仍严格限制为当前 A/B 页筛选后的点。 */
+  /**
+   * 当前页服务的点类型：找玩家只看玩家城池、找夺宝飞船只看夺宝飞船。
+   * @param {string} tab
+   * @returns {number[]}
+   */
+  _pointTypesOf(tab) {
+    return tab === 'ship' ? [TREASURE_SHIP_POINT_TYPE] : [CITY_POINT_TYPE];
+  }
+
+  /**
+   * 地图实体作用域：点类型由 MapView.setPointTypes 按当前页收口（找玩家=城池、找飞船=飞船）；
+   * 列表未搜索/筛选时放开为 null（画布展示该类型全部已扫点位），
+   * 用户主动搜索或启用列表筛选时再收窄为当前页命中行，保持列表与地图联动。
+   */
   _renderMapPoints(players, ships) {
     if (!this.view) return;
+    if (!this._listScopeOn()) {
+      this.view.setAllowedPoints(null);
+      return;
+    }
     const rows = this._tab === 'ship' ? ships : players;
     this.view.setAllowedPoints(rows.slice(0, this._tab === 'ship' ? 300 : 500));
+  }
+
+  /** 列表是否处于用户主动搜索/筛选态（只有此时画布才跟随列表收窄）。 */
+  _listScopeOn() {
+    const inp = this._win && this._win.querySelector('.pcg-lsearch');
+    if (inp && String(inp.value || '').trim()) return true;
+    if (this._tab === 'ship') return this._shipFilter !== 'all';
+    return this._playerFilter !== 'all' || this._playerLevelMin != null;
   }
 
   _paintTable(tab, rows, total) {
@@ -933,7 +991,7 @@ export class MapOverlay extends OverlayShell {
     const pane = this._win.querySelector('.pcg-pane[data-pane="' + tab + '"], #pcg-pane-' + tab);
     const cnt = pane && pane.querySelector('.pcg-lcount');
     if (!table || !cnt) return;
-    const sort = this._sort[tab];
+    const sortKeys = this._sort[tab].keys;
     const isPlayer = tab === 'player';
     cnt.textContent = isPlayer
       ? `玩家 ${rows.length} / 共 ${total}`
@@ -951,18 +1009,21 @@ export class MapOverlay extends OverlayShell {
       `<div class="pcg-tr pcg-thead">` +
       cols
         .map((c) => {
-          const active = sort.key === c.key;
-          const aria = active ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none';
+          const idx = sortKeys.findIndex((k) => k.key === c.key);
+          const active = idx >= 0;
+          const dir = active ? sortKeys[idx].dir : 0;
+          const aria = active && idx === 0 ? (dir > 0 ? 'ascending' : 'descending') : 'none';
           return (
             `<div class="pcg-th${c.align === 'right' ? ' right' : ''}">` +
-            `<button class="pcg-sort" type="button" data-sort="${c.key}" aria-sort="${aria}" title="点击${c.label}升序/降序">` +
-            `<span>${c.label}</span><span class="arrow">${sort.dir > 0 ? '▲' : '▼'}</span></button>` +
+            `<button class="pcg-sort" type="button" data-sort="${c.key}" aria-sort="${aria}" title="点击按${c.label}排序 · Shift+点击追加组合排序">` +
+            `<span>${c.label}</span>` +
+            `<span class="arrow${active ? ' on' : ''}" aria-hidden="true">${active ? (sortKeys.length > 1 ? idx + 1 : '') + (dir > 0 ? '▲' : '▼') : '⇅'}</span></button>` +
             `<span class="pcg-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整${c.label}列宽" data-resize="${c.key}"></span></div>`
           );
         })
         .join('') +
       `</div>`;
-    const headSig = sort.key + ':' + sort.dir;
+    const headSig = sortKeys.map((k) => k.key + k.dir).join(',');
     let headEl = table.querySelector('.pcg-thead');
     if (!headEl || this._headSig[tab] !== headSig) {
       const fresh = document.createElement('template');
@@ -1046,15 +1107,14 @@ export class MapOverlay extends OverlayShell {
         if (isPlayer) {
           if (c.key === 'name') {
             const initial = Array.from(String(it.name || '?'))[0] || '?';
-            const level =
-              it.level != null ? `<span class="pcg-level">Lv${esc(it.level)}</span>` : '';
             text =
               `<span class="pcg-namecell"><span class="pcg-avatar">${esc(initial)}</span>` +
-              `<span class="pcg-namewrap pcg-player-namewrap"><span class="pcg-name" title="${esc(it.name || '')}">${esc(it.name || '未知玩家')}</span>${level}</span></span>`;
+              `<span class="pcg-namewrap pcg-player-namewrap"><span class="pcg-name" title="${esc(it.name || '')}">${esc(it.name || '未知玩家')}</span></span></span>`;
           } else if (c.key === 'id') {
             text = esc(it.id || '-');
             cls += ' pcg-uid';
-          } else if (c.key === 'alliance') text = esc(it.alliance || '无联盟');
+          } else if (c.key === 'level') text = it.level == null ? '-' : 'Lv' + esc(it.level);
+          else if (c.key === 'alliance') text = esc(it.alliance || '无联盟');
           else if (c.key === 'basePower')
             text = it.basePower == null ? '-' : esc(fmtLargeNum(it.basePower));
           else if (c.key === 'baseTroops')
@@ -1207,6 +1267,7 @@ export class MapOverlay extends OverlayShell {
     const modes = win.querySelector('.pcg-modes');
     const setTab = (tab) => {
       this._tab = tab === 'ship' ? 'ship' : 'player';
+      if (this.view) this.view.setPointTypes(this._pointTypesOf(this._tab));
       win.querySelectorAll('.pcg-tab').forEach((b) => {
         const on = b.dataset.tab === this._tab;
         b.setAttribute('aria-selected', String(on));
@@ -1254,29 +1315,21 @@ export class MapOverlay extends OverlayShell {
       if (sortBtn) {
         const key = sortBtn.dataset.sort;
         const st = this._sort[this._tab];
-        if (st.key === key) st.dir *= -1;
-        else {
-          st.key = key;
-          st.dir = key === 'name' || key === 'id' || key === 'alliance' || key === 'coord' ? 1 : -1;
-        }
+        const idx = st.keys.findIndex((k) => k.key === key);
+        if (e.shiftKey) {
+          // Shift+点击：追加为次级排序键；已存在则切换该键方向
+          if (idx >= 0) st.keys[idx].dir *= -1;
+          else st.keys.push({ key, dir: this._defaultDir(key) });
+        } else if (idx >= 0 && st.keys.length === 1) st.keys[0].dir *= -1;
+        else st.keys = [{ key, dir: this._defaultDir(key) }];
         return this._paintTables();
       }
       const coord = e.target.closest('[data-coord]');
       if (coord) {
-        const rows = this._tab === 'ship' ? this._filteredShips() : this._filteredPlayers();
-        rows.sort((a, b) => {
-          const st = this._sort[this._tab];
-          const av = this._tab === 'player' && st.key === 'coord' ? coordText(a) : a[st.key];
-          const bv = this._tab === 'player' && st.key === 'coord' ? coordText(b) : b[st.key];
-          if (st.key === 'coord') return (a.gx - b.gx || a.gy - b.gy) * st.dir;
-          if (typeof av === 'string' || typeof bv === 'string')
-            return (
-              String(av == null ? '' : av).localeCompare(String(bv == null ? '' : bv), 'zh-CN', {
-                numeric: true,
-              }) * st.dir
-            );
-          return ((Number(av) || 0) - (Number(bv) || 0)) * st.dir;
-        });
+        const rows = this._sortRows(
+          this._tab === 'ship' ? this._filteredShips() : this._filteredPlayers(),
+          this._tab,
+        );
         const it = rows[Number(coord.dataset.coord)];
         if (it) {
           list.querySelectorAll('.pcg-trow.on').forEach((r) => r.classList.remove('on'));
@@ -1290,6 +1343,15 @@ export class MapOverlay extends OverlayShell {
       inp.addEventListener('input', () => {
         if (this._listTimer) clearTimeout(this._listTimer);
         this._listTimer = setTimeout(() => this._paintTables(), 160);
+      });
+    // 等级组：≥N 整数；空/非法 = 不限。与护盾组独立生效（与关系）
+    const lv = win.querySelector('.pcg-lvmin');
+    if (lv)
+      lv.addEventListener('input', () => {
+        const raw = String(lv.value).trim();
+        const v = raw === '' ? NaN : Number(raw);
+        this._playerLevelMin = isFinite(v) && v >= 0 ? Math.floor(v) : null;
+        this._paintTables();
       });
     list.addEventListener('keydown', (e) => {
       const rz = e.target.closest('[data-resize]');

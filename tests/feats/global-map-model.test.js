@@ -168,7 +168,7 @@ test('地图恢复常驻停止按钮与原 Canvas 网格，不再使用 SVG 图�
   assert.match(src, /setPointerCapture/);
 });
 
-test('Canvas 网格只绘制当前列表筛选允许的点位', async () => {
+test('列表作用域生效时 Canvas 只绘制允许的点位', async () => {
   const { MapView } = await import('../../extension/src/feats/system/map/render.js');
   const draws = [];
   const context = {
@@ -228,9 +228,8 @@ test('Canvas 网格只绘制当前列表筛选允许的点位', async () => {
   }
 });
 
-test('地图按宽度等比铺满，容器较矮时保留比例并上下裁剪', async () => {
+test('地图按视口长宽分别适配：最小缩放整图铺满，格子横向拉宽', async () => {
   const { MapView } = await import('../../extension/src/feats/system/map/render.js');
-  const { CELL_ASPECT } = await import('../../extension/src/core/map.js');
   const view = {
     _fitWidth: true,
     _gridSpan: () => ({ top: 0, bot: 988 }),
@@ -239,7 +238,10 @@ test('地图按宽度等比铺满，容器较矮时保留比例并上下裁剪',
     cols: 204,
     zoom: 1,
   };
-  assert.equal(MapView.prototype._scale.call(view), 816 / (204 * CELL_ASPECT));
+  // y：整图（含图外 padding）高度贴合视口
+  assert.equal(MapView.prototype._scale.call(view), 400 / 988);
+  // x：整图宽度贴合视口（格子随视口比例拉宽，不再按 CELL_ASPECT 保真）
+  assert.equal(MapView.prototype._scaleX.call(view), 816 / 204);
 });
 
 test('基地兵力复用战力大数字方案，914gg 且最多保留两位小数', async () => {
@@ -543,17 +545,20 @@ test('901 增量归并处理 addPoints/updatePoints，游戏应答不重复吃 p
   assert.equal(ingestWorldInfo({ pointList: [p1] }, 4402, 1, false), 0);
 });
 
-test('搜索模式移到工具栏左上角，底部不再保留标签栏与提示区', () => {
+test('搜索模式位于列表面板头部，工具栏不承载标签栏', () => {
   const src = readFileSync(
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
   );
-  const toolbar = src.slice(
-    src.indexOf('<div class="pcg-toolbar"'),
-    src.indexOf('</div></div>`', src.indexOf('<div class="pcg-toolbar"')),
-  );
-  assert.match(toolbar, /pcg-mode-label">搜索模式/);
-  assert.match(toolbar, /class="pcg-modes" role="tablist"/);
+  const listAt = src.indexOf('<div class="pcg-list">');
+  const headAt = src.indexOf('pcg-listhead', listAt);
+  const paneAt = src.indexOf('id="pcg-pane-player"');
+  assert.ok(listAt > 0 && headAt > listAt && headAt < paneAt);
+  const head = src.slice(headAt, paneAt);
+  assert.match(head, /pcg-mode-label">搜索模式/);
+  assert.match(head, /class="pcg-modes" role="tablist"/);
+  const toolbar = src.slice(src.indexOf('<div class="pcg-toolbar"'), listAt);
+  assert.equal(toolbar.includes('pcg-modes'), false);
   assert.match(src, /modes\.addEventListener\('click'/);
   assert.match(src, /modes\.addEventListener\('keydown'/);
   assert.equal(src.includes('pcg-tabs'), false);
@@ -722,4 +727,202 @@ test('停止扫描后 whenIdle 仍等待在飞 901 归并和块内收尾', async
   assert.equal(blockDone, true);
   assert.equal(scanner.isBusy(), false);
   await scanner.whenIdle(); // 收手后再次等待立即完成
+});
+
+test('扫描中定位不再停扫，非正视角号不触发切区换桶', () => {
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/global-map.js', import.meta.url),
+    'utf8',
+  );
+  const locate = src.slice(
+    src.indexOf('async function locateCell'),
+    src.indexOf('/** handlers 回调面'),
+  );
+  assert.equal(locate.includes('scanner.stop()'), false);
+  assert.match(locate, /await scanner\.whenIdle\(\)/);
+  assert.match(src, /if \(nk <= 0 \|\| nk === lastVk\) return;/);
+  assert.match(src, /return v > 0 \? v : scanner\.currentK\(\) \|\| 0;/);
+  assert.match(src, /if \(vk > 0 && vk !== lastVk\) onViewChange\(vk\);/);
+  const world = readFileSync(
+    new URL('../../extension/src/core/acl/world.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(world, /if \(v > 0\) return v;/);
+});
+
+test('地图默认展示扫描到的全部点位，只有搜索/筛选时才跟随列表收窄', () => {
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  const fn = src.slice(
+    src.indexOf('_renderMapPoints(players, ships)'),
+    src.indexOf('_paintTable(tab'),
+  );
+  assert.match(fn, /this\.view\.setAllowedPoints\(null\)/);
+  assert.match(src, /_listScopeOn\(\)/);
+});
+
+test('扫描只入库玩家城池与夺宝飞船，地图按当前页类型收口', () => {
+  const scanner = readFileSync(
+    new URL('../../extension/src/feats/system/map/scanner.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    scanner,
+    /KEEP_POINT_TYPES = new Set\(\[CITY_POINT_TYPE, TREASURE_SHIP_POINT_TYPE\]\)/,
+  );
+  assert.match(scanner, /KEEP_POINT_TYPES\.has\(Number\(p && p\.pointType\)\)/);
+  const render = readFileSync(
+    new URL('../../extension/src/feats/system/map/render.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(render, /setPointTypes\(types\)/);
+  assert.match(render, /this\.pointTypes\.has\(Number\(e\.pointType\)\)/);
+  const overlay = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(overlay, /tab === 'ship' \? \[TREASURE_SHIP_POINT_TYPE\] : \[CITY_POINT_TYPE\]/);
+  assert.match(overlay, /this\.view\.setPointTypes\(this\._pointTypesOf\(this\._tab\)\)/);
+});
+
+test('玩家表按联盟/名称/UID/等级/战力/兵力/护盾/坐标排列，表头带排序标记', () => {
+  const overlay = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  const cols = overlay.slice(
+    overlay.indexOf('const PLAYER_COLS'),
+    overlay.indexOf('const SHIP_COLS'),
+  );
+  const labels = [
+    '联盟名称',
+    '玩家名称',
+    'UID',
+    '玩家等级',
+    '基地战力',
+    '基地兵力',
+    '护盾时间',
+    '坐标定位',
+  ];
+  let last = -1;
+  for (const label of labels) {
+    const at = cols.indexOf(`label: '${label}'`);
+    assert.ok(at > last, `${label} 列缺失或顺序不对`);
+    last = at;
+  }
+  assert.match(overlay, /class="arrow\$\{active \? ' on' : ''\}"/);
+  assert.match(overlay, /'⇅'/);
+});
+
+test('最小缩放整图铺满显示区域：横向按视口宽度拉宽，缩放与复位以 MIN_ZOOM 为下限', () => {
+  const render = readFileSync(
+    new URL('../../extension/src/feats/system/map/render.js', import.meta.url),
+    'utf8',
+  );
+  // 宽度优先：y 基准 = 高度适配，x 基准 = 宽度适配（zoom=1 即整图长宽贴合面板）
+  assert.match(
+    render,
+    /const base = this\._fitWidth \? heightFit : Math\.min\(widthFit, heightFit\)/,
+  );
+  assert.match(
+    render,
+    /_scaleX\(\) \{\s*return this\._fitWidth \? \(this\._w \/ this\.cols\) \* this\.zoom/,
+  );
+  assert.match(render, /x: this\._w \/ 2 \+ \(wx - this\.cols \/ 2\) \* this\._scaleX\(\)/);
+  assert.match(render, /this\.zoom = Math\.max\(MIN_ZOOM, Math\.min\(MAX_ZOOM/);
+  const fit = render.slice(render.indexOf('fit() {'), render.indexOf('toggleGrid()'));
+  assert.match(fit, /this\.zoom = MIN_ZOOM/);
+  // 不再存在动态最小缩放函数（最小缩放即全图铺满，无二次下限）
+  assert.doesNotMatch(render, /_minZoom/);
+});
+
+test('工具栏进度条常驻，独立状态角标已移除', () => {
+  const overlay = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  const globalMap = readFileSync(
+    new URL('../../extension/src/feats/system/map/global-map.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(overlay, /<span class="pcg-prog"><span class="pcg-text">/);
+  assert.match(overlay, /\.pcg-track\{[^}]*height:9px/);
+  // fill 必须 display:block，inline span 上 width/height 不生效会永远空条
+  assert.match(overlay, /\.pcg-fill\{display:block;height:100%/);
+  assert.doesNotMatch(overlay, /pcg-status/);
+  assert.doesNotMatch(overlay, /setStatus\(/);
+  assert.doesNotMatch(globalMap, /overlay\.setStatus/);
+});
+
+test('列表筛选分组：等级 ≥N 与护盾三态独立生效，落单筛选项移除', () => {
+  const overlay = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(overlay, /pcg-fgroup" role="group" aria-label="等级过滤"/);
+  assert.match(overlay, /pcg-fnum pcg-lvmin/);
+  assert.match(overlay, /pcg-fgroup" role="group" aria-label="护盾过滤"/);
+  assert.doesNotMatch(overlay, /data-pfilter="solo"/);
+  assert.match(
+    overlay,
+    /this\._playerLevelMin != null && !\(Number\(p\.level\) >= this\._playerLevelMin\)/,
+  );
+  assert.match(
+    overlay,
+    /this\._playerLevelMin = isFinite\(v\) && v >= 0 \? Math\.floor\(v\) : null/,
+  );
+  assert.match(overlay, /return this\._playerFilter !== 'all' \|\| this\._playerLevelMin != null/);
+});
+
+test('表头支持组合排序：Shift+点击追加次级键并标序号', () => {
+  const overlay = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(overlay, /player: \{ keys: \[\{ key: 'name', dir: 1 \}\] \}/);
+  assert.match(overlay, /if \(e\.shiftKey\) \{/);
+  assert.match(overlay, /st\.keys\.push\(\{ key, dir: this\._defaultDir\(key\) \}\)/);
+  assert.match(overlay, /for \(const st of keys\)/);
+  assert.match(overlay, /sortKeys\.length > 1 \? idx \+ 1 : ''/);
+});
+
+test('等级输入隐藏数字步进器，列表滚动条为细窄深色样式', () => {
+  const overlay = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  // number 输入框：隐藏上下步进箭头，去掉外观控件
+  assert.match(overlay, /\.pcg-fnum::-webkit-inner-spin-button[^{]*\{-webkit-appearance:none/);
+  assert.match(overlay, /appearance:textfield/);
+  // 列表滚动条：细窄、深色滑块、无两端箭头按钮
+  assert.match(overlay, /\.pcg-tablewrap::-webkit-scrollbar\{width:8px/);
+  assert.match(overlay, /\.pcg-tablewrap::-webkit-scrollbar-button\{display:none;\}/);
+  assert.match(overlay, /scrollbar-width:thin/);
+});
+
+test('组合排序按主键→次键依次比较', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const view = {
+    _sort: {
+      player: {
+        keys: [
+          { key: 'name', dir: 1 },
+          { key: 'level', dir: -1 },
+        ],
+      },
+    },
+    _compareBy: MapOverlay.prototype._compareBy,
+  };
+  const rows = [
+    { name: 'b', level: 90 },
+    { name: 'a', level: 90 },
+    { name: 'a', level: 95 },
+  ];
+  const sorted = MapOverlay.prototype._sortRows.call(view, rows, 'player');
+  assert.deepEqual(
+    sorted.map((r) => r.name + r.level),
+    ['a95', 'a90', 'b90'],
+  );
 });

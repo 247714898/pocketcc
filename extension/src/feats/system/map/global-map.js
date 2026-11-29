@@ -116,10 +116,12 @@ function ensureIntel() {
 
 /**
  * 当前视角桶：优先游戏实时视角号（盟决/观战/切区时为被看区），回退在飞扫描服号。
+ * 视角号只认正数：Home 下 getCurServerId 返回 -1（见 core/map.js 实证陷阱），0/-1 均视为未知。
  * @returns {number} 0=未知
  */
 function activeVk() {
-  return (worldMap.viewServerId && worldMap.viewServerId()) || scanner.currentK() || 0;
+  const v = worldMap.viewServerId ? worldMap.viewServerId() : 0;
+  return v > 0 ? v : scanner.currentK() || 0;
 }
 
 /**
@@ -127,7 +129,10 @@ function activeVk() {
  * @returns {number}
  */
 function targetVk() {
-  return activeVk() || (worldMap.serverId && worldMap.serverId()) || 0;
+  const v = activeVk();
+  if (v > 0) return v;
+  const sid = worldMap.serverId ? worldMap.serverId() : 0;
+  return sid > 0 ? sid : 0;
 }
 
 /**
@@ -144,14 +149,6 @@ function refreshBucket(vk) {
     { done: bm.done ? total || 0 : 0, total: total || 0, running },
     `已存 ${n} 点`,
   );
-  if (running) overlay.setStatus(`扫描中 · 已存 ${n} 点`);
-  else if (bm.ts)
-    overlay.setStatus(
-      `区 ${vk || '?'} 数据时间 ` +
-        new Date(bm.ts).toLocaleString() +
-        (mapStore.isFresh(vk || 0, cfg.ttlHours) ? '' : ' · 建议重扫'),
-    );
-  else overlay.setStatus(vk ? '本区尚无数据，点「开始扫描」' : '尚无数据，点「开始扫描」');
 }
 
 /**
@@ -173,14 +170,14 @@ function applyView(vk) {
 }
 
 /**
- * 视角切区：与当前桶不同才动作；在飞扫描先停（扫描目标已不是视角区）。
- * 切区即换桶：先切视图（徽标/状态立刻跟手），再把新区换入内存（旧桶落盘后丢弃）。
+ * 视角切区：与当前桶不同才动作；扫描目标是旧区时先停（串桶守卫会丢弃别桶写入）。
+ * 0/-1 是「视角未知」（Home 下 getCurServerId=-1）：维持当前已载入区，不停扫也不换桶。
  * @param {number} k 新区服号
  */
 function onViewChange(k) {
   const nk = Number(k) || 0;
-  if (nk === lastVk) return;
-  if (scanner.isRunning()) {
+  if (nk <= 0 || nk === lastVk) return;
+  if (scanner.isRunning() && scanner.currentK() !== nk) {
     scanner.stop();
     if (overlay) {
       overlay.setProgress(scanner.progress(), `已存 ${mapStore.size(nk)} 点`);
@@ -188,9 +185,8 @@ function onViewChange(k) {
     }
   }
   applyView(nk);
-  if (overlay) overlay.toast(nk ? '视角切到 区 ' + nk : '视角服号未知，维持当前已载入区的数据');
-  // 服号未知（0）时不去读空桶：继续用已驻留的那片，避免画面突然打空
-  if (dataBooted && nk) ensureBucket(nk);
+  if (overlay) overlay.toast('视角切到 区 ' + nk);
+  if (dataBooted) ensureBucket(nk);
 }
 
 /** 可见期视角轮询（2s）：面板开着时才能看见地图，此刻才需跟随。ctx 托管：pause 自动清兜底 */
@@ -199,7 +195,7 @@ function startVkPoll() {
   pollTimer = ctxRef.setInterval(() => {
     try {
       const vk = activeVk();
-      if (vk && vk !== lastVk) onViewChange(vk);
+      if (vk > 0 && vk !== lastVk) onViewChange(vk);
     } catch (e) {}
   }, 2000);
 }
@@ -492,7 +488,6 @@ function buildTerrainBase() {
 function ensureBucket(vk) {
   const bvk = vk | 0;
   const seq = ++loadSeq;
-  if (overlay) overlay.setStatus(`正在载入 ${bvk ? '区 ' + bvk : '本区'} 数据…`);
   return mapStore
     .useBucket(bvk)
     .then(() => {
@@ -507,7 +502,7 @@ function ensureBucket(vk) {
     })
     .catch((err) => {
       log.warn('bucket load failed: %s', err && err.message);
-      if (seq === loadSeq && overlay) overlay.setStatus('数据载入失败（重开浮层可重试）');
+      if (seq === loadSeq && overlay) overlay.toast('数据载入失败，请重试');
     });
 }
 
@@ -569,7 +564,6 @@ function startScan() {
         // 注意：不在此处 markEntitiesDirty——数据已入库但由扫波前跨块边线时才释放显示（render 内部驱动），避免波还没扫到数据就现身
         if (view) view.setCurrentBlock(b.cx0, b.cy0, b.cw, b.ch, b.i, b.j);
         overlay.setProgress(scanner.progress(), `已存 ${n} 点`);
-        overlay.setStatus(`扫描中 · 已存 ${n} 点`);
         refreshListBlock(b);
       },
       onProgress: () => {
@@ -581,7 +575,6 @@ function startScan() {
         cancelListRefresh();
         refreshBucket(scanner.currentK() || lastVk);
         overlay.toast('全图扫描完成');
-        if (overlay) overlay.setStatus('扫描完成 ' + new Date().toLocaleString());
         refreshList();
       },
     },
@@ -597,8 +590,8 @@ function startScan() {
 }
 
 /**
- * 定位前停扫并等在飞 901 收手。扫描应答会刷新原生地图 TileInfo；若与镜头跳转/城堡弹窗
- * 并发，旧点可能在弹窗创建时被换掉，随后 908 可能拿到失效 PID 而被服务器拒绝（实录 s:3/world_130513）。
+ * 定位：扫描中不停扫（只有用户点「停止扫描」才停），只等当前在飞块收手再跳，
+ * 避免跳转与 901 应答并发刷新 TileInfo；跳转后下一块到来前有 dwell 间隔，不耽误用户点开城堡。
  * 保留原生 MOVE_TO（click:false）：仍只定位，由用户再点城堡，不改变既有交互。
  * @param {number} cx
  * @param {number} cy
@@ -611,24 +604,18 @@ async function locateCell(cx, cy, k, recenter) {
   const view = overlay && overlay.view;
   if (!view) return;
   const wasScanning = scanner.isRunning();
-  const needsSettle = wasScanning || scanner.isBusy();
-  if (wasScanning) {
-    scanner.stop();
-    const n = mapStore.size(scanner.currentK() || lastVk);
-    overlay.setProgress(scanner.progress(), `已存 ${n} 点`);
-    overlay.setStatus(`已停 · 已存 ${n} 点`);
-    overlay.toast('已停止扫描，等待当前地块刷新…');
-  }
-  await scanner.whenIdle();
+  const waited = wasScanning || scanner.isBusy();
+  if (waited) await scanner.whenIdle();
   // 等待期间再次点坐标、离开世界态或浮层被销毁：放弃旧定位，避免迟到跳转。
   if (seq !== locateSeq || !overlay || overlay.view !== view) return;
-  if (needsSettle && (!ctxRef || !ctxRef.alive())) return;
-  if (scanner.isRunning()) return; // 等待期间用户又主动开扫：让位于新扫描，不抢跳转
+  if (waited && (!ctxRef || !ctxRef.alive())) return;
   const r = view.jumpToCell(cx, cy, k || null, null);
   if (r.ok && recenter) view.recenter(cx, cy);
+  // 文案按落地时刻的真实扫描态：等待期间用户可能已手动停扫
+  const stillScanning = scanner.isRunning();
   overlay.toast(
     r.ok
-      ? `${wasScanning ? '已停扫并跳转' : '已跳转'} (${cx},${cy})`
+      ? `${stillScanning ? '已定位 · 扫描继续' : '已跳转'} (${cx},${cy})`
       : r.err === 'unavailable'
         ? '导航不可用（请先进入世界地图）'
         : '跳转失败',
@@ -644,7 +631,6 @@ function makeHandlers() {
       if (overlay) {
         const n = mapStore.size(scanner.currentK() || lastVk);
         overlay.setProgress(scanner.progress(), `已存 ${n} 点`);
-        overlay.setStatus(`已停 · 已存 ${n} 点`);
       }
     },
     onFilterChange: (f) => {
