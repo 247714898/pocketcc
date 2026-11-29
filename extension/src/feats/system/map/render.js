@@ -4,7 +4,7 @@
  *   实体层：store 里的点，离屏缓存成一张 1px/cell 的点图，仅在数据/筛选变化时重建（主渲染只 drawImage）；
  *   雷达层：扫描动效组合——覆盖范围发光描边 + 已扫块余晖拖尾 + 整行滑过的雷达扫波（尾带+亮线）+
  *           起扫块虚线框十字标记；扫波前跨块边线才释放该块数据显示。逐帧轻绘。
- * 交互：滚轮以光标为锚缩放、指针拖拽平移；zoom=1 恒「完整展示全图」（平移锁 0），放大后可平移。
+ * 交互：滚轮以光标为锚缩放、指针拖拽平移；宽度优先模式 zoom=1 铺满全图宽度（高度不足时上下裁剪），放大后可平移。
  *       点击（非拖拽）某格 → cell 反算 → cellToGame → nav.flyTo 复用原生导航（只读+发包红线，不改游戏数据）。
  *
  * 布局口径：正交 cell 网格（每 cell 一方格），非等距菱形——色块抽象图够用且点击命中零歧义；
@@ -30,7 +30,7 @@ export class MapView {
   /**
    * @param {HTMLCanvasElement} canvas 目标画布
    * @param {import('./store.js').MapStore} store 实体数据源
-   * @param {{cols?:number, rows?:number, onPick?:(cellX:number,cellY:number)=>void}} [opts]
+   * @param {{cols?:number, rows?:number, fitWidth?:boolean, onPick?:(cellX:number,cellY:number)=>void}} [opts]
    */
   constructor(canvas, store, opts) {
     this.canvas = canvas;
@@ -38,9 +38,13 @@ export class MapView {
     this.store = store;
     this.cols = (opts && opts.cols) || SERVER.cols;
     this.rows = (opts && opts.rows) || SERVER.rows;
+    /** @type {boolean} 宽度优先铺满：地图高度按比例保留，容器较矮时上下裁剪 */
+    this._fitWidth = !!(opts && opts.fitWidth);
     this.onPick = (opts && opts.onPick) || null;
     /** @type {?Function} 右键命中块回调 (i,j,cellX,cellY)（选起扫块用） */
     this.onCtxPick = (opts && opts.onCtxPick) || null;
+    /** @type {?Set<string>} 当前 A/B 列表筛选后的点位（null=旧调用不限制） */
+    this.allowedPoints = null;
     /** @type {?Set<string>} 允许展示的细分类 key（null=不限制已分类点） */
     this.enabledSubs = null;
     /** @type {boolean} 是否展示未归入 FILTER_TREE 的 pointType（「其他」灰色兜底，修隐形 bug） */
@@ -143,7 +147,8 @@ export class MapView {
   /** @returns {number} 有效缩放：fit-to-view 基准（x 按 cell 宽高比，y 按网格总高含向外 padding）× 用户 zoom */
   _scale() {
     const sp = this._gridSpan();
-    const base = Math.min(this._w / (this.cols * CELL_ASPECT), this._h / (sp.bot - sp.top));
+    const widthFit = this._w / (this.cols * CELL_ASPECT);
+    const base = this._fitWidth ? widthFit : Math.min(widthFit, this._h / (sp.bot - sp.top));
     return base * this.zoom;
   }
 
@@ -171,9 +176,9 @@ export class MapView {
     };
   }
 
-  /** 平移夹持：zoom=1 锁死居中（始终全网格）；放大后允许平移但不使网格完全离视 */
+  /** 平移夹持：普通模式 zoom=1 锁居中；宽度优先模式允许纵向平移查看被裁剪区域 */
   _clampPan() {
-    if (this.zoom <= MIN_ZOOM) {
+    if (this.zoom <= MIN_ZOOM && !this._fitWidth) {
       this.panX = 0;
       this.panY = 0;
       return;
@@ -220,6 +225,24 @@ export class MapView {
     this.showOther = !!showOther;
     this._entityDirty = true;
     this.invalidate();
+  }
+
+  /**
+   * 将地图实体限制为当前 A/B 列表的筛选结果；搜索/护盾/落单/满编变化都走这里。
+   * @param {Array<{cx:number,cy:number,k?:number}>|null} rows null=恢复旧调用方的不限制行为
+   */
+  setAllowedPoints(rows) {
+    this.allowedPoints = rows == null ? null : new Set(rows.map((r) => this._pointKey(r)));
+    this._entityDirty = true;
+    this.invalidate();
+  }
+
+  /** 列表行用 cx/cy，store 的 TileEntity 用 cellX/cellY；统一成同服同格键。 */
+  _pointKey(e) {
+    const k = e && e.k != null ? e.k : e && e.vk != null ? e.vk : 0;
+    const x = e && e.cx != null ? e.cx : e && e.cellX;
+    const y = e && e.cy != null ? e.cy : e && e.cellY;
+    return String(k) + ':' + String(x) + ':' + String(y);
   }
 
   /** 设细分类归属判定基准（selfAid/selfServer 变化时重传，影响本区联盟/敌对/跨区归类） */
@@ -496,13 +519,17 @@ export class MapView {
     const R = ENTITY_DOT_R;
     const TAU = Math.PI * 2;
     const now = Date.now(); // 护盾跨档判据的基准时刻（本轮重建共用，避免逐点取时）
+    // A/B 列表已自行完成搜索与筛选；列表作用域开启后，旧图例/护盾/归属筛选不再二次隐藏结果。
+    const listScoped = this.allowedPoints != null;
     for (const e of this.store.entities.values()) {
-      if (this.activeVk != null) {
+      if (listScoped && !this.allowedPoints.has(this._pointKey(e))) continue;
+      if (!listScoped && this.activeVk != null) {
         // 视角桶：旧档无 vk 时退按点自身服号，都无则 0
         const vk = e.vk != null ? e.vk : e.k != null ? e.k : 0;
         if (vk !== this.activeVk) continue;
       }
       if (
+        !listScoped &&
         !playerPass(
           e,
           { shieldMode: this.shieldMode, shieldMs: this.shieldMs, levelMin: this.levelMin },
@@ -513,13 +540,13 @@ export class MapView {
       const sub = classifyPoint(e, this._ctx);
       let color;
       if (sub) {
-        if (this.enabledSubs && !this.enabledSubs.has(sub.key)) continue;
+        if (!listScoped && this.enabledSubs && !this.enabledSubs.has(sub.key)) continue;
         color = sub.color;
       } else {
-        if (!this.showOther) continue; // 未归类类型：仅在开启「其他」时显示（灰色），否则隐形
+        if (!listScoped && !this.showOther) continue; // 未归类类型：仅在开启「其他」时显示（灰色），否则隐形
         color = '#8a93a6';
       }
-      if (this.ownerMode !== 'all') {
+      if (!listScoped && this.ownerMode !== 'all') {
         // 归属分类：self/ally/enemy/none
         const oid = e.oid,
           aid = e.aid;

@@ -19,12 +19,26 @@ import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { game } from '../../../core/game.js';
 import { worldMap, gameData } from '../../../core/game-api.js';
-import { SERVER, cellToGame } from '../../../core/map.js';
+import { SERVER, cellToGame, CMD_GET_WORLD_INFO, CITY_POINT_TYPE } from '../../../core/map.js';
 import { MapOverlay } from './map-overlay.js';
 import { mapStore } from './store.js';
 import { getTerrainBase } from './terrain.js';
 import * as scanner from './scanner.js';
-import { DEFAULTS, FILTER_TREE, SCAN_GRID, classifyPoint, playerPass } from './map-meta.js';
+import {
+  DEFAULTS,
+  FILTER_TREE,
+  SCAN_GRID,
+  normalizeSubs,
+  isSoloEnemy,
+} from './map-meta.js';
+import { MapIntel } from './map-intel.js';
+import {
+  TREASURE_SHIP_POINT_TYPE,
+  decodeShipStartMs,
+  deriveFieldDurationSeconds,
+  estimateRoundRange,
+  formatRoundRange,
+} from './ship-model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=GLOBALMAP） */
 const log = createLog('GLOBALMAP');
@@ -54,6 +68,31 @@ var listThrottleT = 0;
 var dataBooted = false;
 /** @type {number} 换桶请求世代号（加载期间又切区时，只认最后一次的结果） */
 var loadSeq = 0;
+/** @type {MapIntel|null} 只读详情缓存（630/7571/7578） */
+var intel = null;
+/** @type {?number} B 页是否为当前标签页 */
+var activeTab = 'player';
+
+/** 当前本服 sid：外来船判定必须用本服号，不能拿视角服号代替。 */
+function selfSid() {
+  return (
+    (worldMap.serverId && worldMap.serverId()) ||
+    (worldMap.selfServerId && worldMap.selfServerId()) ||
+    0
+  );
+}
+
+/** 惰性创建详情补全器；ctxRef 在 install/run 就绪后才可用。 */
+function ensureIntel() {
+  if (intel) return intel;
+  intel = new MapIntel({
+    sendGuarded: (cmd, body, opts) =>
+      ctxRef && ctxRef.net ? ctxRef.net.sendGuarded(cmd, body, opts) : Promise.resolve(null),
+    onChange: () => refreshList(),
+    log,
+  });
+  return intel;
+}
 
 /**
  * 当前视角桶：优先游戏实时视角号（盟决/观战/切区时为被看区），回退在飞扫描服号。
@@ -170,71 +209,132 @@ function stopShieldTimer() {
 }
 
 /**
- * 刷新右侧坐标列表（仅列表展开时工作）：当前桶实体套用与渲染层同一套图例/归属过滤，
- * 按写入时间新→旧取前 500 条推给 overlay。
+ * 刷新 A/B 两张表。地图图例筛选只影响画布，不侵入表格自己的搜索/筛选状态。
+ * A：玩家城池；B：外来本区 133 飞船（157 海上夺船不混入）。
+ * 夺宝数据只随主动扫描/游戏自身 901 应答更新，不做定时轮询。
  */
 function refreshList() {
   if (!overlay || !overlay.isListOpen() || !overlay.view) return;
-  const view = overlay.view;
   const vk = lastVk || 0;
-  const subs = view.enabledSubs;
-  const cx1 = classifyCtx();
-  const ownerMode = view.ownerMode;
-  const shieldMode = view.shieldMode;
-  const shieldMs = view.shieldMs;
-  const levelMin = view.levelMin;
+  const sid = selfSid();
   const now = Date.now();
-  const out = [];
-  let total = 0;
+  const selfPid = gameData.myPid();
+  const selfAid = gameData.myAid();
+  const groupPos = gameData.myWorldPos();
+  const players = [];
+  const ships = [];
+
   for (const e of mapStore.entities.values()) {
     const evk = e.vk != null ? e.vk : e.k != null ? e.k : 0;
     if (vk && evk !== vk) continue;
-    if (!playerPass(e, { shieldMode, shieldMs, levelMin }, now)) continue; // 玩家筛选：护盾有/无+剩余上限 & 等级≥（未开启全放）
-    const sub = classifyPoint(e, cx1);
-    let color, label;
-    if (sub) {
-      if (subs && !subs.has(sub.key)) continue;
-      color = sub.color;
-      label = sub.label;
-    } else {
-      if (!view.showOther) continue;
-      color = '#8a93a6';
-      label = '类型 ' + e.pointType;
-    }
-    if (ownerMode !== 'all') {
-      // 与 render._rebuildEntities 同一套归属判定
-      const owned = e.oid != null && e.oid !== 0;
-      let cls;
-      if (owned && e.oid === view.selfPid) cls = 'self';
-      else if (e.aid != null && view.selfAid && e.aid === view.selfAid) cls = 'ally';
-      else if (owned) cls = 'enemy';
-      else cls = 'none';
-      if (cls !== ownerMode) continue;
-    }
-    total++;
-    // 侧边栏坐标须与游戏内显示/跳转落点一致：store 存的是折叠 cell 号（cellX=gameX/2），
-    // 展示与检索换算回 game 号（nav.flyTo 口径），跳转仍按 cell 走 jumpToCell（内部再 cellToGame）。
     const g = cellToGame(e.cellX, e.cellY);
-    out.push({
+    if (e.pointType === CITY_POINT_TYPE) {
+      const relation =
+        e.oid && e.oid === selfPid ? 'self' : e.aid && selfAid && e.aid === selfAid ? 'ally' : e.oid ? 'enemy' : 'none';
+      const detail = e.oid ? ensureIntel().player(e.oid) : null;
+      const alliance = detail && detail.allianceName
+        ? detail.allianceName
+        : e.atag || (e.aid ? '联盟 ' + e.aid : '无联盟');
+      players.push({
+        id: e.oid != null ? String(e.oid) : '',
+        name: e.oname || '未知玩家',
+        alliance,
+        aid: e.aid == null ? null : e.aid,
+        level: e.level == null ? null : e.level,
+        basePower: e.power == null ? null : e.power,
+        baseTroops: e.army == null ? null : e.army,
+        shieldEnd: e.shield ? e.shield * 1000 : 0,
+        relation,
+        isWild: !!(e.oid && !e.aid),
+        solo: isSoloEnemy(e, { selfPid, selfAid }, groupPos),
+        groupDistance:
+          groupPos && Number.isFinite(g.x) && Number.isFinite(g.y)
+            ? Math.hypot(g.x - groupPos.x, g.y - groupPos.y)
+            : 0,
+        cx: e.cellX,
+        cy: e.cellY,
+        gx: g.x,
+        gy: g.y,
+        k: e.k != null ? e.k : vk,
+        ts: e.ts || 0,
+      });
+      continue;
+    }
+    if (e.pointType !== TREASURE_SHIP_POINT_TYPE || !sid || Number(e.k) !== sid) continue;
+    const ext = e.ext || {};
+    const fromSid = Number(ext.fSid) || 0;
+    if (!fromSid || fromSid === sid) continue; // 只要外来本区飞船；自开船/外区点不属于「抓小偷」
+    const id = String(ext.marchId || '');
+    const startMs = decodeShipStartMs(id);
+    if (!id || !startMs) continue;
+    const hideEndMs = ext.hideEndTime ? ext.hideEndTime * 1000 : 0;
+    if (hideEndMs && hideEndMs < now - 30000) continue; // 已隐身过久，不让历史点永久占列
+    const detail = ensureIntel().ship(id);
+    const ship = detail && detail.detail;
+    const reward = ensureIntel().reward(id);
+    const fieldD = reward
+      ? deriveFieldDurationSeconds(startMs, reward.lootAt || reward.ts, reward.round)
+      : 0;
+    if (fieldD) ensureIntel().noteFieldDuration(fieldD);
+    const range = estimateRoundRange(startMs, now, {
+      fieldDurationSeconds: fieldD || ensureIntel().fieldDurationPrior(now),
+      hideEndMs,
+    });
+    const marchById = new Map();
+    if (detail && Array.isArray(detail.marches)) {
+      for (const m of detail.marches) if (m && m.id) marchById.set(String(m.id), m);
+    }
+    if (ship && Array.isArray(ship.players)) {
+      for (const p of ship.players) {
+        if (!p || !p.id || marchById.has(p.id)) continue;
+        marchById.set(p.id, { id: p.id, name: p.name, power: 0, troops: 0, level: 0 });
+      }
+    }
+    const deployments = Array.from(marchById.values());
+    // 7571 的 marchSize 对外来船常为 0；infos/marchInfos 名单长度才是可信人数。
+    const memberCount = Math.max(
+      Number(ship && ship.memberCount) || 0,
+      Number(ship && ship.marchSize) || 0,
+      Number(ext.marchSize) || 0,
+      deployments.length,
+    );
+    // 外来本区船的 7571 round 恒为 0，任何非零值都不能冒充服务端真值。
+    const exactRound = 0;
+    ships.push({
+      id,
+      name: ship && ship.mainName ? ship.mainName + '的飞船' : '飞船 ' + id.slice(-6),
+      members: memberCount,
+      membersKnown: memberCount > 0,
+      maxMembers: 5,
+      roundLo: range ? range.lo : 1,
+      roundMid: range ? range.mid : 1,
+      roundHi: range ? range.hi : 10,
+      roundText: formatRoundRange(range, exactRound),
+      calibrated: !!(range && range.calibrated),
+      endingSoon: !!(range && range.endingSoon),
+      remainingMs: range ? range.remainingMs : 0,
+      departAt: startMs,
+      deployments,
       cx: e.cellX,
       cy: e.cellY,
       gx: g.x,
       gy: g.y,
       k: e.k != null ? e.k : vk,
-      color,
-      name: e.oname || label,
-      sub: label,
-      cross: !!(vk && e.k != null && e.k !== vk),
+      fSid: fromSid,
+      hideEndMs,
       ts: e.ts || 0,
-      pt: e.pointType,
-      shield: e.shield || 0,
-      lv: e.level == null ? null : e.level,
-      power: e.power == null ? null : e.power,
-      army: e.army == null ? null : e.army,
     });
   }
-  out.sort((a, b) => b.ts - a.ts || a.cx - b.cx || a.cy - b.cy);
-  overlay.renderList(out.slice(0, 500), total);
+
+  players.sort((a, b) => b.ts - a.ts || a.gx - b.gx || a.gy - b.gy);
+  ships.sort((a, b) => b.roundMid - a.roundMid || b.ts - a.ts);
+  ensureIntel().ensurePlayers(players);
+  if (activeTab === 'ship') ensureIntel().ensureShips(ships, sid);
+  overlay.renderTables(players.slice(0, 500), ships.slice(0, 300), {
+    playerTotal: players.length,
+    shipTotal: ships.length,
+    selfSid: sid,
+  });
 }
 
 /** 扫描推进中的节流版（≥600ms 一次，避免逐块重建列表 DOM） */
@@ -460,6 +560,10 @@ function makeHandlers() {
             : '跳转失败',
       );
     },
+    onTabChange: (tab) => {
+      activeTab = tab === 'ship' ? 'ship' : 'player';
+      refreshList();
+    },
     onVisibleChange: (visible) => {
       if (visible) {
         startVkPoll();
@@ -554,7 +658,7 @@ function configure(partial) {
   // 块尺寸不再可配：网格为定标固定格（SCAN_GRID，按 901 回点窗标定）；viewLevel 锁 1，忽略面板传入
   if (typeof partial.showMarch === 'boolean') cfg.showMarch = partial.showMarch;
   if (typeof partial.showOther === 'boolean') cfg.showOther = partial.showOther;
-  if (Array.isArray(partial.subs)) cfg.subs = partial.subs.slice();
+  if (Array.isArray(partial.subs)) cfg.subs = normalizeSubs(partial.subs);
   if (Array.isArray(partial.subs) || typeof partial.showOther === 'boolean') {
     if (overlay) overlay.setSubs(cfg.subs);
     if (overlay && overlay.view) {
@@ -572,6 +676,23 @@ function configure(partial) {
 function run(ctx) {
   ctxRef = ctx;
   buildTerrainBase();
+  ctx.on.resp(CMD_GET_WORLD_INFO, (ev) => {
+    const vk = lastVk || targetVk();
+    if (!vk) return;
+    // 游戏自发 901 只吃增量；扫描器已在应答路径入全量，避免双写。
+    if (scanner.ingestWorldInfo(ev && ev.data, vk, 0, false) && overlay && overlay.view)
+      overlay.view.markEntitiesDirty();
+    refreshListThrottled();
+  });
+  ctx.on.push(21379, (ev) => {
+    if (ensureIntel().applyRewardPush(ev && ev.data)) refreshList();
+  });
+  ctx.on.push(21380, () => {
+    // 推送只提示，不自动发 901；用户点击「开始扫描」后主动采集。
+    if (overlay && activeTab === 'ship') {
+      overlay.toast('检测到新的夺宝飞船汇入，请点击「开始扫描」更新');
+    }
+  });
 }
 
 /**
@@ -582,6 +703,7 @@ function run(ctx) {
 function pause() {
   stopVkPoll();
   stopShieldTimer();
+  if (intel) intel.reset();
 }
 
 reactor.register({
