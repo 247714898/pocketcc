@@ -3,6 +3,20 @@
 // 条目键 = 协议号；名字是 feat 局部别名（同名异号是局部命名，非漂移）。src 为人工标注的出处说明，渐进补充。
 export default [
   {
+    cmd: 222,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_GET_ASSISTANCE_DATA',
+        feat: 'quick-attack',
+        file: 'feats/battle/quick-attack/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 855,
     dir: 'C2S',
     note: '切换本人城外观（USE_CASTLE_FACE，sendPBV2 {skinId,special}；special=UseSpecialCastleFace?1:0，普通穿戴传 0）。应答 {ret:0}，RT 49-128ms（7 样本中位 61）；同毫秒伴随 10905/10056 推送回写 UsingCastleFace 与联盟 buff',
@@ -41,6 +55,20 @@ export default [
         name: 'CMD_MOVE_CITY_POSITION',
         feat: 'auto-defense',
         file: 'feats/battle/auto-defense/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1156,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_ALLIANCE_GET_A_BUILDING_INFO',
+        feat: 'quick-attack',
+        file: 'feats/battle/quick-attack/constants.js',
       },
     ],
   },

@@ -62,8 +62,21 @@ const BATTLE_SKIN = 1719100; // 主战皮（防御 buff↑）
 const THIRD_SKIN = 1719200; // 第三方皮（既非出征也非主战，用于「当前穿的是别的」）
 
 /** march.State 替身（arm() 只认 core/march.js 的 State 语义数值，本模块不写死） */
-const MARCH_STATE = { RETURNING: 3, ARRIVED_HOME: 4 };
-const EDGE_NAME = { 1: 'MARCHING', 2: 'ARRIVED', 3: 'RETURNING', 4: 'ARRIVED_HOME' };
+const MARCH_STATE = {
+  INIT: 0,
+  MARCHING: 1,
+  ARRIVED: 2,
+  RETURNING: 3,
+  ARRIVED_HOME: 4,
+  GATHERING: 5,
+};
+const EDGE_NAME = {
+  1: 'MARCHING',
+  2: 'ARRIVED',
+  3: 'RETURNING',
+  4: 'ARRIVED_HOME',
+  5: 'GATHERING',
+};
 
 /**
  * 伪造一条 10019 行军边沿的回调参数：形状与 core/march.js 的 decode() 产出一致
@@ -697,6 +710,95 @@ test('相位 D：待机=主战皮且已在主战皮 → 销账但零发包（deb
   edgeCb(marchEdge('503'));
   assert.equal(pendingCount(), 1);
   assert.equal(net.calls.length, 0);
+  disarm();
+});
+
+test('相位 D 驻留型：增援到达 state2 即销账归位（增援不返程，不等 state3）', async () => {
+  resetThrottle();
+  disarm();
+  const gd = fakeGameData({ using: BATTLE_SKIN });
+  const net = fakeNet({ gameData: gd });
+  let edgeCb = null;
+  const march = {
+    State: MARCH_STATE,
+    onStateChange: (cb) => ((edgeCb = cb), () => (edgeCb = null)),
+  };
+  arm({
+    net,
+    ctx: { setTimeout: () => 11, clearTimeout() {}, signal: null },
+    cfg: () => cfg({ idleMode: IDLE_MODE.MARCH }),
+    alive: () => true,
+    gameData: gd,
+    march,
+  });
+
+  // 报文实证 dashcam 20261129T130200：城市增援(1205/6) 停在 2=ARRIVED 驻守，手动撤回 904 才出 3=RETURNING
+  trackMarch('701', MARCH_SKIN, true);
+  edgeCb(marchEdge('701', 2));
+  assert.equal(pendingCount(), 0, '驻留型到达即销账（不等返程）');
+  assert.equal(net.calls.length, 1, '销账即按待机档归位');
+  assert.equal(net.calls[0].body.skinId, MARCH_SKIN);
+
+  // 塔驻军(902/26)：到达后是 11=OCCUPY（同场实录），同样算「到达」
+  resetThrottle();
+  gd.state.using = BATTLE_SKIN;
+  net.calls.length = 0;
+  trackMarch('702', MARCH_SKIN, true);
+  edgeCb(marchEdge('702', 11));
+  assert.equal(pendingCount(), 0);
+  assert.equal(net.calls.length, 1);
+  assert.equal(net.calls[0].body.skinId, MARCH_SKIN);
+  disarm();
+});
+
+test('相位 D 非驻留型：攻打在 state2（到达/开战）不得销账——归位必须等返程结算', async () => {
+  resetThrottle();
+  disarm();
+  const gd = fakeGameData({ using: BATTLE_SKIN });
+  const net = fakeNet({ gameData: gd });
+  let edgeCb = null;
+  arm({
+    net,
+    ctx: { setTimeout: () => 11, clearTimeout() {}, signal: null },
+    cfg: () => cfg({ idleMode: IDLE_MODE.MARCH }),
+    alive: () => true,
+    gameData: gd,
+    march: { State: MARCH_STATE, onStateChange: (cb) => ((edgeCb = cb), () => (edgeCb = null)) },
+  });
+
+  trackMarch('703', MARCH_SKIN, false);
+  edgeCb(marchEdge('703', 2));
+  assert.equal(pendingCount(), 1, '攻打到达态不动账');
+  assert.equal(net.calls.length, 0);
+  edgeCb(marchEdge('703', 3));
+  assert.equal(pendingCount(), 0);
+  assert.equal(net.calls.length, 1, '返程边沿才归位');
+  disarm();
+});
+
+test('相位 D 采集：进 state5=GATHERING 即销账归位，不等返程（采集部队驻留不返程）', async () => {
+  resetThrottle();
+  disarm();
+  const gd = fakeGameData({ using: BATTLE_SKIN });
+  const net = fakeNet({ gameData: gd });
+  let edgeCb = null;
+  arm({
+    net,
+    ctx: { setTimeout: () => 11, clearTimeout() {}, signal: null },
+    cfg: () => cfg({ idleMode: IDLE_MODE.MARCH }),
+    alive: () => true,
+    gameData: gd,
+    march: { State: MARCH_STATE, onStateChange: (cb) => ((edgeCb = cb), () => (edgeCb = null)) },
+  });
+
+  // 非 stay 条目也要收：GATHERING 是采集行军到达后的驻留态（10019 实证 state 1→5，不返程）
+  trackMarch('704', MARCH_SKIN, false);
+  edgeCb(marchEdge('704', 1));
+  assert.equal(pendingCount(), 1, '去程 MARCHING 不得销账');
+  edgeCb(marchEdge('704', 5));
+  assert.equal(pendingCount(), 0, '进入采集即收尾，不等返程/看门狗');
+  assert.equal(net.calls.length, 1, '销账即按待机档归位（切回主战皮）');
+  assert.equal(net.calls[0].body.skinId, MARCH_SKIN);
   disarm();
 });
 

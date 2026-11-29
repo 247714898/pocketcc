@@ -159,16 +159,24 @@ export const march = {
   },
   /**
    * 战场判定器快照（仅诊断用，日志排查「漂移解析成了什么、凭什么」）。
-   * @returns {object} {tm, master, teamLegend, ava, resolver} 判定器缺失记 null
+   * @returns {object} {tm, master, teamLegend, ava, eni, resolver} 判定器缺失记 null
    */
   flags() {
     var C = crossUtils();
-    var o = { resolver: !!worldMarchUtils(), tm: null, master: null, teamLegend: null, ava: null };
+    var o = {
+      resolver: !!worldMarchUtils(),
+      tm: null,
+      master: null,
+      teamLegend: null,
+      ava: null,
+      eni: null,
+    };
     if (C) {
       try {
         o.tm = !!C.isTMServer();
         o.master = !!C.isMasterMatch();
         o.teamLegend = !!C.isTeamLegendServer();
+        o.eni = !!C.isEniNeutralMatch();
       } catch (e) {}
     }
     o.ava = isNewCabServer();

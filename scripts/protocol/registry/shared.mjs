@@ -232,6 +232,25 @@ export default [
     ],
   },
   {
+    cmd: 1205,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_ALLIANCE_DEFEND',
+        feat: 'march',
+        file: 'core/march.js',
+      },
+      {
+        name: 'CMD_ALLIANCE_DEFEND',
+        feat: 'quick-attack',
+        file: 'feats/battle/quick-attack/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 3103,
     dir: 'C2S',
     note: '重查单个活动（ACTIVITY_GET_SINGLE_INFO，V1 send，{id}）',

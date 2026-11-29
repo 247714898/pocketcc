@@ -5,8 +5,9 @@
  * 的 960012 值随皮肤在 153↔158 之间跳）→ core/acl/battle-preset.js 的 getMaxCoutByPos 用它算「每格出征上限」
  * → Battle().plan().preset(n).adjust().build() 的实时重算值随之膨胀。服务器按「发出时刻的上限」收兵、
  * 按「到达时刻的皮肤 buff」结算，故一波里要穿两次皮：
- *   A 预切（发 902 前穿「出征皮」，让重算器吃到高上限）→ B 出征 → C 在途回切（902 一回包立刻穿「主战皮」，
- *   部队到达时身上是主战 buff）→ D 开始返程（按面板「待机皮肤」归位；待机=主战皮时这里是零发包 no-op）。
+ *   A 预切（发兵前穿「出征皮」，让重算器吃到高上限）→ B 出征（902/1205）→ C 在途回切（行军一回包立刻穿「主战皮」，
+ *   部队到达时身上是主战 buff）→ D 归位（按面板「待机皮肤」切回；普通出征挂在开始返程 state 3，
+ *   驻留型增援/驻军不会返程——挂在到达后的首个非在途态：城市增援 2=ARRIVED、塔驻军 11=OCCUPY）。
  * 三连只有波1 是满编预设（有效战力），波2/波3 是 minimal 陪次数：不切皮、不入在途账本。
  * 每波恒 ≤2 发 855，只是落在 A 还是 D（待机=出征皮时 A 变 no-op、D 才发）。
  *
@@ -16,13 +17,14 @@
  *     游戏 UserData.UpdateMyCastleFace 由此回写 UsingCastleFace/MyCastleFace——**不依赖游戏 UI 回调**，
  *     我们直发包也能拿到落地判据）、10056 PUSH_ALLIANCE_BUFF（buff 值换新皮肤后即时变化）；
  *   - 854 GET_MY_CASTLE_FACE req {} → 同 10905 形状，RT 40–50ms（本模块不发包，清单走 gameData.castleFaces()）；
- *   - resp 902 带 marchInfo.{marchId,state,marchArrive,returnArriveTime}（相位 C 用它登记在途账本）。
+ *   - resp 902 带 marchInfo.{marchId,state,marchArrive,returnArriveTime}（相位 C 用它登记在途账本）；
+ *     1205 ALLIANCE_Defend 应答同形带 marchInfo.marchId（报文实证 dashcam 20261129T125513），增援两条相位共用同一套账本。
  *   - 游戏源码实证（references/游戏逆向/extracted/Script/CastleSkinChangeView）：客户端自己按 DataConfig 133310
  *     做「同皮肤切换 CD」（lastChangeTime + cd > ServerTime 则弹 changeskin006）；该 CD 值本地无表可查，
  *     录制里两次切换间隔 19.8s 均 ret:0（无法证伪更短间隔）。本模块刻意**不因 CD 猜测定时不切**：
  *     只留 MIN_SEND_GAP_MS（逐目标皮）兜同皮重发，被拒一律 info 一行后照常出征（切皮失败绝不影响打人与回切时机）。
  *
- * 只服务快捷攻击自身的 902（8 类面板场景共用一条 attackFlow）。跨 feat 复用（自动打野/奉旨出征）时
+ * 只服务快捷攻击自身的出征/增援（902/1205 共用一条 attackFlow）。跨 feat 复用（自动打野/奉旨出征）时
  * 再按分层纪律把本文件下沉 core/city-skin.js——现在只有一个消费者，不下沉。
  *
  * 真机对拍补的硬约束（报文实证 dashcam 20261126T025211 / 031109 / 034023 / 035440-城皮切换，uid 14179309129759）：
@@ -33,12 +35,18 @@
  *     五场 15 样本按结果分隔干净（全为 855→902 对）——距上一发被受理的 855 **≤1.863s 的全拒**（58/62/1062/1373/1569/1570/1820/1863ms），
  *     **≥2.012s 的全过**（2012/2541/2555/2557/2579/2583ms）⇒ 阈值落在 (1.863, 2.012]，调用方定档 2000；
  *     902→902 无干净可分样本（满编波的两次 902 之间总夹着一发 C 相 855），按同一条时钟同档处理。节奏是**全局一条时钟**，不分 A/C/D 哪一相位发的 855，
- *     故本模块记下「上一发真上线的 855」时刻由 `msSinceLastSkinSend()` 供调用方定拍（每一发 902 上线前都要凑，含限流退避后的重发）。
+ *     故本模块只在真上线处记下「上一发 855」时刻（`markSkinSent`），时钟本体已下沉
+ *     core/march-rhythm.js 与其它 feat 的 902 共享（20261129T134607：auto-hunt 不知情被踩）。
  *   - **10019 的 state 迁移是 1→3→4，返程(3) 比到家(4) 早 6–15s**（两场 9 条行军实测）：state=3 的 push 与
  *     `marchInfo.marchArrive`/`returnStartTime` 同刻（本地收包时钟与 epoch 有 ~3.5s 固定偏移），所以「服务器按到达时刻
  *     的皮肤结算」在切待机皮之前已经做完 —— 相位 D 挂在 3 上不抢结算，只把归位提前这 6–15s。
  */
 import { sleep, CODE_NOT_SENT } from '../../../core/util.js';
+import {
+  markSkinSent,
+  msSinceLastSkinSend as coreMsSinceLastSkinSend,
+  resetMarchRhythm,
+} from '../../../core/march-rhythm.js';
 import { createLog } from '../../../core/log.js';
 import { gameData as realGameData } from '../../../core/game-api.js';
 import { Battle as RealBattle } from '../../../core/battle.js';
@@ -111,12 +119,6 @@ var host = null;
  * @type {Map<number, number>}
  */
 var lastSendAtBySkin = new Map();
-/**
- * 上一发**真上线**的 855 墙钟时刻（ms）；0 = 本场从未发过。A/C/D/revert 四个出口都写这里：
- * 服务器的行军节奏是全局一条时钟，不区分是哪一相位切的皮。
- * @type {number}
- */
-var lastSkinSendAt = 0;
 
 /**
  * 面板 cfg → 运行时切皮配置（buildModuleCfg 与 configure 热更共用，幂等：已归一的形态直接回读）。
@@ -247,7 +249,7 @@ export async function ensureSkin(skinId, opts) {
 
   var t0 = now();
   lastSendAtBySkin.set(want, t0);
-  lastSkinSendAt = Date.now();
+  markSkinSent();
   var ret = await n.sendGuarded(
     CMD_USE_CASTLE_FACE,
     { skinId: want, special: 0 },
@@ -406,7 +408,8 @@ export async function preMarchSwap(ctxA) {
  * 相位 C 编排：902 成功回包后立刻切回主战皮，并把该行军登记进在途账本（等波次开始返程做相位 D）。
  * 只等 855 应答 + 一次落地复读（settle:false，零额外等待）——回程路上还有几十秒，回切越早越稳，
  * 不该为一行日志卡住三连的下一波。被拒不重试。
- * @param {object} ctxC {cfg, net, signal, marchId, gameData?, owned?}
+ * @param {object} ctxC {cfg, net, signal, marchId, stay?, gameData?, owned?}
+ *   stay=true 为驻留型（增援/驻军）：账本标记为「到达即收尾」，相位 D 不等返程（见 trackMarch）。
  * @returns {Promise<{reason:string, code:number, rtMs:number, landed:boolean, tracked:boolean}>}
  */
 export async function afterMarchSwap(ctxC) {
@@ -425,20 +428,27 @@ export async function afterMarchSwap(ctxC) {
     if (!r.ok) log.info('855 back-swap failed. code=%d;rt=%dms', r.code, r.rtMs);
   }
   // 账本按「波1 已发出」记，与回切是否成功无关：相位 D 的待机皮归位必须发生
-  if (trackMarch(o.marchId, plan.targetSkin)) out.tracked = true;
+  if (trackMarch(o.marchId, plan.targetSkin, o.stay)) out.tracked = true;
   return out;
 }
 
 /**
- * 登记一条在途行军（满编波 902 成功后的 marchId）。空 id 忽略（应答畸形不记账，防账本永挂）。
- * @param {string|number|null} marchId 902 应答 marchInfo.marchId
+ * 登记一条在途行军（满编波成功后的 marchId）。空 id 忽略（应答畸形不记账，防账本永挂）。
+ * stay=true 表示驻留型（增援/驻军）：部队到达目标就停在那里、不会自己返程，相位 D 改在到达后的
+ * 首个非在途态销账（state 2=ARRIVED / 11=OCCUPY），而不是等 state 3/4。
+ * @param {string|number|null} marchId 902/1205 应答 marchInfo.marchId
  * @param {number} [skinId] 本次切换的目标皮（仅日志用）
+ * @param {boolean} [stay] 是否驻留型（到达即收尾）
  * @returns {boolean} 是否入账
  */
-export function trackMarch(marchId, skinId) {
+export function trackMarch(marchId, skinId, stay) {
   var id = marchId == null ? '' : String(marchId);
   if (!id) return false;
-  pending.set(id, { skinId: skinId != null ? skinId | 0 : SKIN_UNSET, since: Date.now() });
+  pending.set(id, {
+    skinId: skinId != null ? skinId | 0 : SKIN_UNSET,
+    since: Date.now(),
+    stay: !!stay,
+  });
   armWatchdog();
   return true;
 }
@@ -518,7 +528,7 @@ function finishPending() {
 }
 
 /**
- * 10019 行军边沿（返程/到家） → 在途账本主键。
+ * 10019 行军边沿（返程/到家；驻留型增援/驻军则是到达后的首个非在途态） → 在途账本主键。
  * **主键是 `m.id`**：`core/march.js` 的 `decode()` 把 `marchInfo.marchId` 归一成 `id`（字符串，报文实证
  * dashcam 20261126T025211-城皮切换：902 resp 与 10019 push 的 marchId 同为 `"4946043221380850741"` 字符串，
  * 超 2^53，只能按字符串比），线上原字段只留在 `m.raw` 里。读 `m.marchId` 恒 undefined = 相位 D 永不触发。
@@ -534,6 +544,8 @@ function ledgerId(m) {
 
 /**
  * 挂载相位 D 收尾链路（reactor run 调，可重入：先摘旧订阅再挂，防 resume 后重复注册）。
+ * 两条触发口径：普通出征 = 开始返程(3)/到家(4)；账本里 stay=true 的驻留型（增援/驻军/采集）= 到达后的
+ * 首个非在途态（城市增援 2=ARRIVED、塔驻军 11=OCCUPY、采集 5=GATHERING 等）——部队在目标驻守/采集、永远等不到返程边沿。
  * @param {object} h 宿主面
  * @param {object} h.net pocketcc.net 底座
  * @param {function():object} h.cfg 当前切皮配置取值器（热更即时生效）
@@ -560,18 +572,30 @@ export function arm(h) {
     log.warn('march.State.RETURNING unavailable, idle restore disabled');
     return;
   }
+  // 驻留型判定靠「排除在途两态」；枚举取不到时宁可不认驻留（退回等返程/看门狗），不在出发态误销账。
+  var canStay = st.MARCHING != null && st.INIT != null;
   offMarch = m.onStateChange(function (mm) {
     if (!mm) return;
-    // 触发点 = 开始返程(state 3)：报文实证它比到家(state 4) 早 6–15s，且此时服务器已按到达时刻的皮肤结算完。
-    // 到家边沿只作返程漏推时的兜底：两条边沿走同一段销账，先到先得（销完另一条命中「不在账本」直接回）。
-    if (mm.state !== st.RETURNING && mm.state !== st.ARRIVED_HOME) return;
     if (!host || (host.alive && !host.alive())) return;
     var id = ledgerId(mm);
     if (!id) {
       log.warn('10019 march edge without usable id, idle restore skipped. state=%s', mm.state);
       return;
     }
-    if (!pending.has(id)) {
+    var entry = pending.get(id);
+    // 触发点：普通出征 = 开始返程(state 3)（比到家早 6–15s，服务器已按到达时刻 结算完）；到家(4) 作漏推兜底。
+    // 驻留型（增援/驻军/采集）不走 3/4：部队到达后就地驻守/采集直到手动撤回，账本等不到返程边沿会一直挂着。
+    // 报文实证 dashcam 20261129T125513/130200：城市增援(1205/6) 1→2=ARRIVED 驻留；塔驻军(902/26) 1→11=OCCUPY 驻留。
+    // 采集（GATHER_RESOURCE）到达后进 5=GATHERING 驻采，不返程——该态同样算收尾（真机反馈：下资源点后待机皮不归位）。
+    // 故 stay 条目在到达后的首个非在途态销账，GATHERING 则不分条目一律收尾——此刻 C 相早已回切主战皮，归位不再影响在途部队。
+    var gathering = st.GATHERING != null && mm.state === st.GATHERING;
+    var settled =
+      mm.state === st.RETURNING ||
+      mm.state === st.ARRIVED_HOME ||
+      gathering ||
+      (!!entry && entry.stay && canStay && mm.state !== st.MARCHING && mm.state !== st.INIT);
+    if (!settled) return;
+    if (!entry) {
       // 账本空时别人的行军返程/到家属常态噪声，不占日志；账本里还挂着却对不上号才是真异常
       if (pending.size)
         log.debug(
@@ -643,7 +667,7 @@ export async function selfHeal(h) {
  * @returns {number} 毫秒或 Infinity
  */
 export function msSinceLastSkinSend() {
-  return lastSkinSendAt ? Date.now() - lastSkinSendAt : Infinity;
+  return coreMsSinceLastSkinSend();
 }
 
 /**
@@ -652,5 +676,5 @@ export function msSinceLastSkinSend() {
  */
 export function resetThrottle() {
   lastSendAtBySkin.clear();
-  lastSkinSendAt = 0;
+  resetMarchRhythm();
 }

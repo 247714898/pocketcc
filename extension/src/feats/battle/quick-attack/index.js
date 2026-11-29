@@ -1,9 +1,50 @@
 /**
  * 快捷攻击（reactor 说明书形态）
  *
- * 世界地图打开目标面板时，用键盘快捷键对面板目标发起行军（902 MARCH_WORLD_POINT）：
+ * 世界地图打开目标面板时，用键盘快捷键对面板目标发起行军（默认 902 MARCH_WORLD_POINT；
+ * 同盟增援类分支走 1205 ALLIANCE_Defend，见下）：
  *   [1]-[8]      以对应预设编队单次攻击；
  *   Shift+[1]-[8] 三连：第 1 发该预设，随后 2 发最小出征（Battle.plan().minimal()），次间固定间隔 TRIPLE_INTERVAL_MS。
+ *
+ * 归属分流与「出征上限」（增援类目标都有容量，发多了服务器拒/截断）：
+ *   - 玩家城（NWorldCityPopup）：面板自己算好的 `_btnType`（0 ENEMY / 1 SELF / 2 FRIEND，源码实证
+ *     `e[e.ENEMY=0]="ENEMY",e[e.SELF=1]="SELF",e[e.FRIEND=2]="FRIEND"`）直接作归属判据——
+ *     敌城→attack(902, marchType 13)、自己的城→无动作、同盟玩家城→reinforce(1205, marchType 6)。
+ *     `_btnType` 是游戏 onShow 里按「本盟 aid / TM teamId / Master teamId / TeamLegend forceId /
+ *     Eni·CQ25 forceId / CQ25·CQ26 storm cMid / 默认 aid+cMid」整条链算出来的，与玩家眼睛一致，
+ *     不在这里重写判定链（漂移时退回 aid 直比；仍判不了就不发——误打盟友比不发糟糕得多）。
+ *   - 增援容量口径（本轮实证定论，两种单位不可混用）：
+ *       * 城市/塔/固定建筑/联盟保卫战堡垒 = **士兵数**：城市走 222 `{beReinforceUid}` → `{nowNum,maxNum}`
+ *         （dashcam 20261108T180936 seq=2685-2686: maxNum=190，随后 1205 的 armyNum 合计正好 190，
+ *         最后一格 30<32 即游戏按剩余容量截断）；塔/建筑/堡垒 = force_capacity vs army_size。
+ *       * 遗迹 = **队伍数** cohort_num（WorldSiteDetailPanel.getMarchLimit：仅 isMapBuildingOpen(1,SiteData.Id)
+ *         时查 conqueror_battle_building/eni_conqueror_battle_building 的 cohort_num，占用数
+ *         = UserData.getMarchDataById(PointId).length）——士兵数不参与该闸。
+ *     容量满 → 本串中止（不发也不切皮）；士兵数可热剩余 → 按 pos 逐格截断（与游戏 QuickArmyEnterBtn 同口径），
+ *     截完为空则不发。所有容量读取都 fail-open：符号/表/应答不可用 → 视为「不设闸」照发，交服务器判。
+ *     各面板的容量来源（逐个源码实证，不通用猜测）：
+ *       * 玩家城 = 222 Get_Assistance_Data（NWorldCityPopup.StartAssistance 的入参同源）；
+ *       * 塔 = MAP_BUILDING.force_capacity vs 1034 应答 army_size（NWorldTowerPopup.armyHoldLabel）；
+ *       * 固定建筑（AVA/八国/中立）= _buildData.force_capacity vs _detailData.army_size
+ *         （三面板 AttackCityinfo 的 otherData.nowNum/maxNum 逐字同源）；
+ *       * 堡垒 ViewType3 = ALLIANCE_BUILDING.force_capacity vs 1156 应答 march.army_size；
+ *       * 遗迹 = cohort_num vs UserData.getMarchDataById(PointId).length（攻/增援同闸）。
+ *     **容量闸只挂增援/驻军分支**：游戏 checkAllianceAssistanceMax 与
+ *     checkAssistanceArmySpaceEnough 都只在 BattleType===PVP_Alliance_Assistance 时按 nowNum/maxNum 截断，
+ *     建筑的 nowNum/maxNum 只进 otherData/展示——攻打分支绝不能截断（截了就是白送人头）。
+ *   - 遗迹以外的「增援类同行军」：塔/BuffTower 驻军(TOWER_ASSISTANCE)、八国/AVA/中立固定建筑、堡垒
+ *     全部与攻打走同一个 902（marchType 26/41/111·151·171·182/197/30），区别只在归属与容量；
+ *     归属分流一律读面板自己算好的按钮态，不重写游戏那条跨服判定链：
+ *       * 塔：selfNode/friendNode active → reinforce、enemyNode active → attack
+ *         （NWorldTowerPopup.refreshUI/setCampUINode 互斥绘制，hideAll 先全关）；
+ *       * 固定建筑：btnAssistance active → reinforce、btnAttack active → attack
+ *         （三面板 updateView 开头先把 btnNode 子节点全置 false 再按阵营打开）。
+ *     WorldSiteDetailPanel 只登记 ViewType 1（遗迹）与 3（联盟保卫战堡垒）；ViewType 4/6/7（塔/雪人/
+ *     CAB 领地）由各自 popup 面板承担或不登记——同一 cls 多视图共用一个 read/gate，必须显式分派。
+ *   - 发 1205（defend）的分支强制单波：游戏对同盟城增援有「本人在途该点 → 按钮变撤回」语义
+ *     （NWorldCityPopup.onBtn_Assistance 的 getAssistanceMarchId），故该分支必过 uniqueTarget，
+ *     且 Shift 三连让位（连发两波第二波必被自己的在途拦）；切皮照常走四相位（增援同样吃出征皮上限与主战皮 buff），
+ *     区别只在相位 D：增援部队到达后驻守目标、不会自己返程，归位改挂「到达后的首个非在途态」，不等返程边沿。
  * 一个面板吃两个动作时（钢铁战车「上阵 / 进攻」）不额外占键位：[1]-[8] 仍是预设号，具体发哪个行军类型由
  * spec.branchOf 按面板态分流，Shift 的三连语义在该场景让位（spec.noTriple），见注册表 xl2 条目。
  *
@@ -48,13 +89,19 @@
 import { sleep, parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { game } from '../../../core/game.js';
-import { march as marchApi, gameConf, gameData } from '../../../core/game-api.js';
+import { march as marchApi, gameConf, gameData, l10n } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { isTypingTarget } from '../../../core/hotkeys.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
+import { SKIN_MARCH_GAP_MS } from '../../../core/march-rhythm.js';
 
-import { CMD_MARCH_WORLD_POINT } from './constants.js';
+import {
+  CMD_MARCH_WORLD_POINT,
+  CMD_ALLIANCE_DEFEND,
+  CMD_GET_ASSISTANCE_DATA,
+  CMD_ALLIANCE_GET_A_BUILDING_INFO,
+} from './constants.js';
 import {
   IDLE_MODE,
   SKIN_UNSET,
@@ -83,13 +130,24 @@ import {
  *         gate 可选：按键瞬间的面板态前置闸 (comp, branch)=>string|null，返回串=拒绝原因（不发 902）、null=放行,
  *         branchOf 可选：一个面板吃两个动作时（区别不在地块实体类型，而在面板此刻的状态）由它决定本轮走 marchTypes
  *           的哪个分支键：(comp)=>分支键|null，返回 null=面板没有可做的动作（不发）；缺省走 pickBranch 的实体类型分流,
- *         noTriple 可选：true 时 Shift+[1-8] 不追加 minimal 波（一键一包、重复打同地块必被游戏自拦的场景）,
- *         uniqueTarget 可选：true 时每一波上线前查「该地块是否已有本人在途行军」（gate 是同步的，这条要 await march
- *           快照，故落在 attackFlow 里），命中即中止本串，不发也不切皮,
+ *         noTriple 可选：true 时 Shift+[1-8] 不追加 minimal 波（一键一包、重复打同地块必被游戏自拦的场景），
+ *         uniqueTarget 可选：true 或 (branch)=>boolean；为真时每一波上线前查「该地块是否已有本人在途行军」
+ *           （gate 是同步的，这条要 await march 快照，故落在 attackFlow 里），命中即中止本串，不发也不切皮,
+ *         uniqueTypes 可选：string[]（SYM.marchEnum 成员名）—— 在途闸只认这些 marchType 的行军，缺省不限
+ *           （堡垒同游戏口径：任一 AL_MONSTER_DEFENSE 在途即不再发，不看坐标）,
+ *         uniqueScope 可选：'tile'（缺省，同地块）| 'any'（同图任意位置，配 uniqueTypes 用）,
+ *         verbs 可选：{ [branch]: 'attack'|'defend' }——分支走哪个发包动词；缺省 attack(902)，
+ *           'defend' 走 1205 ALLIANCE_Defend（同盟增援），该分支强制单波，切皮照常（但不参与三连陪次）
+ *         capacity 可选：容量读取器 (comp,target,branch)=>({now,max,unit:'troop'|'march',blocked?:boolean}|null|Promise)，
+ *           null=不设闸（fail-open）；unit='troop' 按士兵数截断，'march' 按队伍数判满；
+ *           blocked=true 表示目标明确不可增援（如 222 被拒），本串直接中止
+ *         stay 可选：(comp,branch)=>boolean —— 该分支是否「驻留型」（增援/驻军：部队到达目标后驻守、
+ *           不会自己返程）。相位 D 对驻留型改挂「到达后的首个非在途态」销账归位（实证：城市增援 2=ARRIVED、
+ *           塔驻军 11=OCCUPY），不等 state 3/4；攻打类分支绝不能声明——到达态就是开战，归位必须等返程结算。
  *         read 可选：目标适配器 (comp)=>{x,y,siteId?,serverId?,entityType?}|null——面板把坐标存在非 tileInfo
  *           形状时由它接管（见 readSiteTarget：遗迹面板只有 _siteData.X/Y）；缺省读 field 指向的 tileX/tileY };
  * NMarchType 见 WorldMapCommon 的 MarchType 枚举。
- * @type {Array<{key:string, label:string, cls:string, field:string, marchTypes:object, marchMembers?:object, gate?:function(object,string):(string|null), read?:function(object):(object|null), branchOf?:function(object):string, noTriple?:boolean, uniqueTarget?:boolean}>}
+ * @type {Array<{key:string, label:string, cls:string, field:string, marchTypes:object, marchMembers?:object, gate?:function(object,string):(string|null), read?:function(object):(object|null), branchOf?:function(object):(string|null), noTriple?:boolean, uniqueTarget?:boolean|function(string):boolean, uniqueTypes?:string[], uniqueScope?:string, verbs?:object, capacity?:function(object,object,string):(object|null|Promise), stay?:function(object,string):boolean }>}
  */
 const QUICK_ATTACK_TARGETS = [
   {
@@ -97,8 +155,25 @@ const QUICK_ATTACK_TARGETS = [
     label: '城市',
     cls: 'NWorldCityPopup',
     field: 'tileInfo',
-    marchTypes: { attack: 13 },
-  }, // ATTACK_PLAYER（跨服战场经 resolve 漂移到 150/170/110/181）
+    // 一个面板吃两个动作：敌城→攻打(902/13)，同盟玩家城→增援(1205/6)，自己的城→无动作。
+    // 归属由面板 onShow 自己算好的 _btnType 分流（见 cityBranch），不重写游戏那条长判定链。
+    // 跨服战场攻城的 marchType 漂移仍由 resolve 处理（13→150/170/110/181）；增援 6 不参与漂移。
+    marchTypes: { attack: 13, reinforce: 6 },
+    marchMembers: { attack: 'attackPlayer', reinforce: 'allianceReinforce' },
+    verbs: { reinforce: 'defend' },
+    branchOf: cityBranch,
+    read: readCityTarget,
+    gate: cityGate,
+    capacity: cityCapacity,
+    // 增援分支必须查在途（游戏此时按钮语义是撤回）；攻打分支保持改前行为（不查）。
+    uniqueTarget: function (branch) {
+      return branch === 'reinforce';
+    },
+    // 驻留型：增援部队到达盟友城后驻守（实证 10019 停在 state2=ARRIVED，撤回才返程）
+    stay: function (comp, branch) {
+      return branch === 'reinforce';
+    },
+  }, // ATTACK_PLAYER（跨服战场经 resolve 漂移到 150/170/110/181）/ ALLIANCE_REINFORCE（1205）
   {
     key: 'monster',
     label: '野怪',
@@ -117,9 +192,18 @@ const QUICK_ATTACK_TARGETS = [
     key: 'mine',
     label: '矿点',
     cls: 'NWorldResourcePopup',
-    field: 'tileInfo',
+    // 字段名是单下划线 `_tileInfo`（源码 onShow 首参落这里；写成 tileInfo 会永远读不到坐标、快捷键静默失灵）
+    field: '_tileInfo',
     marchTypes: { attack: 3 },
-  }, // GATHER_RESOURCE 位
+    // 以游戏 MarchType 枚举为权威源（GATHER_RESOURCE=3）；数值仅符号漂移兜底
+    marchMembers: { attack: 'gatherResource' },
+    gate: mineGate,
+    // 采集 = 驻留型：部队到达后进 GATHERING(5) 一直采集，不会自己返程（满载/手动撤回才回），
+    // 相位 D 必须挂「到达后的首个非在途态」；否则待机皮要等 15 分钟看门狗兜底（真机反馈：下资源点后不回待机皮）。
+    stay: function () {
+      return true;
+    },
+  }, // GATHER_RESOURCE 位（无主采集/盟友帮忙采/敌方抢采同号，游戏 AttackPVR 一个包）
   // 世界 BOSS 面板（一 class 吃四实体，按 tileInfo.type 分流，口径同游戏 WorldBossDetailPanel._onClickAttackBtn）：
   //   普通 Boss(11)=ATTACK_WORLDBOSS(14)；BOSS_V2 实体(298)=ATTACK_WORLD_BOSS_V2(298)；宝藏守卫（高级/低级，
   //   实体 TREASURE_MAP_WORLD_BOSS=32）=ATTACK_TREASURE_MAP_WORLD_BOSS(36)；联盟机甲（老版，实体 ALLIANCE_BOSS=17）
@@ -169,20 +253,122 @@ const QUICK_ATTACK_TARGETS = [
     marchMembers: { attack: 'worldSite' },
     read: readSiteTarget,
     gate: siteGate,
+    // cohort_num 约束「我方到该点队伍数」，攻/增援同闸（WorldSiteDetailPanel 出师表同口径）
+    capacity: siteCapacity,
+    // 己盟遗迹增援 = 驻留型（部队驻守遗迹不回程）；攻打不声明（归位须等返程结算）
+    stay: function (comp) {
+      return siteMine(comp);
+    },
   },
-  // 同一系列的「遗迹出兵详情」弹窗（WorldSiteDetailPanel.ViewType=1，由 V4 面板的 onCollect/onReinforce 调
-  // ShowWorldSiteView(PointId) 开）：onFightClick 同样走 GameTools.WorldSiteMarch(this.SiteData) → 902 WORLD_SITE。
-  // 该 class 还被王座(2)/盟军怪(3)/塔(4)/边境(11) 等其它 ViewType 复用（攻击函数各异，如 ThroneAttack），
-  // 故由 read 把非遗迹视图挡在门外（面板复用/对象池下 SiteData 可能是上一份残留，不能只靠它判型）。
+  // 同一系列的「遗迹出兵详情」弹窗（WorldSiteDetailPanel，由 V4 面板的 onCollect/onReinforce 调
+  // ShowWorldSiteView(PointId) 开）：同一个 cls 吃多个视图，只登记两个确定的征兵视图——
+  //   ViewType=1（遗迹）：onFightClick → GameTools.WorldSiteMarch(SiteData) → 902 WORLD_SITE(17)；
+  //   ViewType=3（联盟保卫战堡垒，ShowALDefenderMonsterView）：onFightClick 先扫任一 AL_MONSTER_DEFENSE
+  //     在途（不看坐标）→ alMonsterSiege 活动闸 → 1156 取 march.army_size → 902 AL_MONSTER_DEFENSE(30)，
+  //     目标坐标 = _TileInfo.extData.pt（不是 tileX/tileY）。
+  // 其余视图（4=塔、6=雪人、7=CAB 领地、10/11=边境等）一律不登记：同一 cls 只能一个 spec，
+  // 靠 branchOf 把非征兵视图挡在门外，避免对象池残留 SiteData 被当成遗迹发出去。
   {
     key: 'siteDetail',
-    label: '遗迹出兵详情',
+    label: '遗迹/堡垒出兵详情',
     cls: 'WorldSiteDetailPanel',
     field: 'SiteData',
-    marchTypes: { attack: 17 },
-    marchMembers: { attack: 'worldSite' },
+    marchTypes: { relic: 17, fort: 30 },
+    marchMembers: { relic: 'worldSite', fort: 'alMonsterDefense' },
+    branchOf: siteDetailBranch,
     read: readSiteDetailTarget,
-    gate: siteGate,
+    gate: siteDetailGate,
+    capacity: siteDetailCapacity,
+    uniqueTypes: ['alMonsterDefense'],
+    uniqueTarget: function (branch) {
+      return branch === 'fort';
+    },
+    uniqueScope: 'any',
+    // 堡垒增援（联盟保卫战）= 驻留型：到达后上墙驻守，不自己返程
+    stay: function (comp, branch) {
+      return branch === 'fort';
+    },
+  },
+  // 机械大师的塔（NWorldTowerPopup，subpack2）：资源塔/兵营/增益塔共用一个面板，本塔与友方塔都在
+  // 「驻军」语义（onSelfArmyInClick / onHelpBtnClick → showSiteDetail → armyInCallBack → TOWER_ASSISTANCE /
+  // TOWER_COLLECT），敌方走 onAttackBtnClick → ATTACK_TOWER；三条 BattleType 在 RealNBattleModel
+  // start_ATTACK_TOWER 里恒发 marchType 26，故只需分归属、不需分行军类型。
+  // 归属不重算：refreshUI/setCampUINode 把 selfNode/friendNode/enemyNode 互斥绘制（hideAll 先全关），
+  // 直接读面板算好的按钮态——跨服 TM/Master/TeamLegend/Eni 那条 teamId/forceId/cMid 长链不在这里重写。
+  {
+    key: 'tower',
+    label: '机械塔',
+    cls: 'NWorldTowerPopup',
+    field: '_tileInfo',
+    marchTypes: { attack: 26, reinforce: 26 },
+    marchMembers: { attack: 'attackTower', reinforce: 'attackTower' },
+    branchOf: towerBranch,
+    gate: towerGate,
+    // 驻军容量：MAP_BUILDING.force_capacity vs 1034 应答 army_size（面板 armyHoldLabel 同源）
+    capacity: towerCapacity,
+    uniqueTarget: function (branch) {
+      return branch === 'reinforce';
+    },
+    // 驻军 = 驻留型（实证 10019 停在 state11=OCCUPY，撤回才返程）
+    stay: function (comp, branch) {
+      return branch === 'reinforce';
+    },
+  },
+  // 固定建筑三兄弟（本端阵营→按钮看面板，增援=驻军；敌方→攻打）：
+  //   AVA（AVAFixedBuilidngPop，无双峡谷四代共用；源码拼写就是 Builidng）、
+  //   八国（NEightCountryFixedBuildingPop，KVK_BUILDING）、
+  //   中立（EniNeutralFixedBuildingPop，cnc_map_building）。
+  // 三者 AttackCityinfo 组包同构：nowNum=_detailData.army_size、maxNum=_buildData.force_capacity，
+  // 并做「同地块同 marchType 在途 → defend_alliance_15」自拦（攻/增援都查）。
+  {
+    key: 'avaBuild',
+    label: 'AVA固定建筑',
+    cls: 'AVAFixedBuilidngPop',
+    field: '_tileInfo',
+    marchTypes: { attack: 111, reinforce: 111 },
+    // 四代共用一个面板：marchType 由服旗选（TM→151 / 大师→171 / 传奇→182 / 默认新 CAB→111）
+    marchMembers: { attack: avaBuildMember, reinforce: avaBuildMember },
+    branchOf: fixedBranch,
+    gate: fixedGate,
+    capacity: fixedCapacity,
+    uniqueTarget: true,
+    // 驻军 = 驻留型（同塔：到达后驻守建筑，不自己返程）
+    stay: function (comp, branch) {
+      return branch === 'reinforce';
+    },
+  },
+  {
+    key: 'kvkBuild',
+    label: '八国固定建筑',
+    cls: 'NEightCountryFixedBuildingPop',
+    field: 'tileInfo',
+    marchTypes: { attack: 41, reinforce: 41 },
+    marchMembers: { attack: 'toKvkWorldBuild', reinforce: 'toKvkWorldBuild' },
+    read: readKvkBuildTarget,
+    branchOf: fixedBranch,
+    gate: fixedGate,
+    capacity: fixedCapacity,
+    uniqueTarget: true,
+    // 驻军 = 驻留型（同塔：到达后驻守建筑，不自己返程）
+    stay: function (comp, branch) {
+      return branch === 'reinforce';
+    },
+  },
+  {
+    key: 'cncBuild',
+    label: '中立城固定建筑',
+    cls: 'EniNeutralFixedBuildingPop',
+    field: '_tileInfo',
+    marchTypes: { attack: 197, reinforce: 197 },
+    marchMembers: { attack: 'toCncWorldBuilding', reinforce: 'toCncWorldBuilding' },
+    branchOf: fixedBranch,
+    gate: fixedGate,
+    capacity: fixedCapacity,
+    uniqueTarget: true,
+    // 驻军 = 驻留型（同塔：到达后驻守建筑，不自己返程）
+    stay: function (comp, branch) {
+      return branch === 'reinforce';
+    },
   },
   // 钢铁战车（XL2 战区对决）：我方龙与敌方龙共用一个面板 WorldDragonKingDuelPop（subpack2，点地块由
   // NWorldMapTileClickUtils 开），「上阵」与「进攻」是两个行军类型。两个按钮在游戏 refreshUI 里互斥绘制
@@ -348,6 +534,36 @@ function csShipGate(comp) {
   return null;
 }
 
+/** @type {number} GameDefine.ResourceType.AllianceDuelMine=30：联盟对决矿（游戏换用 Alliance_Duel_Mine_March=164，不是采集 3） */
+const RES_TYPE_ALLIANCE_DUEL_MINE = 30;
+
+/**
+ * 矿点面板前置闸（只读）：同一套「采集/攻打」动作（902 marchType=3，游戏 AttackPVR 的 GATHER_RESOURCE），
+ * 但面板态决定有没有派兵语义——逐条复刻 NWorldResourcePopup.refresh/showNobodyPop 的绘制条件：
+ *   - 自己的田（_resInfo.ownerId === 自己 UID）：面板只有撤回/详情/表情，没有采集按钮 → 不发；
+ *   - 联盟对决矿（RESOURCE type=30）：游戏走 Alliance_Duel_Mine_March(164)，3 不是它的包 → 不发；
+ *   - 无主但落在别的联盟领地（extData.aid 非 0 且非本盟 Aid）：游戏把采集按钮隐藏（showNobodyPop）→ 不发；
+ *   - 其余（无主/盟友/敌方）放行：盟友田帮忙采、敌方田抢采，游戏都走同一个 AttackPVR。
+ * 面板数据尚未落地（_resInfo 缺）时一律放行，交服务器裁决——与其余闸同口径。
+ * @param {object} comp NWorldResourcePopup 组件实例
+ * @returns {string|null} 拒绝原因；null=可发
+ */
+function mineGate(comp) {
+  var info = comp._resInfo;
+  if (!info) return null;
+  if ((Number(info.type) | 0) === RES_TYPE_ALLIANCE_DUEL_MINE) return 'alliance-duel-mine';
+  var ud = (dataCenter && dataCenter.UserData) || null;
+  var owner = info.ownerId != null ? String(info.ownerId) : null;
+  if (ud && ud.UID != null && owner != null && owner === String(ud.UID)) return 'self-mine';
+  if (owner === '0') {
+    var ext = comp._tileInfo && comp._tileInfo.extData;
+    var al = ud && ud.Alliance;
+    var aid = ext && ext.aid != null ? String(ext.aid) : '0';
+    if (aid !== '0' && al && al.Aid != null && aid !== String(al.Aid)) return 'foreign-territory';
+  }
+  return null;
+}
+
 /**
  * 钢铁战车面板的动作分流（spec.branchOf）：同一个 class 靠「我方龙 / 敌方龙」分两个动作，判据直接读面板
  * 自己算好的 `_isEnemy`（onShow：`Number(_tileInfo.extData.childType)===EDragonKingType.ENEMY`），不重造枚举。
@@ -385,20 +601,192 @@ function xl2Gate(comp, branch) {
   return null;
 }
 
+/** @type {number} NWorldCityPopup `_btnType` 的敌城位（源码 `e[e.ENEMY=0]="ENEMY"`） */
+const CITY_BTN_ENEMY = 0;
+/** @type {number} 同上：自己的城 */
+const CITY_BTN_SELF = 1;
+/** @type {number} 同上：本盟/同盟玩家的城 */
+const CITY_BTN_FRIEND = 2;
+
+/**
+ * FunctionKey **值串**：联盟集结（游戏 onBtn_Assistance 首闸，未开则 tips 100349）。
+ * 取 GameDefine 的 `AlliacneAssemlby="reinforcement"`——成员名与值串不同构（源码拼写 Assemlby），
+ * 而 UserData.FunctionOn 按值串查 _Switchs（updateSwitch 同键），传成员名会恒差不到而误拦。
+ * @type {string}
+ */
+const FUNC_KEY_ALLIANCE_ASSEMBLY = 'reinforcement';
+
+/** @type {number} 建筑 id：援军/集结营地（无此建筑则游戏不绘增援，onBtn_Assistance 里 2501） */
+const BUILDING_ID_ASSIST = 2501;
+
+/**
+ * 玩家城目标读取（read 适配器）：城市弹窗坐标就在 tileInfo.tileX/tileY（源码 AttackCityinfo 逐字），
+ * 直接复用默认适配器；cityInfo 由具体闸/容量读取器现读面板（这里不重复克降）。
+ * @param {object} comp NWorldCityPopup 组件实例
+ * @returns {object|null} {x,y,serverId,entityType}；坐标缺失返回 null
+ */
+function readCityTarget(comp) {
+  return readTileTarget(comp.tileInfo);
+}
+
+/**
+ * 玩家城的归属分流（spec.branchOf）：直接读面板 onShow 算好的 `_btnType`——它是按「本盟 aid / TM teamId /
+ * Master teamId / TeamLegend forceId / Eni·CQ25 forceId / 风暴 cMid / 默认 aid+cMid」整条链算出来的，
+ * 与玩家看到的「增援/攻击」按钮一致，不在这里重写那条长链。
+ * `_btnType` 缺失/漂移时退回 aid 直比（cityInfo.aid vs Alliance.Aid）：仍判不了就回 null 不发——
+ * 误打盟友比不发糟糕得多。自己的城恒不下发（游戏也不绘任何出征按钮）。
+ * @param {object} comp NWorldCityPopup 组件实例
+ * @returns {'attack'|'reinforce'|null} 分支键；null=无可做动作
+ */
+function cityBranch(comp) {
+  var bt = comp._btnType;
+  if (bt === CITY_BTN_ENEMY) return 'attack';
+  if (bt === CITY_BTN_FRIEND) return 'reinforce';
+  if (bt === CITY_BTN_SELF) return null;
+  // 面板字段缺失：用 cityInfo 自己判一次（游戏 onBtn_Assistance 的归属链同样是 cityInfo.aid）
+  var info = comp.cityInfo || null;
+  var ud = (dataCenter && dataCenter.UserData) || null;
+  if (!info || !ud) return null;
+  if (info.pid != null && String(info.pid) === String(ud.UID)) return null;
+  var al = ud.Alliance;
+  var aid = al && al.Aid != null && al.Aid > 0 ? al.Aid : null;
+  if (aid != null && info.aid != null) {
+    return String(info.aid) === String(aid) ? 'reinforce' : 'attack';
+  }
+  return null;
+}
+
+/**
+ * 玩家城前置闸（只对增援分支）：逐字复刻 onBtn_Assistance 的两道只读闸，不白发 1205。
+ *   1) 联盟集结功能未开（游戏 tips 100349）；
+ *   2) 没有援军/集结营地 2501（游戏 tips buildingConfig）——没建这栋楼就根本不能增援。
+ * 两道都按三态 fail-open：读不到（null）不拦，交服务器。
+ * @param {object} comp NWorldCityPopup 组件实例
+ * @param {string} branch 分支键
+ * @returns {string|null} 拒绝原因；null=可发
+ */
+function cityGate(comp, branch) {
+  if (branch !== 'reinforce') return null;
+  var open = gameData.functionOnValue(FUNC_KEY_ALLIANCE_ASSEMBLY);
+  if (open === false) return 'alliance-assembly-off';
+  var has = gameData.hasBuilding(BUILDING_ID_ASSIST);
+  if (has === false) return 'no-assist-building';
+  return null;
+}
+
+/**
+ * 玩家城增援容量（只对增援分支）：发 222 Get_Assistance_Data（攻/守两路唯一的容量权威源，
+ * 游戏 StartAssistance 收到 nowNum/maxNum 后才进 AttackCityinfo）。单位=士兵数。
+ * 应答被拒/畸形时回 blocked=true（游戏此时根本不发兵），让本串直接中止而不是连发被拒的 1205。
+ * @param {object} comp NWorldCityPopup 组件实例
+ * @param {object} target 目标（未用，仅保持签名）
+ * @param {string} branch 分支键
+ * @returns {Promise<{now:number,max:number,unit:string,blocked?:boolean}|null>}
+ */
+async function cityCapacity(comp, target, branch) {
+  if (branch !== 'reinforce') return null;
+  var info = comp.cityInfo || null;
+  if (!info || info.pid == null) return null;
+  var n = net;
+  if (!n) return null;
+  var ret = await n.send(CMD_GET_ASSISTANCE_DATA, { beReinforceUid: String(info.pid) });
+  if (!ret || !ret.ok) {
+    log.info(
+      'assist capacity rejected, no reinforce. x=%d;y=%d;code=%d;data=%s',
+      target.x,
+      target.y,
+      ret ? ret.code : -1,
+      ret ? ret.data : '-',
+    );
+    return { now: 0, max: 0, unit: 'troop', blocked: true };
+  }
+  var d = parseData(ret.data);
+  var max = Number(d && d.maxNum);
+  var now = Number(d && d.nowNum);
+  if (!isFinite(max) || max <= 0) return null; // 上限读不到 = 不设闸（fail-open，交服务器）
+  return { now: isFinite(now) && now > 0 ? now : 0, max: max, unit: 'troop' };
+}
+
 /**
  * 该地块是否已有本人在途行军（等价面板的第一道闸：`getAllMyMarches()` 比 `target_tx/ty` → ShowTips("xl_fight_error_03")
  * 且不发）。数据源是 march 的内存快照（856 播种 + 10019 边沿维护，稳态零网络），读不到回空数组即「未知不拦」。
+ * uniqueScope='any' 时忽略坐标（堡垒同游戏口径：任一 AL_MONSTER_DEFENSE 在途即不再发）；uniqueTypes 收窄
+ * 到指定 marchType（符号漂移取不到成员值时退回不限类型，宁可多拦一波不误发）。
  * @param {object} target {x,y}
+ * @param {string[]} [types] SYM.marchEnum 成员名列表
+ * @param {string} [scope] 'tile'（缺省）| 'any'
  * @returns {Promise<string|null>} 占用中的行军 id；无则 null
  */
-async function busyMarchAt(target) {
+async function busyMarchAt(target, types, scope) {
   var ms = await march.list({ cache: true });
+  var want = null;
+  if (types && types.length) {
+    want = {};
+    for (var t = 0; t < types.length; t++) {
+      var v = marchApi.typeOf(types[t], 0);
+      if (v) want[v] = true;
+    }
+    if (!Object.keys(want).length) want = null;
+  }
   for (var i = 0; i < ms.length; i++) {
     var m = ms[i];
-    if (!m || !m.target || m.target.x !== target.x || m.target.y !== target.y) continue;
+    if (!m) continue;
+    if (want && !want[m.type]) continue;
+    if (scope !== 'any') {
+      if (!m.target || m.target.x !== target.x || m.target.y !== target.y) continue;
+    }
     if (march.isOccupying(m)) return m.id;
   }
   return null;
+}
+
+/**
+ * 士兵数汇总（Battle().build() 的 armyListNew 各格 + extraArmy）。
+ * @param {object} data MarchData
+ * @returns {number}
+ */
+function sumTroops(data) {
+  var sum = 0;
+  var list = (data && data.armyListNew) || [];
+  for (var i = 0; i < list.length; i++) sum += list[i].armyNum | 0;
+  var extra = data && data.extraArmy;
+  if (extra && extra.armyId) sum += extra.armyNum | 0;
+  return sum;
+}
+
+/**
+ * 按剩余容量截断出征部队（游戏 checkAllianceAssistanceMax / checkAssistanceArmySpaceEnough 的「多退少补」）：
+ * 按 pos 顺序逐格占满，最后一格截到剩余数（截到 0 的格移除），extraArmy 排最后截。
+ * 就地改写 data.armyListNew 并返回截后总兵数（armyList 与 armyListNew 在 core/march 里同引用，自动同步）。
+ * @param {object} data MarchData（本次 build 新建，可直接改写）
+ * @param {number} remain 剩余可派士兵数
+ * @returns {number} 截后总兵数
+ */
+function truncateTroops(data, remain) {
+  remain = Math.max(0, remain | 0);
+  var list = (data && data.armyListNew) || [];
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i];
+    var n = it.armyNum | 0;
+    if (n <= 0) continue;
+    if (remain <= 0) break;
+    if (n > remain) {
+      it.armyNum = remain;
+      out.push(it);
+      remain = 0;
+      break;
+    }
+    out.push(it);
+    remain -= n;
+  }
+  data.armyListNew = out;
+  var extra = data && data.extraArmy;
+  if (extra && extra.armyId && (extra.armyNum | 0) > 0) {
+    if (remain <= 0) data.extraArmy = {};
+    else if ((extra.armyNum | 0) > remain) extra.armyNum = remain;
+  }
+  return sumTroops(data);
 }
 
 /**
@@ -452,19 +840,139 @@ function readSiteTarget(comp) {
   };
 }
 
-/** @type {number} WorldSiteDetailPanel 的「遗迹」视图位（onShow 第一参：1=遗迹、2/9=王座、3=盟军怪、4=塔、11=边境） */
-const SITE_DETAIL_VIEW_TYPE = 1;
+/** @type {number} WorldSiteDetailPanel 的「遗迹」视图位（onShow 第一参，ShowWorldSiteView） */
+const SITE_DETAIL_VIEW_RELIC = 1;
+/** @type {number} 同上：「联盟保卫战堡垒」视图位（ShowALDefenderMonsterView） */
+const SITE_DETAIL_VIEW_FORT = 3;
 
 /**
- * 遗迹出兵详情面板的目标读取：只在 ViewType=1（遗迹）时把 SiteData 交给 readSiteTarget。
- * 同一个 class 还吃王座/塔等多个视图且攻击函数不同，而面板复用/对象池下 SiteData 可能沿用上一份，
- * 故不能只靠数据字段判型；其余视图返回 null 即不登记面板，快捷键自然让位。
+ * 遗迹/堡垒出兵详情面板的动作分流（spec.branchOf）：同一个 cls 吃多个视图，只放行两个确定的征兵视图。
+ *   ViewType=1 → 'relic'（902 WORLD_SITE）
+ *   ViewType=3 → 'fort'（联盟保卫战堡垒，902 AL_MONSTER_DEFENSE）
+ * 其余视图（2/9 王座、4/6 塔·雪人、5/7 联盟领地、10/11 边境、12 GVE 怪）一律回 null：
+ * 面板复用/对象池下 SiteData 可能是上一份残留，不能只靠数据字段判型。
  * @param {object} comp WorldSiteDetailPanel 组件实例
- * @returns {object|null} {x,y,siteId,...}；非遗迹视图或数据未落地返回 null
+ * @returns {'relic'|'fort'|null} 分支键
+ */
+function siteDetailBranch(comp) {
+  var vt = comp._ViewType | 0;
+  if (vt === SITE_DETAIL_VIEW_RELIC) return 'relic';
+  if (vt === SITE_DETAIL_VIEW_FORT) return 'fort';
+  return null;
+}
+
+/**
+ * 遗迹/堡垒出兵详情面板的目标读取：按视图分派到各自的坐标形状。
+ *   ViewType=1（遗迹）→ readSiteTarget（_siteData/SiteData 的 X/Y）；
+ *   ViewType=3（堡垒）→ readFortTarget（_TileInfo.extData.pt）。
+ * 其余视图返回 null（面板不登记，快捷键自然让位）。
+ * @param {object} comp WorldSiteDetailPanel 组件实例
+ * @returns {object|null} {x,y,siteId?,fortId?,fortBid?}；非征兵视图或数据未落地返回 null
  */
 function readSiteDetailTarget(comp) {
-  if ((comp._ViewType | 0) !== SITE_DETAIL_VIEW_TYPE) return null;
-  return readSiteTarget(comp);
+  var vt = comp._ViewType | 0;
+  if (vt === SITE_DETAIL_VIEW_RELIC) return readSiteTarget(comp);
+  if (vt === SITE_DETAIL_VIEW_FORT) return readFortTarget(comp);
+  return null;
+}
+
+/**
+ * 堡垒目标读取（ViewType=3）：坐标不在 tileX/tileY，而在 `_TileInfo.extData.pt`（游戏 onFightClick 的
+ * `new cc.Vec2(extData.pt.x, extData.pt.y)` 逐字）；extData.id 是 1156 的请求入参，bid 是
+ * ALLIANCE_BUILDING 表行主键（force_capacity 从这里取）。
+ * @param {object} comp WorldSiteDetailPanel 组件实例
+ * @returns {object|null} {x,y,serverId,fortId,fortBid}；数据未落地返回 null
+ */
+function readFortTarget(comp) {
+  var tile = comp._TileInfo || null;
+  var ext = tile && tile.extData;
+  var pt = ext && ext.pt;
+  if (!pt || pt.x == null || pt.y == null) return null;
+  return {
+    x: pt.x | 0,
+    y: pt.y | 0,
+    serverId: tile.serverId,
+    fortId: ext.id,
+    fortBid: ext.bid,
+  };
+}
+
+/**
+ * 遗迹/堡垒出兵详情面板的前置闸：按分支分派（遗迹走 siteGate 的归属双闸，堡垒走 alMonsterSiege 活动闸）。
+ * @param {object} comp WorldSiteDetailPanel 组件实例
+ * @param {string} branch 分支键
+ * @returns {string|null} 拒绝原因；null=可发
+ */
+function siteDetailGate(comp, branch) {
+  if (branch === 'fort') return fortGate();
+  return siteGate(comp);
+}
+
+/**
+ * 遗迹/堡垒出兵详情面板的容量读取：按分支分派（两者单位/数据源完全不同，不可合并）。
+ * @param {object} comp WorldSiteDetailPanel 组件实例
+ * @param {object} target 目标
+ * @param {string} branch 分支键
+ * @returns {object|null|Promise} 容量描述
+ */
+function siteDetailCapacity(comp, target, branch) {
+  if (branch === 'fort') return fortCapacity(comp, target);
+  return siteCapacity(comp, target);
+}
+
+/**
+ * 堡垒前置闸：逐字复刻 WorldSiteDetailPanel ViewType=3 的活动自拦——
+ * `getActivityByActivitytype(26)` 存在、`alMonsterSiege` 在、`nextTime !== INT32_MAX`（未排期哨兵）
+ * 才会发；否则游戏直接 return。三态：读不到（null）放行，交服务器。
+ * @returns {string|null} 拒绝原因；null=可发
+ */
+function fortGate() {
+  var open = gameData.alMonsterSiegeOpen();
+  if (open === false) return 'al-monster-siege-off';
+  return null;
+}
+
+/**
+ * 堡垒容量：ALLIANCE_BUILDING[bid].force_capacity（maxNum）vs 1156 ALLIANCE_GET_A_BUILDING_INFO
+ * 应答的 `march.army_size`（nowNum）——两者就是游戏 onFightClick 组 otherData 时用的同一对数。
+ * 单位=士兵数。表行/应答读不到就 fail-open（null），交服务器判。
+ * @param {object} comp WorldSiteDetailPanel 组件实例
+ * @param {object} target {x,y,fortId,fortBid}
+ * @returns {Promise<{now:number,max:number,unit:string}|null>}
+ */
+async function fortCapacity(comp, target) {
+  var bid = target && target.fortBid;
+  var id = target && target.fortId;
+  if (bid == null || id == null) return null;
+  var row = l10n.tableRow('ALLIANCE_BUILDING', bid);
+  var max = row ? Number(row.force_capacity) : NaN;
+  if (!isFinite(max) || max <= 0) return null;
+  var n = net;
+  if (!n) return null;
+  var ret = await n.send(CMD_ALLIANCE_GET_A_BUILDING_INFO, { id: id });
+  if (!ret || !ret.ok) {
+    log.info(
+      'fort capacity rejected, no cap. x=%d;y=%d;code=%d;data=%s',
+      target.x,
+      target.y,
+      ret ? ret.code : -1,
+      ret ? ret.data : '-',
+    );
+    return null;
+  }
+  var d = parseData(ret.data);
+  var now = Number(d && d.march && d.march.army_size);
+  if (!isFinite(now) || now < 0) return null;
+  return { now: now, max: max, unit: 'troop' };
+}
+
+/**
+ * 面板上的遗迹数据：V4 面板用 `_siteData`（onShow 按 siteId 取回），老版/详情面板用 `SiteData`。
+ * @param {object} comp WorldSitePanelV4 / WorldSiteDetailPanel 组件实例
+ * @returns {object|null}
+ */
+function siteDataOf(comp) {
+  return comp._siteData || comp.SiteData || null;
 }
 
 /**
@@ -477,18 +985,40 @@ function readSiteDetailTarget(comp) {
  * @returns {string|null} 拒绝原因；null=可发
  */
 function siteGate(comp) {
-  var site = comp._siteData || comp.SiteData;
+  var site = siteDataOf(comp);
   if (!site) return 'no-site-data';
+  var own = siteOwnership(site);
+  // 归属判定与游戏 updateView 同口径：Alliance.Aid>0 才算在盟。
+  // 不用 isInAlliance() 做硬拦：跨服登录窗口期控制器可能未就绪而返回 false，会 把「增援」误判成
+  // 「攻打」再被 peace-not-ours 拦掉。Aid 读不到时无法判归属，放行交服务器裁决 （宁多一个被拒包，不静默失灵）。
+  if (!own.aid) return null;
+  // updateView：btnReInForce.active 仅在 Owner.Aid===本盟 Aid 时置 true，otherNodes（侦查/集结/攻打）只在异或时绘出
+  return own.mine ? siteReinforceGate(site) : siteAttackGate(site, own.ud, own.al);
+}
+
+/**
+ * 遗迹归属判定（siteGate 与「驻留型」stay 判定共用同一口径，不得两处各写一份）：
+ * Alliance.Aid>0 才算在盟（跨服登录窗口期控制器可能未就绪，isInAlliance 不可靠）；
+ * 本盟 Aid 与 Owner.Aid 相等才算己方（updateView 的 btnReInForce 判据）。
+ * @param {object} site 遗迹数据
+ * @returns {{ud:(object|null), al:(object|null), aid:(number|null), mine:boolean}} aid=null 表示读不到归属
+ */
+function siteOwnership(site) {
   var ud = (dataCenter && dataCenter.UserData) || null;
   var al = ud && ud.Alliance;
-  // 归属判定与游戏 updateView 同口径：Alliance.Aid>0 才算在盟。
-  // 不用 isInAlliance() 做硬拦：跨服登录窗口期控制器可能未就绪而返回 false，会把「增援」误判成
-  // 「攻打」再被 peace-not-ours 拦掉。Aid 读不到时无法判归属，放行交服务器裁决（宁多一个被拒包，不静默失灵）。
   var aid = al && al.Aid != null && al.Aid > 0 ? al.Aid : null;
-  if (!aid) return null;
-  // updateView：btnReInForce.active 仅在 Owner.Aid===本盟 Aid 时置 true，otherNodes（侦查/集结/攻打）只在异或时绘出
-  var mine = !!site.Owner && String(site.Owner.Aid) === String(aid);
-  return mine ? siteReinforceGate(site) : siteAttackGate(site, ud, al);
+  var mine = !!(aid && site && site.Owner && String(site.Owner.Aid) === String(aid));
+  return { ud: ud, al: al, aid: aid, mine: mine };
+}
+
+/**
+ * 当前面板的遗迹是否己盟占领（spec.stay 用）：与 siteGate 同一归属口径，
+ * 读不到（无站点/无盟/无 Owner）一律 false——当归攻打处理，归位等返程结算，宁慢不错。
+ * @param {object} comp WorldSitePanelV4 组件
+ * @returns {boolean}
+ */
+function siteMine(comp) {
+  return siteOwnership(siteDataOf(comp)).mine;
 }
 
 /**
@@ -543,6 +1073,155 @@ function siteAttackGate(site, ud, al) {
 }
 
 /**
+ * 遗迹容量：cohort_num（队伍数上限）vs 我方到该点队伍数——WorldSiteDetailPanel 出师表同口径：
+ *   `getMarchLimit()` 取 conqueror_battle_building 行的 cohort_num，占用数 = getMarchDataById(PointId).length。
+ * 与其余容量（士兵数）**单位不同**：这里只数队伍，不看兵力；攻/增援都设闸（约束的是「我方去这个点的队数」）。
+ * 上限/占用任一读不到（null）就 fail-open——未知既不当 0 也不当满。
+ * @param {object} comp 遗迹面板组件实例
+ * @returns {{now:number,max:number,unit:string}|null}
+ */
+function siteCapacity(comp) {
+  var site = siteDataOf(comp);
+  if (!site) return null;
+  var limit = gameData.siteMarchLimit(site.Id);
+  if (limit == null || limit <= 0) return null;
+  var used = gameData.pointMarchCount(site.PointId);
+  if (used == null) return null;
+  return { now: used, max: limit, unit: 'march' };
+}
+
+/**
+ * 塔的归属分流（spec.branchOf）：不重算阵营，直接读 NWorldTowerPopup 自己画好的按钮节点——
+ * `refreshUI`/`setCampUINode` 在 hideAll()（selfNode/friendNode/enemyNode 全关）之后互斥打开一个：
+ *   本塔（`_towerInfo.pid===UID`）或本阵营（aid/teamId/forceId/cMid 整条链）→ selfNode 或 friendNode；
+ *   其余 → enemyNode。驻军（TOWER_ASSISTANCE / TOWER_COLLECT）与攻打（ATTACK_TOWER）在
+ * RealNBattleModel.start_ATTACK_TOWER 里恒发 marchType 26，所以两分支只差容量闸。
+ * `_towerInfo` 未落地（1034 未回）时游戏也不画任何按钮 → 回 null 不发。
+ * @param {object} comp NWorldTowerPopup 组件实例
+ * @returns {'attack'|'reinforce'|null}
+ */
+function towerBranch(comp) {
+  if (!comp._towerInfo) return null;
+  var self = !!(comp.selfNode && comp.selfNode.active);
+  var friend = !!(comp.friendNode && comp.friendNode.active);
+  var enemy = !!(comp.enemyNode && comp.enemyNode.active);
+  if (self || friend) return 'reinforce';
+  if (enemy) return 'attack';
+  return null;
+}
+
+/**
+ * 塔的前置闸：1034 应答未落地（_towerInfo 缺失）时无可用数据，不发。
+ * 建造中/满级锁定等情形面板自己 hideAll，branch 已回 null，这里不重复。
+ * @param {object} comp NWorldTowerPopup 组件实例
+ * @returns {string|null} 拒绝原因；null=可发
+ */
+function towerGate(comp) {
+  if (!comp._towerInfo) return 'no-tower-info';
+  return null;
+}
+
+/**
+ * 塔的驻军容量（只对增援/驻军分支）：`_cfg.force_capacity`（MAP_BUILDING 行）vs `_towerInfo.army_size`
+ * （1034 GET_TOWERINFO 应答），单位=士兵数——面板 `armyHoldLabel = army_size + "/" + force_capacity` 同源。
+ * 攻塔不截断（游戏只在驻军/采集路径拦满），容量读不到就 fail-open。
+ * @param {object} comp NWorldTowerPopup 组件实例
+ * @param {object} target 目标（未用，仅保持签名）
+ * @param {string} branch 分支键
+ * @returns {{now:number,max:number,unit:string}|null}
+ */
+function towerCapacity(comp, target, branch) {
+  if (branch !== 'reinforce') return null;
+  var info = comp._towerInfo;
+  var row = comp._cfg;
+  if (!info || !row) return null;
+  var max = Number(row.force_capacity);
+  var now = Number(info.army_size);
+  if (!isFinite(max) || max <= 0 || !isFinite(now) || now < 0) return null;
+  return { now: now, max: max, unit: 'troop' };
+}
+
+/**
+ * 固定建筑（AVA/八国/中立）的归属分流（spec.branchOf）：三个面板的 updateView 开头都把
+ * `btnNode.node.children` 全置 false 再按阵容开一支，所以直接读面板按钮态：
+ *   btnAssistance active → reinforce（本阵营驻军）
+ *   btnAttack active → attack（敌方）
+ * 迷你地图/观战等 `btnNode.node.active=false` 的情形整个按钮区不展示 → 回 null 不发。
+ * @param {object} comp AVAFixedBuilidngPop / NEightCountryFixedBuildingPop / EniNeutralFixedBuildingPop
+ * @returns {'attack'|'reinforce'|null}
+ */
+function fixedBranch(comp) {
+  var box = comp.btnNode && comp.btnNode.node;
+  if (box && box.active === false) return null;
+  var assist = !!(comp.btnAssistance && comp.btnAssistance.active);
+  var attack = !!(comp.btnAttack && comp.btnAttack.active);
+  if (assist && !attack) return 'reinforce';
+  if (attack && !assist) return 'attack';
+  return null;
+}
+
+/**
+ * 固定建筑的前置闸：`_buildData`（表行）与 `_detailData`（驻军/状态）都是游戏中Show 已填好的，
+ * 缺了就是没落地，放行只会把一个游戏一定不会发的包丢给服务器——按「不在场」拦（同 xl2Gate 口径）。
+ * @param {object} comp 三个固定建筑面板任一
+ * @returns {string|null} 拒绝原因；null=可发
+ */
+function fixedGate(comp) {
+  if (!comp._buildData) return 'no-build-data';
+  if (!comp._detailData) return 'no-detail-data';
+  return null;
+}
+
+/**
+ * 固定建筑的驻军容量（只对增援分支）：`_buildData.force_capacity` vs `_detailData.army_size`，
+ * 与三个面板 AttackCityinfo 的 `otherData.nowNum/maxNum` 逐字同源；单位=士兵数，攻打不截断。
+ * @param {object} comp 三个固定建筑面板任一
+ * @param {object} target 目标（未用，仅保持签名）
+ * @param {string} branch 分支键
+ * @returns {{now:number,max:number,unit:string}|null}
+ */
+function fixedCapacity(comp, target, branch) {
+  if (branch !== 'reinforce') return null;
+  var row = comp._buildData;
+  var detail = comp._detailData;
+  if (!row || !detail) return null;
+  var max = Number(row.force_capacity);
+  var now = Number(detail.army_size);
+  if (!isFinite(max) || max <= 0 || !isFinite(now) || now < 0) return null;
+  return { now: now, max: max, unit: 'troop' };
+}
+
+/**
+ * 八国（KVK）固定建筑目标读取：坐标不在 tileX/tileY，而是 `tileInfo.extData.rpt || extData.pt`
+ * （游戏 AttackCityinfo 逐字：`extData.rpt ? v2(rpt.x,rpt.y) : v2(pt.x,pt.y)`）。
+ * @param {object} comp NEightCountryFixedBuildingPop 组件实例
+ * @returns {object|null} {x,y,serverId}；数据未落地返回 null
+ */
+function readKvkBuildTarget(comp) {
+  var tile = comp.tileInfo || null;
+  var ext = tile && tile.extData;
+  if (!ext) return null;
+  var pt = ext.rpt || ext.pt;
+  if (!pt || pt.x == null || pt.y == null) return null;
+  return { x: pt.x | 0, y: pt.y | 0, serverId: tile.serverId };
+}
+
+/**
+ * AVA 固定建筑的 marchType 成员名（函数值，供 resolveMarchType 逐次求值）：四代共用一个面板，
+ * 游戏按服旗选号（AttackCityinfo：TM→TM_WORLD_BUILD、Master→MASTER_WORLD_BUILD、
+ * TeamLegend→TEAM_LEGEND_WORLD_BUILD、默认（新 CAB）→TO_AVA_WORLD_BUILD）。
+ * 判定顺序与游戏一致；符号缺失时全 false → 回 AVA 默认值。
+ * @returns {string} SYM.marchEnum 成员名
+ */
+function avaBuildMember() {
+  var f = marchApi.flags();
+  if (f.tm) return 'tmWorldBuild';
+  if (f.master) return 'masterWorldBuild';
+  if (f.teamLegend) return 'teamLegendWorldBuild';
+  return 'toAvaWorldBuild';
+}
+
+/**
  * marchType 兜底数值表：只在游戏枚举/判定器符号漂移时兜底（主路径向游戏运行时取名值）。
  * 数值出处：WorldMapCommon.MarchType + WorldUtils.dealMarchTypeWithSpecialMarch 优先级链 AVA→TM→MASTER→TEAM_LEGEND。
  * @type {{attackPlayer:number, tm:number, master:number, ava:number, teamLegend:number, worldSite:number}}
@@ -577,15 +1256,6 @@ const RATE_RETRY_MAX = 2;
 const RATE_RETRY_MS = 2500;
 
 /**
- * 发 902 前必须凑满的「距上一发真上线的 855」间隔（毫秒）。五场录制共 15 个可用样本（全为 855→902 对），
- * 按结果完美分隔：≤1863ms 的全拒（58/62/1062/1373/1569/1570/1820/1863）、≥2012ms 的全过（2012/2541/2555/2557/2579/2583）
- * ⇒ 阈值落在 (1.863, 2.012] 之间，取上界内侧的 2000。
- * （1800 曾作探测档上过真机，dashcam 20261126T035440：三发 902 全以 since855=1373/1820/1863 撞限流，当场否掉。）
- * 上一发 855 由 skin-swap.js 记账（A/C/D/revert 四个出口共用一条时钟）：从未发过 = Infinity = 零等待。
- */
-const SKIN_MARCH_GAP_MS = 2000;
-
-/**
  * 902 上线瞬间「距上一发真上线的 855」已过多少毫秒（节奏常量定档用的探针读数）。
  * @returns {number} 毫秒；-1 = 本场从未发过 855（零等待基准）
  */
@@ -596,6 +1266,9 @@ function gapSinceSkinSend() {
 
 /**
  * 行军节奏闸：距「最后一发真上线的 855」不足 SKIN_MARCH_GAP_MS 就补足差值再放行。
+ * 档位与实证见 core/march-rhythm.js（五场 15 样本：≤1863ms 全拒、≥2012ms 全过 ⇒ 阈值 (1.863, 2.012]，取 2000；
+ * 1800 探测档已被 dashcam 20261126T035440 三发全拒当场否掉）。时钟本体也在那里（A/C/D/revert 四出口 + 跨 feat 的 855 共用）；
+ * core/march.attack 已对每发 902 兜底过闸，本函数多守一道 alive 中断与 since855 探针日志。
  * **每一次 902 上线前都要过一遍**（首发与退避重发同等）：重发等待窗内相位 D/C 可能又发了 855
  * 把全局时钟重置（报文实证 dashcam 20261126T035440：D 相归位落在两次重发之间，第二次重发时 since855 只剩 1.373s，必拒）。
  * @param {string} key 目标键（日志定位）
@@ -1050,7 +1723,7 @@ function onKeyDown(e) {
     planList.push({ kind: 'minimal' }, { kind: 'minimal' });
   }
 
-  attackFlow(spec, target, planList, branch).catch(function (err) {
+  attackFlow(spec, target, planList, branch, comp).catch(function (err) {
     log.warn('attack flow threw!', err);
   });
 }
@@ -1090,8 +1763,9 @@ async function revertSkinOnAbort(full, swap) {
  * @param {object} target {x,y,entityType}
  * @param {object[]} planList 逐项 {kind:'preset'|'minimal', index?}
  * @param {string} [branch] 面板态分支键（spec.branchOf 给出）；缺省时按地块实体类型分流
+ * @param {object} [comp] 面板组件实例（capacity 读取器要现读面板字段）
  */
-async function attackFlow(spec, target, planList, branch) {
+async function attackFlow(spec, target, planList, branch, comp) {
   var t = (cfg.targets[spec.key] && cfg.targets[spec.key].marchTypes) || {};
   var key = branch || pickBranch(spec, target);
   var base = t[key] | 0;
@@ -1099,8 +1773,61 @@ async function attackFlow(spec, target, planList, branch) {
     log.warn('no marchType configured, abort. key=%s;branch=%s', spec.key, key);
     return;
   }
+  // 发包动词（spec.verbs[branch]）：attack=902 MARCH_WORLD_POINT，defend=1205 ALLIANCE_Defend（同盟城增援）
+  var verb = (spec.verbs && spec.verbs[key]) || 'attack';
+  var cmd = verb === 'defend' ? CMD_ALLIANCE_DEFEND : CMD_MARCH_WORLD_POINT;
   var marchType = resolveMarchType(spec, target, key);
   var swapCfg = cfg.skinSwap;
+  // 1205 增援强制单波：游戏对同盟城增援有「在途即变撤回」语义，连发第二波必被自己的在途拦
+  if (verb === 'defend' && planList.length > 1) {
+    log.debug('defend verb is single-wave, trim plan. key=%s;waves=%d', spec.key, planList.length);
+    planList = planList.slice(0, 1);
+  }
+  // 在途闸（spec.uniqueTarget，可函数化）：缺省同地块；uniqueScope='any' 忽略坐标（堡垒口径）
+  var unique =
+    typeof spec.uniqueTarget === 'function' ? !!spec.uniqueTarget(key) : !!spec.uniqueTarget;
+  // 驻留型分支（spec.stay，增援/驻军）：部队到达后驻守目标、不自己返程，
+  // 相位 D 必须改挂到达边沿（城市增援 state2 / 塔驻军 state11），否则待机皮要等 15 分钟看门狗兜底。
+  var stay = !!(spec.stay && spec.stay(comp, key));
+
+  // 目标容量：开始前读一次，逐波扣减（士兵数截断 / 队伍数扣 1）。
+  // 只对声明了 capacity 的 spec 且只在增援分支生效（capacity 内部自己判 branch），攻打不截断。
+  var cap = null;
+  var remain = Infinity;
+  if (spec.capacity) {
+    try {
+      cap = await spec.capacity(comp, target, key);
+    } catch (err) {
+      log.warn('capacity reader threw, send without cap. key=%s;branch=%s', spec.key, key, err);
+    }
+    if (!aliveFn()) return;
+    if (cap && cap.blocked) {
+      log.info('target not reinforceable, abort. key=%s;branch=%s', spec.key, key);
+      return;
+    }
+    if (cap) {
+      remain = Number(cap.max) - Number(cap.now);
+      log.info(
+        'target capacity. key=%s;branch=%s;now=%d;max=%d;unit=%s;remain=%d',
+        spec.key,
+        key,
+        cap.now,
+        cap.max,
+        cap.unit,
+        remain,
+      );
+      if (!(remain > 0)) {
+        log.info(
+          'target capacity full, abort. key=%s;branch=%s;now=%d;max=%d',
+          spec.key,
+          key,
+          cap.now,
+          cap.max,
+        );
+        return;
+      }
+    }
+  }
 
   for (var i = 0; i < planList.length; i++) {
     if (!aliveFn()) return;
@@ -1109,13 +1836,13 @@ async function attackFlow(spec, target, planList, branch) {
       log.info('no free march slot, abort. key=%s;step=%d', spec.key, i + 1);
       return;
     }
-    if (net.isSending(CMD_MARCH_WORLD_POINT)) {
-      log.info('902 in flight, abort. key=%s;step=%d', spec.key, i + 1);
+    if (net.isSending(cmd)) {
+      log.info('march in flight, abort. key=%s;step=%d;cmd=%d', spec.key, i + 1, cmd);
       return;
     }
     // 同地块唯一闸（spec.uniqueTarget）：面板自己的第一道闸就是「该点已有本人行军」→ xl_fight_error_03 且不发。
     // 放在切皮之前查，免得白切一趟城皮；gate 是同步的，这条要 await march 快照，故落在流程里。
-    if (spec.uniqueTarget && (await busyMarchAt(target))) {
+    if (unique && (await busyMarchAt(target, spec.uniqueTypes, spec.uniqueScope))) {
       log.info(
         'own march already on this tile, abort. key=%s;step=%d;x=%d;y=%d',
         spec.key,
@@ -1127,7 +1854,9 @@ async function attackFlow(spec, target, planList, branch) {
     }
 
     var step = planList[i];
-    // 三连只有波1 是满编预设（有效战力）：切皮只跟满编波走，陪次数的 minimal 波照发不切、不入账
+    // 三连只有波1 是满编预设（有效战力）：切皮只跟满编波走，陪次数的 minimal 波照发不切、不入账。
+    // 增援（defend/1205）与攻打同属满编出征：A 相预切让重算器吃到出征皮上限（多带兵，随后仍按容量截断），
+    // C 相回切让到达时刻按主战皮结算 buff——增援驻防同样适用，故不再按动词排除。
     var full = step.kind === 'preset';
 
     // ── 相位 A 预切（仅满编波）：切出征皮 → 等兵数重算膨胀；未落地一律照常出征。
@@ -1165,7 +1894,7 @@ async function attackFlow(spec, target, planList, branch) {
     if (!(await waitMarchRhythm(spec.key, i + 1))) return;
 
     var plan = new Battle().plan();
-    if (full) plan.preset(step.index).adjust();
+    if (step.kind === 'preset') plan.preset(step.index).adjust();
     else plan.minimal();
     var marchData = plan.build();
 
@@ -1174,11 +1903,48 @@ async function attackFlow(spec, target, planList, branch) {
       await revertSkinOnAbort(full, swap);
       return;
     }
+    // 容量闸：士兵数单位按剩余容量逐格截断本波（与游戏 QuickArmyEnterBtn 同口径），
+    // 队伍数单位只看条数（一发一队）；截到空 = 目标已无驻军空间，本串中止。
+    if (cap) {
+      if (cap.unit === 'march') {
+        if (remain < 1) {
+          log.info('target march cap reached, abort. key=%s;step=%d', spec.key, i + 1);
+          await revertSkinOnAbort(full, swap);
+          return;
+        }
+        remain -= 1;
+      } else {
+        var waveLoad = sumTroops(marchData);
+        if (remain < waveLoad) {
+          var cut = truncateTroops(marchData, remain);
+          log.info(
+            'trim to target capacity. key=%s;step=%d;wave=%d;remain=%d;trimmed=%d',
+            spec.key,
+            i + 1,
+            waveLoad,
+            remain,
+            cut,
+          );
+          if (cut <= 0) {
+            log.info('no troop room on target, abort. key=%s;step=%d', spec.key, i + 1);
+            await revertSkinOnAbort(full, swap);
+            return;
+          }
+          remain = 0;
+        } else {
+          remain -= waveLoad;
+        }
+      }
+    }
     var sentLoad = loadOf(marchData);
 
     // since855：902 上线时距上一发 855 的真实毫秒数（-1 = 本场未切过皮），节奏常量定档用的读数
     var sentGap855 = gapSinceSkinSend();
-    var ret = await march.attack({ marchType: marchType, target: target, data: marchData });
+    var ret = await (verb === 'defend' ? march.defend : march.attack)({
+      marchType: marchType,
+      target: target,
+      data: marchData,
+    });
     if (!aliveFn()) return;
 
     // 限流（操作过快）不是“这波不能打”，只是“这一刻不给打”：同一载荷退避重发，最多 RATE_RETRY_MAX 次。
@@ -1186,7 +1952,8 @@ async function attackFlow(spec, target, planList, branch) {
     for (var attempt = 0; !ret.ok && attempt < RATE_RETRY_MAX; attempt++) {
       if (rejectErrKey(ret.data) !== ERR_RATE_LIMIT) break;
       log.info(
-        '902 rate limited, retry same wave. key=%s;step=%d;attempt=%d;wait=%dms;since855=%d;data=%s',
+        'march rate limited, retry same wave. cmd=%d;key=%s;step=%d;attempt=%d;wait=%dms;since855=%d;data=%s',
+        cmd,
         spec.key,
         i + 1,
         attempt + 1,
@@ -1204,13 +1971,18 @@ async function attackFlow(spec, target, planList, branch) {
       // 退避窗内又发过 855（相位 D 归位/C 相回切落在睡眠里）→ 时钟已被重置，重发前重新凑满间隔，否则这一发照样限流
       if (!(await waitMarchRhythm(spec.key, i + 1))) return;
       sentGap855 = gapSinceSkinSend();
-      ret = await march.attack({ marchType: marchType, target: target, data: marchData });
+      ret = await (verb === 'defend' ? march.defend : march.attack)({
+        marchType: marchType,
+        target: target,
+        data: marchData,
+      });
       if (!aliveFn()) return;
     }
 
     if (ret.ok) {
       log.info(
-        'attack ok. key=%s;step=%d/%d;marchType=%d(base=%d);x=%d;y=%d;load=%d;preSwapBase=%s;since855=%d',
+        'march ok. cmd=%d;key=%s;step=%d/%d;marchType=%d(base=%d);x=%d;y=%d;load=%d;preSwapBase=%s;since855=%d',
+        cmd,
         spec.key,
         i + 1,
         planList.length,
@@ -1222,14 +1994,15 @@ async function attackFlow(spec, target, planList, branch) {
         swap && swap.base != null ? swap.base : '-',
         sentGap855,
       );
-      // ── 相位 C 在途回切：902 一回包就穿回主战皮（不等落地），并把本波登记进在途账本等相位 D ──
+      // ── 相位 C 在途回切：行军一回包就穿回主战皮（不等到达），并把本波登记进在途账本等相位 D ──
       if (full) {
-        var d902 = parseData(ret.data);
+        var dret = parseData(ret.data);
         var c = await afterMarchSwap({
           cfg: swapCfg,
           net: net,
           signal: ctxRef && ctxRef.signal,
-          marchId: (d902 && d902.marchInfo && d902.marchInfo.marchId) || null,
+          marchId: (dret && dret.marchInfo && dret.marchInfo.marchId) || null,
+          stay: stay,
         });
         var line = 'skin swap post. key=%s;step=%d;reason=%s;landed=%s;code=%d;rt=%dms;tracked=%s';
         // 真发了包（切成果 / 被服务器拒）才 info；链不在场与零发包 no-op 走 debug（循环态降噪）
@@ -1240,7 +2013,8 @@ async function attackFlow(spec, target, planList, branch) {
       }
     } else {
       log.info(
-        'attack rejected, abort combo. key=%s;step=%d;code=%d;marchType=%d;base=%d;flags=%s;since855=%d;data=%s',
+        'march rejected, abort combo. cmd=%d;key=%s;step=%d;code=%d;marchType=%d;base=%d;flags=%s;since855=%d;data=%s',
+        cmd,
         spec.key,
         i + 1,
         ret.code,
@@ -1288,8 +2062,10 @@ function pickBranch(spec, target) {
 function resolveMarchType(spec, target, branch) {
   var t = (cfg.targets[spec.key] && cfg.targets[spec.key].marchTypes) || {};
   var bkey = branch || pickBranch(spec, target);
-  // 声明了枚举成员名的分支（世界 BOSS 四型/遗迹/钢铁战车）：以游戏 MarchType 运行时值为权威源，marchTypes 数值仅漂移兜底
-  var member = spec.marchMembers && spec.marchMembers[bkey];
+  // 声明了枚举成员名的分支（世界 BOSS 四型/遗迹/塔/固定建筑）：以游戏 MarchType 运行时值为权威源，
+  // marchTypes 数值仅漂移兜底。成员名可以是函数值（AVA 固定建筑按服旗选 TM/大师/传奇/新 CAB 四代号）。
+  var mv = spec.marchMembers && spec.marchMembers[bkey];
+  var member = typeof mv === 'function' ? mv() : mv;
   var base = member ? marchApi.typeOf(member, t[bkey] | 0) : t[bkey] | 0;
   var resolved = marchApi.resolve(base, MARCH_FALLBACK, target);
   if (resolved !== base)

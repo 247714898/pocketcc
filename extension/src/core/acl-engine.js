@@ -123,6 +123,10 @@ export const SYM = {
     attackTreasureMapWorldBoss: 'ATTACK_TREASURE_MAP_WORLD_BOSS', // 36 藏宝图世界 boss（高级/低级宝藏守卫），面板同 WorldBossDetailPanel，口径同游戏 start_TreasureMapBoss
     allianceBoss: 'ALLIANCE_BOSS', // 18 联盟机甲（老版单人出征）；V3 只能集结、用另一套实体与面板，不走本值
     csAttackTreasure: 'CS_ATTACK_TREASURE', // 138 拦截夺宝飞船（quick-attack 经 typeOf 取名值；同块 CROSS_TREASURE_SHIP=160 是别的玩法，别混）
+    // 普通资源田采集（quick-attack 注册表 mine 场景经 typeOf 取名值）：无主采集/盟友帮忙采/敌方抢采同号，
+    // 游戏 NWorldResourcePopup.AttackPVR 恒发这一个；报文实证 dashcam 20260929T220418-下田和撤田
+    // 三条 902 请求 body 与 core/march.js attack() 逐键同形（无 itemId/tileId/resType 等附加键）。
+    gatherResource: 'GATHER_RESOURCE', // 3 普通田（NMarchType.GATHER_RESOURCE）
     // 17 王者遗迹（守卫/据点）单人攻打。本值是 WorldUtils.dealMarchTypeWithSpecialMarch 的三个可漂移基值之一：
     // 地块 WorldSiteState.FIGHT 且 isMapBuildingOpen(1,site.Id) 时游戏换成 CONQUEROR_ATTACK(103)，故 quick-attack
     // 发它之前必须把 siteId 交给 resolve（换算在 acl/march.js）。与实体枚举 17（ALLIANCE_BOSS）同号不同枚举。
@@ -133,6 +137,25 @@ export const SYM = {
     // 的系统假行军（FAKE_MARCH，别混）。
     xl2DuelJoin: 'XL2_DRAGONKING_DUEL_JOIN_MARCH', // 267 我方龙·上阵防御
     xl2DuelBattle: 'XL2_DRAGONKING_DUEL_BATTLE_MARCH', // 268 敌方龙·进攻
+    // 同盟增援（quick-attack 城市场景：本盟/同盟玩家城 → 1205 ALLIANCE_Defend 的 marchType）。
+    // 数值实证 dashcam 20261108T180936-普通无双 seq=2702：1205 body 里 marchType=6、应答 s=0。
+    allianceReinforce: 'ALLIANCE_REINFORCE', // 6 同盟增援（城市/盟友基地，走 1205 而非 902）
+    // 塔（NWorldTowerPopup：友方塔增援 TOWER_ASSISTANCE / 资源塔采集 TOWER_COLLECT，两路同走 902
+    // RealNBattleModel.start_ATTACK_TOWER，只以此号发）。数值=WorldMapCommon.MarchType 枚举实证。
+    attackTower: 'ATTACK_TOWER', // 26 塔（增援/采集）
+    // 固定建筑五套代际 marchType（AVAFixedBuilidngPop / NEightCountryFixedBuildingPop / EniNeutralFixedBuildingPop
+    // 组包同构：force_capacity 作 maxNum、_detailData.army_size 作 nowNum，均走 902）。
+    // 名值均由源码组包处逐字核对（onBtn_Attack→AttackPVP→AttackCityinfo 的 NMarchType 分支）。
+    toAvaWorldBuild: 'TO_AVA_WORLD_BUILD', // 111 无双峡谷·新 CAB 代固定建筑
+    tmWorldBuild: 'TM_WORLD_BUILD', // 151 无双峡谷·TeamMatch 代
+    masterWorldBuild: 'MASTER_WORLD_BUILD', // 171 环球大师赛
+    teamLegendWorldBuild: 'TEAM_LEGEND_WORLD_BUILD', // 182 无双峡谷·小队/传奇赛
+    toKvkWorldBuild: 'TO_KVK_WORLD_BUILD', // 41 八国（KVK）固定建筑
+    // 中立城（征服者）固定建筑。成员名就是游戏原拼写 BULDING（少一个 I，照抄，勿"修正"）。
+    toCncWorldBuilding: 'TO_CNC_WORLD_BULDING', // 197 中立城固定建筑
+    // 联盟保卫战堡垒（WorldSiteDetailPanel ViewType=3）：先 ALLIANCE_GET_A_BUILDING_INFO 取 march.army_size，
+    // 对照 ALLIANCE_BUILDING[bid].force_capacity 后发 902。
+    alMonsterDefense: 'AL_MONSTER_DEFENSE', // 30 联盟保卫战·堡垒增援
   },
   entityEnum: {
     obj: 'WorldMapEntityType',
