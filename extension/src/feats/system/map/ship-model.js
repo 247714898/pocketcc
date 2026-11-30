@@ -7,7 +7,6 @@
  *   - hideEndTime 用于列表隐身结束后的裁剪。
  */
 export const TREASURE_SHIP_POINT_TYPE = 133;
-export const SEA_TREASURE_POINT_TYPE = 157;
 export const SHIP_EPOCH_MS = 1500825600000n;
 
 /**
@@ -97,14 +96,67 @@ export function isIncomingLocalShip(point, selfSid) {
   return from > 0 && from !== self;
 }
 
-/** @param {number} ms @param {number} [nowMs] */
-export function formatDepartureElapsed(ms, nowMs) {
-  if (!Number.isFinite(ms) || !ms) return '—';
-  const totalSeconds = Math.max(0, Math.floor(((nowMs || Date.now()) - ms) / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours > 0) return `${hours}时${String(minutes).padStart(2, '0')}分`;
-  if (minutes > 0) return `${minutes}分${String(seconds).padStart(2, '0')}秒`;
-  return `${seconds}秒`;
+/** 进入本区 → 首轮开始（R1）实测 40~46s，取中位 40s。 */
+export const ENTRY_TO_R1_MS = 40000;
+/** 无 21380 绑定时「创建 → 首轮开始」粗估：组建等待中位 ~49s + 飞行 40s。 */
+export const SHIP_PREP_MS = 90000;
+/** 每轮时长中位 / 快 / 慢（实测 38~61s），用于输出轮次区间。 */
+export const ROUND_D_MS = 50000;
+export const ROUND_D_FAST_MS = 38000;
+export const ROUND_D_SLOW_MS = 61000;
+export const ROUND_MAX = 10;
+/** 21380 账本条数上限内「最早进入可早于 t0 的最大间隔」：实测 t0→进入 p90=110s、max=442s，留余量取 10min。 */
+export const ENTRY_MAX_AGE_MS = 600000;
+
+/**
+ * 从同 sid 的 21380 进入账本中挑出这艘船的全部候选进入时刻：
+ * 只接受「晚于创建 t0、且距 t0 不超过 ENTRY_MAX_AGE_MS」的推送。
+ * 同 sid 15 分钟内并非不可能出现第二艘外来船（实测 0/35 只是样本事实），
+ * 因此不合并时间接近的候选（仅同毫秒重推去重）：候选多于一条时交由上层并行展示多个预估轮次。
+ * @param {number[]} entryTimes 同 sid 的 21380 接收时刻（ms，乱序可）
+ * @param {number} t0 飞船创建时刻（雪花解码，ms）
+ * @returns {number[]} 候选进入时刻（ms，去重后升序）；[]=无法绑定
+ */
+export function pickShipEntries(entryTimes, t0) {
+  if (!Array.isArray(entryTimes) || !entryTimes.length || !t0) return [];
+  const seen = new Set();
+  const out = [];
+  for (const ts of entryTimes) {
+    const t = Number(ts) || 0;
+    if (t < t0 || t - t0 > ENTRY_MAX_AGE_MS || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/**
+ * 轮次推算：优先 139 到达（arrive+1s）；否则每个 21380 候选各推一条（entry+40s）；
+ * 都无则退化为「创建 + 90s」粗估。按 D=38/50/61s 三个节奏输出区间。
+ * 返回数组：候选多于一条时上层需并列展示多个预估（同 sid 多船歧义）。
+ * @param {{arriveTs?:number,entryTsList?:number[],t0?:number}} anchor
+ * @param {number} [nowMs]
+ * @returns {Array<{r:number,lo:number,hi:number,src:'arrive'|'entry'|'snow',r1:number}>}
+ */
+export function estimateShipRounds(anchor, nowMs) {
+  const a = anchor || {};
+  const now = Number(nowMs) || Date.now();
+  const at = (r1) => (d) => Math.min(ROUND_MAX, Math.max(1, 1 + Math.floor((now - r1) / d)));
+  const make = (r1, src) => {
+    const r = at(r1);
+    return { r: r(ROUND_D_MS), lo: r(ROUND_D_SLOW_MS), hi: r(ROUND_D_FAST_MS), src, r1 };
+  };
+  if (Number(a.arriveTs) > 0) return [make(Number(a.arriveTs) + 1000, 'arrive')];
+  const list = Array.isArray(a.entryTsList) ? a.entryTsList : [];
+  const out = [];
+  const seen = new Set();
+  for (const ts of list) {
+    const t = Number(ts) || 0;
+    if (t <= 0 || seen.has(t)) continue;
+    seen.add(t);
+    out.push(make(t + ENTRY_TO_R1_MS, 'entry'));
+  }
+  if (out.length) return out;
+  if (Number(a.t0) > 0) return [make(Number(a.t0) + SHIP_PREP_MS, 'snow')];
+  return [];
 }
