@@ -358,16 +358,21 @@ function normalizeHunt(raw) {
 }
 
 /**
- * 从池里挑第一个「能出兵」的战斗预设并组 MarchData（纯本地读预设 + adjust 排除在途，零发包）。
- * armyListNew 空多半意味着该部队已在外；配了英雄但可派英雄为空是回城推送与英雄释放的竞争窗口——均视为该预设本轮不可用、顺延下一。
+ * 从池里挑第一个「本轮未被占用且能出兵」的战斗预设并组 MarchData（纯本地读预设 + adjust 排除在途，零发包）。
+ * armyListNew 空多半意味着该部队已全在外；配了英雄但可派英雄为空是回城推送与英雄释放的竞争窗口——均视为该预设本轮不可用、顺延下一。
  * @param {number[]} presets 预设池（1~8）
- * @returns {object|null} MarchData 或 null（全池无兵）
+ * @param {Set<number>} [usedThisCycle] 本轮已占用预设集合（调用方每轮新建、跨轮不复用）：命中即跳过，取用时登记，
+ *   令「1 预设 = 1 路并发」，杜绝同一拍内多个勾选行重复占用同一预设的英雄（服务端仍算在途 → hero_mutually_exclusive_tip）。
+ * @returns {object|null} MarchData 或 null（全池无可用预设）
  */
-function buildPlanFromPool(presets) {
+function buildPlanFromPool(presets, usedThisCycle) {
   for (var i = 0; i < presets.length; i++) {
-    var plan = new Battle().plan().preset(presets[i]).adjust().build();
+    var preset = presets[i];
+    if (usedThisCycle && usedThisCycle.has(preset)) continue; // 本轮已派，同拍不再复用同一套英雄
+    var plan = new Battle().plan().preset(preset).adjust().build();
     if (!plan.armyListNew.length) continue; // 该部队兵已全在外
     if (plan.presetHasHeroes && !plan.heroList.length) continue; // 英雄未释放
+    if (usedThisCycle) usedThisCycle.add(preset); // 登记占用：无论随后派成/派败，本轮该预设不再复用
     return plan;
   }
   return null;
@@ -674,7 +679,7 @@ async function useStaminaItem(itemId) {
 
 // ── 周期引擎 ────────────────────────────────────────────────────────
 /**
- * 单轮主体：体力闸 →（不足则补药/退避）→ 达标后轮转补缺位（每轮给每个仍有缺位的行各派 1 条 → 搜点 → 池里挑可用预设 → 派发），多行均分名额。
+ * 单轮主体：体力闸 →（不足则补药/退避）→ 达标后轮转补缺位（每轮给每个仍有缺位的行各派 1 条 → 搜点 → 池里挑本轮未占用的可用预设 → 派发）；并发度=可用预设数（非勾选行数），多行均分名额。
  * 早退只置 backlogActive / waitingEnergy，下拍间隔由 cycleRun 末尾统一裁决。
  * @returns {Promise<void>}
  */
@@ -737,11 +742,13 @@ async function cyclePass() {
   }
 
   var taken = new Set();
+  var presetsUsed = new Set(); // 本轮已占用的预设：令「1 预设 = 1 路并发」，杜绝同拍多个勾选行重复占用同一套英雄（→ hero_mutually_exclusive_tip）
   var attempted = 0;
   var succeeded = 0;
   // 轮转派发（雨露均沾）：本轮每个勾选行最多派 1 条，且起始行按持久游标 rrCursor 轮转，
   // 使空闲名额优先轮到「上次排在末尾」的行，杜绝固定首行（如不限的黑暗陆军）在单拍内吃满共享行军队列、把其余勾选行饿死。
-  // 未填满的空闲名额留 active 档 / 回城唤醒，下一拍游标后移继续均摊，逐拍把各行的在途数拉平。
+  // 并发度由「预设池里本轮尚未占用的可用预设数」决定（非勾选行数）：1 个预设每轮最多派 1 路，勾选多行只是让这 1 路轮流换目标；
+  // 2 个预设可同拍各派 1 路（哪怕只勾 1 行，两路打同一种怪）。未填满的空闲名额留 active 档 / 回城唤醒，下一拍游标后移继续均摊。
   var n = segs.length;
   for (var step = 0; step < n && free > 0; step++) {
     var si = (rrCursor + step) % n;
@@ -769,11 +776,14 @@ async function cyclePass() {
     var cand = seg.openItem ? await openRefugeeCamp(seg, taken) : await searchPoint(seg, taken);
     if (!aliveFn()) return;
     if (!cand) continue; // 该行暂无合格候选（906 无点 / 开营未回推）→ 跳过该行，不影响其它行本轮的均摊
-    var plan = buildPlanFromPool(MCFG.presets);
+    var plan = buildPlanFromPool(MCFG.presets, presetsUsed);
     if (!plan) {
-      log.debug('all hunt presets out of troops this cycle. seg=%s', seg.label);
+      log.debug(
+        'no free hunt preset this cycle (all out of troops or already dispatched). seg=%s',
+        seg.label,
+      );
       backlogActive = true;
-      break; // 全池无兵：整体等回城唤醒，不再逐行空搜
+      break; // 全池无可用预设（兵在外 / 本轮已占）：整体等回城唤醒，不再逐行空搜
     }
     var ck = cand.x + ',' + cand.y;
     var ret = seg.rally
