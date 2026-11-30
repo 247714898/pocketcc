@@ -77,3 +77,48 @@ test('sendGuarded(sendPB) 门禁 false：归一 CODE_NOT_SENT 并触发 onError'
   assert.equal(ret.code, -1);
   assert.equal(errors, 1);
 });
+
+test('sendGuarded 原生回调使用捕获的 target，并在扩展解析前执行', async () => {
+  const target = { native: true };
+  const order = [];
+  transport.send = (cmd, data, gotTarget, cb) => {
+    assert.equal(gotTarget, target);
+    cb({ s: 0, d: '{"ok":1}' });
+    return true;
+  };
+  const ret = await netApi.sendGuarded(
+    315,
+    {},
+    {
+      nativeTarget: target,
+      nativeCallback(ret) {
+        assert.equal(this, target);
+        assert.equal(ret.s, 0);
+        order.push('native');
+      },
+    },
+  );
+  order.push('parsed');
+  assert.equal(ret.ok, true);
+  assert.deepEqual(order, ['native', 'parsed']);
+});
+
+test('sendPBV2 原生回调异常被隔离，服务器成功应答仍正常归一', async () => {
+  transport.sendPBV2 = (cmd, data, target, cb) => {
+    cb({ pbAckV2: { header: { s: 0 }, data: { rewardInfos: [] } } });
+    return true;
+  };
+  const ret = await netApi.sendGuarded(
+    316,
+    {},
+    {
+      protocol: 'sendPBV2',
+      nativeTarget: {},
+      nativeCallback() {
+        throw new Error('native UI drift');
+      },
+    },
+  );
+  assert.equal(ret.ok, true);
+  assert.deepEqual(ret.data, { rewardInfos: [] });
+});

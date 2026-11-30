@@ -565,16 +565,39 @@ export let netApi = null;
   }
 
   /**
+   * 在扩展解析应答前重放游戏原生成功回调。
+   * 原生回调负责把服务器应答写回 UserData 并发送 MVC UI 刷新；扩展只发包、不直接改写游戏数据。
+   * 游戏 NetMgr 原本会捕获 success 回调异常，但此处 callback 是扩展 Promise 的承载函数，
+   * 若让原生异常冒出去会让 Promise 永远等不到 resolve，故必须就地隔离并继续解析服务器应答。
+   * @param {*} ret NetMgr 原始应答
+   * @param {object|null} target 原生请求的 this 绑定对象
+   * @param {Function|null} callback 原生请求注册的 success 回调
+   * @param {number} cmd 协议号（告警定位）
+   */
+  function runNativeCallback(ret, target, callback, cmd) {
+    if (typeof callback !== 'function') return;
+    try {
+      callback.call(target, ret);
+    } catch (e) {
+      log.warn('native response callback cmd[%d] failed: %s', cmd, e && e.message);
+    }
+  }
+
+  /**
    * 发送网络请求
    * @param {number} cmd 命令号
    * @param {object} data 数据
+   * @param {object} [opts] 原生回调选项；见 sendGuarded
    * @returns {Promise<Ret>} 请求结果
    */
-  function send(cmd, data) {
+  function send(cmd, data, opts) {
     return withTimeout(
       new Promise((resolve, reject) => {
-        const ok = net.send(cmd, data, null, (ret) => {
+        const target = opts && opts.nativeTarget ? opts.nativeTarget : null;
+        const nativeCallback = opts && opts.nativeCallback;
+        const ok = net.send(cmd, data, target, (ret) => {
           try {
+            runNativeCallback(ret, target, nativeCallback, cmd);
             const s = ret.s;
             const d = ret.d;
             resolve(Ret.from(s, d));
@@ -595,13 +618,17 @@ export let netApi = null;
    * 带PB的发送网络请求
    * @param {number} cmd 命令号
    * @param {object} data 数据
+   * @param {object} [opts] 原生回调选项；见 sendGuarded
    * @returns {Promise<Ret>} 请求结果
    */
-  function sendPB(cmd, data) {
+  function sendPB(cmd, data, opts) {
     return withTimeout(
       new Promise((resolve, reject) => {
-        const ok = net.sendPB(cmd, data, null, (ret) => {
+        const target = opts && opts.nativeTarget ? opts.nativeTarget : null;
+        const nativeCallback = opts && opts.nativeCallback;
+        const ok = net.sendPB(cmd, data, target, (ret) => {
           try {
+            runNativeCallback(ret, target, nativeCallback, cmd);
             const ack = ret && ret.pbAck;
             if (!ack) throw new Error('SendPB [' + cmd + '] missing pbAck.');
             const header = ack.header || {};
@@ -628,13 +655,17 @@ export let netApi = null;
    * 带PB的V2发送网络请求
    * @param {number} cmd 命令号
    * @param {object} data 数据
+   * @param {object} [opts] 原生回调选项；见 sendGuarded
    * @returns {Promise<Ret>} 请求结果
    */
-  function sendPBV2(cmd, data) {
+  function sendPBV2(cmd, data, opts) {
     return withTimeout(
       new Promise((resolve, reject) => {
-        const ok = net.sendPBV2(cmd, data, null, (ret) => {
+        const target = opts && opts.nativeTarget ? opts.nativeTarget : null;
+        const nativeCallback = opts && opts.nativeCallback;
+        const ok = net.sendPBV2(cmd, data, target, (ret) => {
           try {
+            runNativeCallback(ret, target, nativeCallback, cmd);
             const header = ret.pbAckV2.header || {};
             const s = header.s;
             const d = ret.pbAckV2.data;
@@ -675,6 +706,8 @@ export let netApi = null;
    * @param {boolean} [opts.defaultBody] 载荷为空时兜底 {}（对齐部分 feat 旧壳的 body||{} 语义）
    * @param {Ret} [opts.fallback] 闸门命中/异常时的回落值，默认 Ret.from(CODE_NOT_SENT,null)
    * @param {(err:Error, cmd:number)=>void} [opts.onError] 异常自愈回调（仅 catch 分支触发，闸门分支不调）
+   * @param {object|null} [opts.nativeTarget] 游戏原生请求的 this 绑定对象；与 nativeCallback 成对提供
+   * @param {Function|null} [opts.nativeCallback] 游戏原生 success 回调；在扩展解析前执行，负责同步 UserData/MVC UI
    * @returns {Promise<Ret>} 永不 reject 的归一结果
    */
   async function sendGuarded(cmd, body, opts) {
@@ -686,7 +719,7 @@ export let netApi = null;
     const api =
       opts.protocol === 'sendPBV2' ? sendPBV2 : opts.protocol === 'sendPB' ? sendPB : send;
     try {
-      return await api(cmd, p);
+      return await api(cmd, p, opts);
     } catch (err) {
       if (opts.onError) opts.onError(err, cmd);
       return fallback;
