@@ -154,6 +154,104 @@ test('原生方法抛错时捕获失败且发送入口必还原', () => {
   assert.equal(sent.length, 0);
 });
 
+test('打桩中途不可写时捕获失败，已装的发送入口仍被还原', () => {
+  const originalSend = transport.send;
+  const originalSendPBV2 = transport.sendPBV2;
+  Object.defineProperty(transport, 'sendPBV2', {
+    get: () => originalSendPBV2,
+    configurable: true,
+  });
+  try {
+    assert.equal(supplyNative.prepare(), null);
+  } finally {
+    Object.defineProperty(transport, 'sendPBV2', {
+      value: originalSendPBV2,
+      writable: true,
+      configurable: true,
+    });
+  }
+  assert.equal(transport.send, originalSend, '半装状态不得残留 send 桩');
+  assert.equal(transport.sendPBV2, originalSendPBV2);
+  assert.equal(sent.length, 0);
+});
+
+test('捕获窗口内非目标 cmd 透传给原生实现', () => {
+  const original = DailyGift.prototype.onBtnGetFreeReward;
+  DailyGift.prototype.onBtnGetFreeReward = function () {
+    transport.send(999, { ping: 1 }, this, function () {});
+    transport.send(825, { isAll: 0 }, this, function () {});
+  };
+  try {
+    const native = supplyNative.prepare();
+    assert.ok(native);
+    assert.equal(native.cmd, 825);
+    assert.deepEqual(
+      sent.map((item) => item.cmd),
+      [999],
+      '非目标请求必须走游戏原生入口，不能被静默吞掉',
+    );
+  } finally {
+    DailyGift.prototype.onBtnGetFreeReward = original;
+  }
+});
+
+test('825 重复发送时首条接管、其余透传', () => {
+  const original = DailyGift.prototype.onBtnGetFreeReward;
+  DailyGift.prototype.onBtnGetFreeReward = function () {
+    transport.send(825, { isAll: 0 }, this, function () {});
+    transport.send(825, { isAll: 1 }, this, function () {});
+  };
+  try {
+    const native = supplyNative.prepare();
+    assert.ok(native);
+    assert.deepEqual(native.data, { isAll: 0 });
+    assert.deepEqual(
+      sent.map((item) => item.data),
+      [{ isAll: 1 }],
+      '重复的目标请求应原样透传',
+    );
+  } finally {
+    DailyGift.prototype.onBtnGetFreeReward = original;
+  }
+});
+
+test('825 回调缺失（形态漂移）时透传，不吞掉游戏原生领取', () => {
+  const original = DailyGift.prototype.onBtnGetFreeReward;
+  DailyGift.prototype.onBtnGetFreeReward = function () {
+    transport.send(825, { isAll: 0 }, this, null);
+  };
+  try {
+    assert.equal(supplyNative.prepare(), null);
+    assert.deepEqual(
+      sent.map((item) => item.cmd),
+      [825],
+      '无法接管的请求必须放行给游戏自己完成',
+    );
+  } finally {
+    DailyGift.prototype.onBtnGetFreeReward = original;
+  }
+});
+
+test('改版后 825 走 PBV2 时同样可捕获', () => {
+  const original = DailyGift.prototype.onBtnGetFreeReward;
+  const pbv2 = [];
+  transport.sendPBV2 = function (cmd, data, _target, _callback) {
+    pbv2.push({ cmd, data });
+    return true;
+  };
+  DailyGift.prototype.onBtnGetFreeReward = function () {
+    transport.sendPBV2(825, { isAll: 0 }, this, function () {});
+  };
+  try {
+    const native = supplyNative.prepare();
+    assert.ok(native);
+    assert.equal(native.protocol, 'sendPBV2');
+    assert.deepEqual(pbv2, [], '捕获阶段不得真正发出 PBV2 请求');
+  } finally {
+    DailyGift.prototype.onBtnGetFreeReward = original;
+  }
+});
+
 test('奖励弹窗只关闭顶层 CommonRewardPanel', () => {
   uiManager.CurrentUIDataInfo = rewardInfo;
   uiManager.DataPool[rewardInfo.name] = {};

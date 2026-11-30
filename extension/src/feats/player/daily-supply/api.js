@@ -69,16 +69,37 @@ registerCaps({
   },
 });
 
+/** @type {Set<string>} 已 warn 过的捕获失败原因；同因重复只留 debug，捕获成功后清空 */
+var captureWarned = new Set();
+
+/**
+ * 捕获失败告警去重：每个原因只 warn 一次，后续同因失败降为 debug。
+ * @param {string} key 去重键（原生类名 + 失败类型）
+ * @param {string} fmt 日志模板
+ * @param {...*} args 模板参数
+ */
+function warnCaptureOnce(key, fmt) {
+  var logFn = captureWarned.has(key) ? log.debug : log.warn;
+  if (!captureWarned.has(key)) captureWarned.add(key);
+  logFn.apply(log, [fmt].concat(Array.prototype.slice.call(arguments, 2)));
+}
+
 /**
  * 捕获一次原生 825 请求而禁止其真正上线。
- * 仅替换同步调用窗口内的 NET.send/sendPBV2，finally 必还原。
+ * 捕获期间同步替换 NET.send/sendPBV2：读原函数、装桩、调用原生方法、还原全部包在同一
+ * try/finally 内，任一步抛错都不会把桩留在全局入口上。只吞下真正被接管的那一条请求，
+ * 其余（其他 cmd、重复的 825、回调缺失的漂移形态）原样透传给游戏原生实现，
+ * 避免反向破坏游戏自身领取路径。两个通道都参与捕获，兼容改版后 825 走 PBV2 的情形。
  * @returns {{cmd:number,data:object,target:object,callback:Function,protocol:'send'|'sendPBV2'}|null}
  */
 function captureNativeRequest() {
   var native = nativeClass();
   var net = rawNet();
   if (!native || !net) {
-    log.warn('daily supply native capture unavailable; refuse direct fallback.');
+    warnCaptureOnce(
+      'unavailable',
+      'daily supply native capture unavailable; refuse direct fallback.',
+    );
     return null;
   }
   var target = Object.create(native.Ctor.prototype);
@@ -86,34 +107,51 @@ function captureNativeRequest() {
   target._giftAllBuyed = false;
   // 原生按钮方法用组件调度器做 5s 解锁；捕获上下文没有节点，只需保证发送注册同步发生。
   target.cpnScheduleOnce = function () {};
-  var originals = { send: net.send, sendPBV2: net.sendPBV2 };
+  var keys = ['send', 'sendPBV2'];
+  var originals = {};
+  var installed = [];
   var captured = null;
-  net.send = function (cmd, data, requestTarget, callback) {
-    if (cmd === CMD_GET_TIME_REWARD && typeof callback === 'function') {
-      captured = {
-        cmd: cmd,
-        data: data,
-        target: requestTarget,
-        callback: callback,
-        protocol: 'send',
-      };
-    }
-    return false;
-  };
-  net.sendPBV2 = function () {
-    return false;
-  };
   try {
+    keys.forEach(function (protocol) {
+      originals[protocol] = net[protocol];
+      net[protocol] = function (cmd, data, requestTarget, callback) {
+        if (cmd === CMD_GET_TIME_REWARD && typeof callback === 'function' && !captured) {
+          captured = {
+            cmd: cmd,
+            data: data,
+            target: requestTarget,
+            callback: callback,
+            protocol: protocol,
+          };
+          return false; // 只吞我们接管的那一条；实际发送交回 pocketcc.net
+        }
+        if (cmd === CMD_GET_TIME_REWARD) {
+          log.debug(
+            'daily supply capture saw non-capturable cmd %d via %s; forward to native path.',
+            CMD_GET_TIME_REWARD,
+            protocol,
+          );
+        }
+        return originals[protocol].apply(this, arguments);
+      };
+      installed.push(protocol);
+    });
     target[native.method]();
   } catch (e) {
     log.warn('daily supply native capture %s failed: %s', native.name, e && e.message);
     captured = null;
   } finally {
-    net.send = originals.send;
-    net.sendPBV2 = originals.sendPBV2;
+    for (var i = 0; i < installed.length; i++) net[installed[i]] = originals[installed[i]];
   }
   if (!captured) {
-    log.warn('daily supply native capture missed cmd 825; refuse direct fallback.');
+    warnCaptureOnce(
+      'miss:' + native.name,
+      'daily supply native capture %s missed cmd %d; refuse direct fallback.',
+      native.name,
+      CMD_GET_TIME_REWARD,
+    );
+  } else {
+    captureWarned.clear();
   }
   return captured;
 }
