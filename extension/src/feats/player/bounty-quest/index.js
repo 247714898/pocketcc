@@ -10,13 +10,20 @@
  *     PBV2，{}；应答 data.rewardInfos=[{boxId,boxStatus}]。否则逐箱走 304
  *     GET_DAILY_QUEST_BOX_REWARD，V1 send，{boxId}；应答 d 含 boxId/status/reward。
  *
- * 直发防重领：上述请求不经游戏 UI 回调，UserData 不会由本功能回写。模块内按服务器日界/UID 保存
- *   已领任务 key（id:progress）与 boxId，并用应答里的新任务/box1..box4 状态补出本地盲区；
- *   仅当应答明确删除任务或把宝箱推进到 FINISHED 才抑制，删除列表缺失/为空、状态仍为
- *   CAN_REWARD 均留待重试；仅应答完全无法解析时按发包前快照兜底抑制。
- *   宝箱覆盖态与本地单向态取较大值，避免旧本地态造成重复直发。刷新扩展后以登录下发的服务端状态为准，
- *   不持久化“已领”集合，避免错误日戳压住新一天或换号漏领。
- *   CODE_NOT_SENT 短重试且不标记；真正业务拒绝按 info 记录并退避；跨午夜应答丢弃旧日结果。
+ * 原生回调同步：请求先由 bountyNative 从 QuestController 捕获 target/callback/载荷，再经
+ *   pocketcc.net 发送；游戏自己的成功回调负责更新 UserData 与 MVC 面板，扩展不直接改写本地数据。
+ *   捕获失败时拒绝回退直发，避免再次出现“服务器已领、界面仍可领”的陈旧态。
+ *   316 原生实现遗漏 MVC 全量刷新，成功后由 bountyNative.refresh 补发。
+ *   自动领取产生的 CommonRewardPanel 展示 1.2 秒后经原生 CloseUI 关闭；连续领取去抖，且只关顶层，
+ *   避免挡住后续自动操作或误收玩家新打开的其他弹窗。
+ *
+ * 会话防重领：原生回调会同步 UserData，本模块仍按服务器日界/UID 保存已领任务 key
+ *   （id:progress）与 boxId，并用应答里的新任务/box1..box4 状态补出本地盲区；仅当应答明确
+ *   删除任务或把宝箱推进到 FINISHED 才抑制，删除列表缺失/为空、状态仍为 CAN_REWARD 均留待
+ *   重试；仅应答完全无法解析时按发包前快照兜底抑制。宝箱覆盖态与本地单向态取较大值，
+ *   避免旧本地态造成重复发包。刷新扩展后以登录下发的服务端状态为准，不持久化“已领”集合，
+ *   避免错误日戳压住新一天或换号漏领。CODE_NOT_SENT 短重试且不标记；真正业务拒绝按 info
+ *   记录并退避；跨午夜应答丢弃旧日结果。
  *
  * 调度：createCycle 单飞；每 30 秒检查本地只读态，有可领项立即发，成功后 1 秒内复扫 newly-ready。
  *
@@ -31,15 +38,9 @@ import { gameData } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { bus, EVT } from '../../../core/bus.js';
+import { bountyNative } from './api.js';
 
-import {
-  BOX_STATE_CAN_REWARD,
-  BOX_STATE_FINISHED,
-  CMD_GET_ALL_DAILY_QUEST_BOX_REWARD,
-  CMD_GET_DAILY_QUEST_BOX_REWARD,
-  CMD_GET_DAILY_QUEST_REWARD_ALL,
-  QUEST_STATE_CAN_REWARD,
-} from './constants.js';
+import { BOX_STATE_CAN_REWARD, BOX_STATE_FINISHED, QUEST_STATE_CAN_REWARD } from './constants.js';
 
 /** @type {ReturnType<createLog>} 模块日志器 */
 const log = createLog('BOUNTY-QUEST');
@@ -51,9 +52,13 @@ const TRANSIENT_RETRY_MS = 1000 * 20;
 const IDLE_TICK_MS = 1000 * 60 * 15;
 /** @type {number} 成功后的快速复扫间隔（毫秒） */
 const RESCAN_MS = 1000;
+/** @type {number} 自动奖励面板展示时长；连续领取 debounce，最后一张展示后再关闭（毫秒） */
+const REWARD_DISMISS_MS = 1200;
 
 /** @type {object|null} pocketcc.net 网络底座 */
 var net = null;
+/** @type {object} 原生请求捕获桥；测试可经 ctx 注入同形替身 */
+var nativeBridge = bountyNative;
 /** @type {object|null} reactor 上下文 */
 var ctxRef = null;
 /** @type {number} 当前抑制集合所属的下一服务器日界 */
@@ -70,6 +75,46 @@ var readyTasks = new Map();
 var boxOverrides = new Map();
 /** @type {number} 315 应答携带的今日完成数，供面板即时展示 */
 var finishCountOverride = 0;
+/** @type {number|null} 自动奖励面板关闭定时器句柄 */
+var rewardDismissTimer = null;
+/** @type {number} 关闭定时器代次；pause/连续领取时递增，隔离已排队的旧回调 */
+var rewardDismissGeneration = 0;
+
+/** 取消当前关闭计划并作废旧回调；未知/已触发句柄可安全重复清理。 */
+function clearRewardDismiss() {
+  var ctx = ctxRef;
+  if (rewardDismissTimer != null && ctx && typeof ctx.clearTimeout === 'function') {
+    ctx.clearTimeout(rewardDismissTimer);
+  }
+  rewardDismissTimer = null;
+  rewardDismissGeneration++;
+}
+
+/**
+ * 自动领取成功后延迟关闭原生奖励面板；只关顶层 CommonRewardPanel，不碰玩家新开的其他弹窗。
+ * 315→316 或连续 304 会重置计时，确保最后一张奖励也有完整展示时间。
+ */
+function scheduleRewardDismiss() {
+  var ctx = ctxRef;
+  if (!ctx || typeof ctx.setTimeout !== 'function') return;
+  clearRewardDismiss();
+  var generation = rewardDismissGeneration;
+  var signal = ctx.signal;
+  rewardDismissTimer = ctx.setTimeout(function () {
+    if (generation !== rewardDismissGeneration) return;
+    rewardDismissTimer = null;
+    if (!ctx.alive() || (signal && signal.aborted)) return;
+    try {
+      var ret = nativeBridge.dismissReward();
+      if (ret && ret.ok) log.debug('auto reward panel dismissed after successful bounty claim.');
+      else if (!ret || (ret.err !== 'not_open' && ret.err !== 'not_top')) {
+        log.warn('auto reward panel dismiss failed: %s', (ret && ret.err) || 'unknown');
+      }
+    } catch (e) {
+      log.warn('auto reward panel dismiss threw: %s', e && e.message);
+    }
+  }, REWARD_DISMISS_MS);
+}
 
 /**
  * @returns {boolean} 当前 reactor 功能是否仍存活
@@ -97,7 +142,7 @@ function taskKey(quest) {
 }
 
 /**
- * 今日已领取任务数：取服务端权威值与本功能应答覆盖的较大值（直发不驱动游戏 UserData 自更新）。
+ * 今日已领取任务数：取服务端权威值与本功能应答覆盖的较大值（原生回调不可用时保留展示兜底）。
  * @returns {number}
  */
 function claimedCount() {
@@ -253,22 +298,22 @@ function applyTaskAck(snapshot, data) {
 }
 
 /**
- * 直发 315 一键领取全部已完成每日任务。
+ * 捕获原生 315 一键领取全部已完成每日任务。
  * @param {{id:string,progress:number,state:number,key:string}[]} snapshot 发包前可领任务
  * @returns {Promise<{ok:boolean,claimed:number,code:number,reason?:string}>}
  */
 async function claimTasks(snapshot) {
   if (!net) return { ok: false, claimed: 0, code: CODE_NOT_SENT };
-  var ret = await net.sendGuarded(
-    CMD_GET_DAILY_QUEST_REWARD_ALL,
-    {},
-    {
-      protocol: 'send',
-      onError: function (err) {
-        log.warn('cmd 315 send threw: %s', err && err.message);
-      },
+  var native = nativeBridge.prepareTasks();
+  if (!native) return { ok: false, claimed: 0, code: CODE_NOT_SENT };
+  var ret = await net.sendGuarded(native.cmd, native.data, {
+    protocol: native.protocol,
+    nativeTarget: native.target,
+    nativeCallback: native.callback,
+    onError: function (err) {
+      log.warn('cmd 315 send threw: %s', err && err.message);
     },
-  );
+  });
   if (!ret || !ret.ok)
     return {
       ok: false,
@@ -276,26 +321,27 @@ async function claimTasks(snapshot) {
       code: ret ? ret.code : CODE_NOT_SENT,
       reason: ret && ret.reason,
     };
+  scheduleRewardDismiss();
   return { ok: true, claimed: applyTaskAck(snapshot, ret.data), code: 0 };
 }
 
 /**
- * 直发 316 一键领取全部可领宝箱（dailytask_one_click 开启时与游戏 UI 同链路）。
+ * 捕获原生 316 一键领取全部可领宝箱（dailytask_one_click 开启时与游戏 UI 同链路）。
  * @param {number[]} snapshot 发包前可领 boxId
  * @returns {Promise<{ok:boolean,claimed:number,code:number,reason?:string}>}
  */
 async function claimBoxesAll(snapshot) {
   if (!net) return { ok: false, claimed: 0, code: CODE_NOT_SENT };
-  var ret = await net.sendGuarded(
-    CMD_GET_ALL_DAILY_QUEST_BOX_REWARD,
-    {},
-    {
-      protocol: 'sendPBV2',
-      onError: function (err) {
-        log.warn('cmd 316 sendPBV2 threw: %s', err && err.message);
-      },
+  var native = nativeBridge.prepareBox(snapshot[0], true);
+  if (!native) return { ok: false, claimed: 0, code: CODE_NOT_SENT };
+  var ret = await net.sendGuarded(native.cmd, native.data, {
+    protocol: native.protocol,
+    nativeTarget: native.target,
+    nativeCallback: native.callback,
+    onError: function (err) {
+      log.warn('cmd 316 sendPBV2 threw: %s', err && err.message);
     },
-  );
+  });
   if (!ret || !ret.ok)
     return {
       ok: false,
@@ -303,6 +349,9 @@ async function claimBoxesAll(snapshot) {
       code: ret ? ret.code : CODE_NOT_SENT,
       reason: ret && ret.reason,
     };
+  // 316 原生回调只写宝箱，不发任务面板 MVC；服务器确认成功后立即补刷新。
+  nativeBridge.refresh();
+  scheduleRewardDismiss();
   var d = parseData(ret.data);
   var infos = d && Array.isArray(d.rewardInfos) ? d.rewardInfos : null;
   if (!infos) {
@@ -348,16 +397,16 @@ async function claimBoxesSingle(snapshot) {
   var rejected = false;
   for (var i = 0; i < snapshot.length; i++) {
     var boxId = snapshot[i];
-    var ret = await net.sendGuarded(
-      CMD_GET_DAILY_QUEST_BOX_REWARD,
-      { boxId: boxId },
-      {
-        protocol: 'send',
-        onError: function (err) {
-          log.warn('cmd 304 boxId=%d send threw: %s', boxId, err && err.message);
-        },
+    var native = nativeBridge.prepareBox(boxId, false);
+    if (!native) return { ok: false, claimed: claimed, code: CODE_NOT_SENT, rejected: rejected };
+    var ret = await net.sendGuarded(native.cmd, native.data, {
+      protocol: native.protocol,
+      nativeTarget: native.target,
+      nativeCallback: native.callback,
+      onError: function (err) {
+        log.warn('cmd 304 boxId=%d send threw: %s', boxId, err && err.message);
       },
-    );
+    });
     if (!ret || !ret.ok) {
       var code = ret ? ret.code : CODE_NOT_SENT;
       if (code === CODE_NOT_SENT)
@@ -371,6 +420,7 @@ async function claimBoxesSingle(snapshot) {
       );
       continue;
     }
+    scheduleRewardDismiss();
     var d = parseData(ret.data);
     if (!d) {
       log.warn('cmd 304 boxId=%d ack unparseable; suppress this box.', boxId);
@@ -491,6 +541,7 @@ const cycle = createCycle({ log: log, alive: aliveFn, run: cycleRun, fallback: S
 function install(ctx) {
   ctxRef = ctx;
   net = ctx.net;
+  nativeBridge = ctx.bountyNative || bountyNative;
   if (!net || !net.install()) {
     net = null;
     log.warn('install failed: pocketcc.net unavailable');
@@ -506,6 +557,7 @@ function install(ctx) {
  */
 function run(ctx) {
   ctxRef = ctx;
+  clearRewardDismiss();
   activeResetTs = 0;
   activeUid = '';
   resolvedTasks = new Set();
@@ -517,6 +569,11 @@ function run(ctx) {
   cycle.kick();
 }
 
+/** 停用：取消尚未触发的奖励弹窗关闭计划；托管 cycle 与订阅由 reactor 统一清理。 */
+function pause() {
+  clearRewardDismiss();
+}
+
 /**
  * 向 reactor 注册本功能说明书：玩家基础设置子项（无 places/kinds 限定）。
  */
@@ -524,7 +581,7 @@ reactor.register({
   id: 'bountyQuest',
   label: '悬赏任务自动领取',
   storageKey: 'pocketcc.feat.bountyQuest',
-  symbols: ['dataCenter'],
+  symbols: ['dataCenter', 'questNative'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [
@@ -542,11 +599,13 @@ reactor.register({
   },
   install: install,
   run: run,
+  pause: pause,
 });
 
-export { cycleRun, install as installForTest };
+export { cycleRun, install as installForTest, pause as pauseForTest };
 /** 单测专用：清空会话内防重领集合，不启动 cycle。 */
 export function resetForTest() {
+  clearRewardDismiss();
   activeResetTs = 0;
   activeUid = '';
   resolvedTasks = new Set();
