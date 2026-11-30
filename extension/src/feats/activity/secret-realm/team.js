@@ -7,6 +7,7 @@
  * 审批 9479/9480 与申请推送 21514 由游戏源码确认（录制未覆盖），仍按同一 ACL/协议解析路径接入。
  *
  * 安全约束：
+ *   - 只在非秘境战场跑（teamActive 闸）：进图后队伍已定型、派兵已完成，建队/审批/派兵均无意义。
  *   - Int64 只用 String 比较，请求透传原对象；绝不 Number 化。
  *   - 队长只审批勾选白名单；队员只申请勾选白名单队长的可加入队伍。
  *   - 不自动退队、不准备、不开始战斗；只派兵。
@@ -53,6 +54,11 @@ export function sanitizeTeamPresets(raw) {
 
 function isOk(r) {
   return !!r && (r.ok === undefined ? Number(r.code) === 0 : !!r.ok);
+}
+
+/** 结果未知（未发出/超时，code=-1 或无结果）：需等权威快照对账后才允许重试；业务拒绝可立即按新快照重判。 */
+function isUncertain(r) {
+  return !r || Number(r.code) === -1;
 }
 
 function uidText(v) {
@@ -113,7 +119,7 @@ export class TeamEngine {
     this.#active = true;
     const p = this.#env.secret.teamProtocols();
     for (const key of ['pushTeam', 'pushMember', 'pushApply']) {
-      if (p[key] > 0) ctx.on.push(p[key], () => this.kick());
+      if (p[key] > 0) ctx.on.push(p[key], () => this.#reconcile());
     }
     this.#cycle = createCycle({
       alive: () => this.#active && this.#env.alive(),
@@ -132,6 +138,17 @@ export class TeamEngine {
 
   kick() {
     if (this.#active && this.#cycle) this.#cycle.kick();
+  }
+
+  /**
+   * 队伍类推送即一次权威对账：解锁“结果未知”的申请/审批/派兵闩，由下一拍按新快照重判。
+   * 业务拒绝从不上闩，因此这里的清空不会误放一个仍在退避的写请求。
+   */
+  #reconcile() {
+    this.#unknownApply.clear();
+    this.#unknownApprove.clear();
+    this.#unknownMarch.clear();
+    this.kick();
   }
 
   /** 当前有效的用户配置；每次现读，开关/模式变化经 reactor configure 即时生效。 */
@@ -213,6 +230,8 @@ export class TeamEngine {
       return TEAM_SCAN_MS;
     }
     const teams = list.data && Array.isArray(list.data.team) ? list.data.team : [];
+    // 9476 列表是权威快照：上一轮超时的申请闩到此对账，若目标仍未 applied 则下一拍可重试。
+    this.#unknownApply.clear();
     let target = null;
     for (const t of teams) {
       if (!t || !allowed.has(uidText(t.uid)) || uidText(t.uid) === tc.selfUid) continue;
@@ -230,6 +249,7 @@ export class TeamEngine {
     const r = await this.#secret('sendPBV2', p.apply, { teamId: target.id, op: 1 });
     if (!this.#live()) return TEAM_SCAN_MS;
     if (!isOk(r)) {
+      if (isUncertain(r)) this.#unknownApply.add(tid); // 仅未发出/超时上闩，业务拒绝按快照重判
       this.#reject('team-apply', r);
       return TEAM_SCAN_MS;
     }
@@ -289,6 +309,12 @@ export class TeamEngine {
           if (key.slice(0, sep) === tid && !present.has(key.slice(sep + 1)))
             this.#approved.delete(key);
         }
+        // applyList 是权威快照：本轮到达即结束“审批结果未知”窗口，下一拍按新快照重判，
+        // 避免一次超时把该 UID 永久卡死；业务拒绝从未入闩，不受影响。
+        for (const key of this.#unknownApprove) {
+          const sep = key.indexOf(':');
+          if (key.slice(0, sep) === tid) this.#unknownApprove.delete(key);
+        }
         for (const row of apply) {
           const uid = uidText(row && row.uid);
           if (!uid || uid === self || !allowed.has(uid)) continue;
@@ -298,7 +324,7 @@ export class TeamEngine {
           const r = await this.#secret('sendPBV2', p.approve, { uid: row.uid, op: 1 });
           if (!this.#live()) return;
           if (!isOk(r)) {
-            this.#unknownApprove.add(key);
+            if (isUncertain(r)) this.#unknownApprove.add(key); // 仅未发出/超时上闩
             this.#reject('team-approve', r);
             return;
           }
@@ -321,12 +347,15 @@ export class TeamEngine {
 
   async #march(team, mine, p, c) {
     if (!mine) return;
-    // 游戏用 sendTroops 表示本人是否已派兵：true=已派，false=可派。
-    // 派兵成功后的 21512 会把本人更新为 true；未知结果先闩住等推送，不立即重发。
-    if (mine.sendTroops) return;
     const tid = uidText(team.id);
     const round = uidText(team.openTimeMill || '0');
     const key = tid + ':' + round;
+    // 游戏用 sendTroops 表示本人是否已派兵：true=已派，false=可派。
+    // 派兵成功后的 21512 会把本人更新为 true；未知结果先闩住等推送，不立即重发。
+    if (mine.sendTroops) {
+      this.#unknownMarch.delete(key);
+      return;
+    }
     if (!tid || TeamEngine.#deployed.has(key) || this.#unknownMarch.has(key)) return;
     if (p.march <= 0) return;
 
@@ -362,8 +391,8 @@ export class TeamEngine {
     );
     if (!this.#live()) return;
     if (!isOk(r)) {
-      // 超时/未发出不立刻重发：等队伍推送对账，避免重复占用三队兵力。
-      this.#unknownMarch.add(key);
+      // 超时/未发出不立刻重发：等队伍推送对账，避免重复占用三队兵力；业务拒绝按新快照重试。
+      if (isUncertain(r)) this.#unknownMarch.add(key);
       this.#reject('team-march', r);
       return;
     }

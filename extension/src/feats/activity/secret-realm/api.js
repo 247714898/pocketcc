@@ -559,7 +559,20 @@ export const secretRealm = {
     return out;
   },
   /**
-   * 组队上下文只读快照。大厅与秘境图都可执行；仅普通秘境(type=0)且活动状态 1~4 开放，
+   * 活动阶段（游戏 `PabController.baseActivityInfo.state`，EnumPabActivityStatus）：
+   *   0=无活动/未开始，1=匹配前，2=匹配中，3=匹配后，4=战斗中，5=战斗结束。
+   * 实例未接管（subpack2 未加载）回 null（无从判定，调用方按放行处理，不误灰）。
+   * @returns {number|null}
+   */
+  activityState() {
+    var p = secretRealm.getPabController();
+    if (!p) return null;
+    var info = p.baseActivityInfo;
+    if (!info) return null;
+    return Number(info.state) || 0;
+  },
+  /**
+   * 组队上下文只读快照。大厅与秘境图都可执行；仅联盟秘境(type=1，TES/V1 协议族)且活动状态 1~4 开放，
    * 不靠 PabController 实例存在放行（子包一旦加载，旧活动实例会长期留存）。
    * myTeam 只读引用保留原始 Int64，供请求透传；selfUid/leaderUid 仅用于精确字符串比较。
    * @returns {{ok:boolean,state:number,type:number,team:object|null,selfUid:string,leaderUid:string}}
@@ -573,7 +586,7 @@ export const secretRealm = {
     var dc = game.get(SYM.modules.dataCenter);
     var selfUid = dc && dc.DATA && dc.DATA.UserData && dc.DATA.UserData.UID;
     return {
-      ok: !!(info && type === 0 && state >= 1 && state <= 4),
+      ok: !!(info && type === 1 && state >= 1 && state <= 4),
       state: state,
       type: type,
       team: team,

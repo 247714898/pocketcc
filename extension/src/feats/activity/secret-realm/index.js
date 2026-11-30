@@ -2,7 +2,8 @@
  * 异能秘境 feat（reactor id:'secretRealm'，活动设置分组）装配层。
  *
  * 门控：reactor 放行秘境图与家园大厅；七地图引擎的闸门仍是 realmActive()，组队另用 teamActive()
- *   = scene.name()==='NWorldMap' && secretRealm.isPabBattleMap()；各引擎每拍/每事件复检，非秘境即长睡。
+ *   = !realmActive()（家园/世界地图组队，进战场即停）；各引擎每拍/每事件复检，非对应场景即长睡。
+ *   面板可用性另按活动阶段置灰（不在秘境图且活动未开启/实例未接管时整卡置灰，仅观感，不影响配置与启用）。
  * 总闸：feat enabled。拾取/增益井/拍宠物/BOSS 攻打+投喂+石头/商店低保/编队治疗默认生效、无独立开关；
  *   自动驾驶（含攻击警告应对）有面板开关（默关）；侦察囤情报无开关——选抓宠（drivePetLevel>0）且自动驾驶开启即默认生效。
  *
@@ -165,9 +166,9 @@ function realmActive() {
   return scene.name() === 'NWorldMap' && secretRealm.isPabBattleMap();
 }
 
-/** 组队只在家园大厅或秘境图执行；普通大世界不因活动实例残留而发包。 */
+/** 组队只在非秘境战场执行：家园/世界地图建队、审批、派兵；进战场后队伍已定型、派兵已完成，引擎空转长睡。 */
 function teamActive() {
-  return realmActive() || scene.name() === 'Home';
+  return !realmActive();
 }
 
 /**
@@ -814,7 +815,7 @@ function run(ctx) {
   //   品质攒进内存缓存喂抓宠品质闸、不改变任何行车/攻打行为（172 不在巡航档）；订阅 10018 需 ctx，仅本人背包动作不要求队长，见 scout.js 文件头
   engines.scout = new ScoutEngine(env);
   engines.scout.start(ctx);
-  // 组队可在家园大厅与秘境图工作；TeamEngine 自复检 teamActive()，七地图引擎仍只认 realmActive()。
+  // 组队只在非秘境战场执行；TeamEngine 自复检 teamActive()，七地图引擎仍只认 realmActive()。
   engines.team = new TeamEngine(env);
   engines.team.start(ctx);
   log.info(
@@ -847,7 +848,15 @@ reactor.register({
   // 秘境隔离（P3 第 4 刀，原 core/pab-watcher.js 并入 world-state）：kind===pab 时 world 门只放行 kinds 显式含 'pab' 的 feat。
   // 家园大厅允许运行组队引擎，其余地图动作仍由 realmActive() 二次收紧。
   kinds: ['pab', 'homeland'],
-  places: ['world', 'base'], // 大厅建队/审批 + 秘境图内派兵；七地图引擎仍由 realmActive() 收紧
+  places: ['world', 'base'], // 世界/大厅组队建队、审批、派兵；进战场即由 teamActive() 停，七地图引擎仍由 realmActive() 收紧
+  // 面板可用性：秘境图内常亮；大厅里只有活动在期（阶段 1~4）才亮，未开启/实例未接管整卡置灰。
+  // 纯观感：置灰不禁止勾选与改参数，活动开启后自动恢复。
+  available: function () {
+    if (realmActive()) return true;
+    var state = secretRealm.activityState();
+    if (state == null) return { ok: false, reason: '异能秘境活动未开启' };
+    return state >= 1 && state <= 4 ? true : { ok: false, reason: '异能秘境活动未开启' };
+  },
   // 不声明 offInCombat：本 feat 是停靠态拾取/拍宠物，无战斗语义；秘境地图内其它 feat 由 world 门的 kind===pab 隔离统一规避
   defaults: {
     enabled: false,
@@ -902,40 +911,6 @@ reactor.register({
   },
   fields: [
     {
-      key: 'pickItems',
-      type: 'itemlist',
-      label: '持有清单',
-      section: '物品持有',
-      sortable: true,
-      orderKey: 'pickOrder',
-      // 两渠道共用一个目标持有量 T（行内数字）：拾取勾 on、商店补货勾 shop（channel2）——
-      //   物品只有持有上限、没有渠道上限，所以两渠道共用同一份清单（补货渠道由 channel2 表达）。
-      channel2: {
-        key: 'shop',
-        label: '商店',
-        aLabel: '拾取',
-        title:
-          '勾选=商店补货渠道（自动生效，无需另开总闸）：队伍停在商店点（161、已到达）时自动买到此行目标持有量；货行额度买完而目标未达时自动发 8543 刷新（需人造水晶 41010 够，不足即停）；仅货表在售道具可勾，type3 全场限量不可刷',
-        disabledOf: function (it) {
-          return !!it.channel2Disabled || it.shopSellable === false;
-        },
-      },
-      topHint:
-        '可拖拽排序，越靠前越先拾；拾取/商店=两个渠道勾选，数字=目标持有量（0=补/拾到携带上限）',
-      items: buildPickPool,
-      hint: '拾取=自动捡掉落箱/资源点；商店=停店时自动补货，两者共用目标持有量（谁先到谁停）。置灰=该渠道不可用。',
-    },
-    {
-      key: 'buffEffects',
-      type: 'multiopts',
-      label: '增益选项',
-      section: '增益井 buff',
-      stack: true,
-      maxSelect: BUFF_SLOT_MAX,
-      options: buildBuffOptions,
-      hint: '空=六类全要；三槽不装同类、更强自动替换，每轮最多装一枚。仅队长生效。',
-    },
-    {
       key: 'teamMode',
       type: 'select',
       label: '组队模式',
@@ -986,6 +961,40 @@ reactor.register({
         hint: '三槽按顺序派出，可选同一预设；0=空槽。派兵前一次性重算三槽共享额度。',
       };
     }),
+    {
+      key: 'pickItems',
+      type: 'itemlist',
+      label: '持有清单',
+      section: '物品持有',
+      sortable: true,
+      orderKey: 'pickOrder',
+      // 两渠道共用一个目标持有量 T（行内数字）：拾取勾 on、商店补货勾 shop（channel2）——
+      //   物品只有持有上限、没有渠道上限，所以两渠道共用同一份清单（补货渠道由 channel2 表达）。
+      channel2: {
+        key: 'shop',
+        label: '商店',
+        aLabel: '拾取',
+        title:
+          '勾选=商店补货渠道（自动生效，无需另开总闸）：队伍停在商店点（161、已到达）时自动买到此行目标持有量；货行额度买完而目标未达时自动发 8543 刷新（需人造水晶 41010 够，不足即停）；仅货表在售道具可勾，type3 全场限量不可刷',
+        disabledOf: function (it) {
+          return !!it.channel2Disabled || it.shopSellable === false;
+        },
+      },
+      topHint:
+        '可拖拽排序，越靠前越先拾；拾取/商店=两个渠道勾选，数字=目标持有量（0=补/拾到携带上限）',
+      items: buildPickPool,
+      hint: '拾取=自动捡掉落箱/资源点；商店=停店时自动补货，两者共用目标持有量（谁先到谁停）。置灰=该渠道不可用。',
+    },
+    {
+      key: 'buffEffects',
+      type: 'multiopts',
+      label: '增益选项',
+      section: '增益井 buff',
+      stack: true,
+      maxSelect: BUFF_SLOT_MAX,
+      options: buildBuffOptions,
+      hint: '空=六类全要；三槽不装同类、更强自动替换，每轮最多装一枚。仅队长生效。',
+    },
     {
       key: 'driveEnabled',
       type: 'checkbox',

@@ -23,6 +23,7 @@
     "knip:fix": "knip --fix",
     "test": "node --test",
     "verify:secret-realm": "node scripts/replay/run.mjs --manifest secret-realm",
+    "verify:secret-realm-team": "node scripts/replay/run.mjs --manifest secret-realm-team",
     "verify:cs-hunt": "node scripts/replay/run.mjs --manifest cs-hunt",
     "verify:radar-task": "node scripts/replay/run.mjs --manifest radar-task",
     "verify:cq26-train": "node scripts/replay/run.mjs --manifest cq26-train",
