@@ -381,7 +381,7 @@ test('C1 低保系统默认闸契约：#tick 前置闸先于补货动作；停�
   assert.ok(src.includes('this.#floorGot = false'), '「买到」位按场复位在位');
 });
 
-test('C1 配置契约：面板二轮收口——展示行/离场/侦察开关删除，抓宠合并 drivePetLevel select + v2 migrate', () => {
+test('C1 配置契约：面板二轮收口——展示行/离场/侦察开关删除，抓宠合并 drivePetLevel select + v3 migrate', () => {
   const src = readFileSync(path.join(featDir, 'index.js'), 'utf8');
   // 低保是系统默认行为：面板/defaults/归一链不得再有任何开关痕迹
   assert.ok(!src.includes('driveBeastBoxFirst'), '面板/defaults/归一链不得再有低保开关');
@@ -422,8 +422,8 @@ test('C1 配置契约：面板二轮收口——展示行/离场/侦察开关删
   assert.ok(src.includes("label: '不抓宠'"), 'select 含不抓宠档');
   assert.ok(src.includes("label: '至少4星'"), 'select 含至少4星档');
   assert.ok(src.includes('drivePetLevel: 4'), 'defaults 抓宠等级缺省 4');
-  assert.ok(src.includes('version: 2'), '配置版本 v2');
-  assert.ok(src.includes('migrate: function (c, from)'), 'v2 migrate 在位（旧档保留抓宠意图）');
+  assert.ok(src.includes('version: 3'), '配置版本 v3');
+  assert.ok(src.includes('migrate: function (c, from)'), 'v3 migrate 在位（旧档保留抓宠意图）');
   // 拿满自动离场废弃：leave.js 删除；侦察改派生闸（drive.enabled && petLevel>0，无面板开关）
   assert.ok(!existsSync(path.join(featDir, 'leave.js')), 'leave.js 已删除（拿满自动离场废弃）');
   const scout = readFileSync(path.join(featDir, 'scout.js'), 'utf8');
