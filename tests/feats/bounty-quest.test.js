@@ -56,6 +56,7 @@ let respond;
 let nativeCalls;
 let nativeOpts;
 let nativePrepareFails;
+let nativeFailBoxId;
 let nativeRefreshes;
 let nativeDismissCalls;
 let nativeDismissResult;
@@ -78,7 +79,7 @@ const fakeNative = {
   },
   prepareBox(boxId, all) {
     nativeCalls.push(['box', boxId, all]);
-    return nativePrepareFails
+    return nativePrepareFails || boxId === nativeFailBoxId
       ? null
       : all
         ? nativeRequest(316, {}, 'sendPBV2')
@@ -182,6 +183,7 @@ beforeEach(() => {
   nativeCalls = [];
   nativeOpts = [];
   nativePrepareFails = false;
+  nativeFailBoxId = null;
   nativeRefreshes = 0;
   nativeDismissCalls = 0;
   nativeDismissResult = { ok: true, name: 'rewardOutPanel' };
@@ -284,6 +286,49 @@ test('315 原生请求捕获失败时不发包，下一轮仍可重试', async (
   nativePrepareFails = false;
   assert.equal(await bounty.cycleRun(), 1000);
   assert.equal(sent.length, 1);
+});
+
+test('315 原生捕获连续失败 3 轮后转长退避，避免确定性失败热循环', async () => {
+  quests = [task(101)];
+  nativePrepareFails = true;
+  assert.equal(await bounty.cycleRun(), 20 * 1000);
+  assert.equal(await bounty.cycleRun(), 20 * 1000);
+  assert.equal(await bounty.cycleRun(), 10 * 60 * 1000);
+  assert.equal(await bounty.cycleRun(), 10 * 60 * 1000);
+  assert.equal(sent.length, 0);
+});
+
+test('315 原生捕获恢复后连续失败计数清零', async () => {
+  quests = [task(101)];
+  nativePrepareFails = true;
+  await bounty.cycleRun();
+  await bounty.cycleRun();
+  assert.equal(await bounty.cycleRun(), 10 * 60 * 1000);
+  nativePrepareFails = false;
+  quests = [task(102)];
+  assert.equal(await bounty.cycleRun(), 1000);
+  quests = [task(103)];
+  nativePrepareFails = true;
+  assert.equal(await bounty.cycleRun(), 20 * 1000, '恢复成功后重新从短重试开始');
+});
+
+test('304 单箱捕获失败只跳过该箱，不阻断其余宝箱', async () => {
+  boxes = [1, 1, 0, 0];
+  nativeFailBoxId = 1;
+  assert.equal(await bounty.cycleRun(), 1000);
+  assert.deepEqual(
+    sent.map((item) => item.data.boxId),
+    [2],
+  );
+});
+
+test('304 箱子捕获连续失败 3 轮后转长退避', async () => {
+  boxes = [1, 0, 0, 0];
+  nativeFailBoxId = 1;
+  assert.equal(await bounty.cycleRun(), 20 * 1000);
+  assert.equal(await bounty.cycleRun(), 20 * 1000);
+  assert.equal(await bounty.cycleRun(), 10 * 60 * 1000);
+  assert.equal(sent.length, 0);
 });
 
 test('315 成功后奖励展示 1.2 秒再关闭，期间不提前收窗', async () => {

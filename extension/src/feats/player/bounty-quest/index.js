@@ -12,7 +12,9 @@
  *
  * 原生回调同步：请求先由 bountyNative 从 QuestController 捕获 target/callback/载荷，再经
  *   pocketcc.net 发送；游戏自己的成功回调负责更新 UserData 与 MVC 面板，扩展不直接改写本地数据。
- *   捕获失败时拒绝回退直发，避免再次出现“服务器已领、界面仍可领”的陈旧态。
+ *   捕获失败时拒绝回退直发，避免再次出现“服务器已领、界面仍可领”的陈旧态；捕获失败是确定性
+ *   信号，按类型独立计数，连续 3 轮后转入 10 分钟长退避且只告警一次；逐箱路径单箱捕获失败
+ *   只跳过该箱。
  *   316 原生实现遗漏 MVC 全量刷新，成功后由 bountyNative.refresh 补发。
  *   自动领取产生的 CommonRewardPanel 展示 1.2 秒后经原生 CloseUI 关闭；连续领取去抖，且只关顶层，
  *   避免挡住后续自动操作或误收玩家新打开的其他弹窗。
@@ -22,8 +24,8 @@
  *   删除任务或把宝箱推进到 FINISHED 才抑制，删除列表缺失/为空、状态仍为 CAN_REWARD 均留待
  *   重试；仅应答完全无法解析时按发包前快照兜底抑制。宝箱覆盖态与本地单向态取较大值，
  *   避免旧本地态造成重复发包。刷新扩展后以登录下发的服务端状态为准，不持久化“已领”集合，
- *   避免错误日戳压住新一天或换号漏领。CODE_NOT_SENT 短重试且不标记；真正业务拒绝按 info
- *   记录并退避；跨午夜应答丢弃旧日结果。
+ *   避免错误日戳压住新一天或换号漏领。CODE_NOT_SENT 短重试且不标记；原生捕获失败另计
+ *   （前两轮短重试，第 3 轮起长退避）；真正业务拒绝按 info 记录并退避；跨午夜应答丢弃旧日结果。
  *
  * 调度：createCycle 单飞；每 30 秒检查本地只读态，有可领项立即发，成功后 1 秒内复扫 newly-ready。
  *
@@ -48,6 +50,12 @@ const log = createLog('BOUNTY-QUEST');
 const SCAN_TICK_MS = 1000 * 30;
 /** @type {number} 瞬态未发出/业务拒绝后的退避间隔（毫秒） */
 const TRANSIENT_RETRY_MS = 1000 * 20;
+/** @type {number} 原生捕获连续失败达到此次数后转入长退避 */
+const CAPTURE_FAIL_LIMIT = 3;
+/** @type {number} 原生捕获能力持续不可用时的退避间隔（毫秒） */
+const CAPTURE_BACKOFF_MS = 1000 * 60 * 10;
+/** @type {number} 内部哨兵：原生请求捕获失败（确定性），与网络瞬态 CODE_NOT_SENT 区分 */
+const CODE_CAPTURE_MISS = -2;
 /** @type {number} 服务器时间不可用时的巡检间隔（毫秒） */
 const IDLE_TICK_MS = 1000 * 60 * 15;
 /** @type {number} 成功后的快速复扫间隔（毫秒） */
@@ -79,6 +87,8 @@ var finishCountOverride = 0;
 var rewardDismissTimer = null;
 /** @type {number} 关闭定时器代次；pause/连续领取时递增，隔离已排队的旧回调 */
 var rewardDismissGeneration = 0;
+/** @type {{tasks:number,box:number}} 原生捕获连续失败轮次；按请求类型独立计数，成功后清零 */
+var captureMissStreak = { tasks: 0, box: 0 };
 
 /** 取消当前关闭计划并作废旧回调；未知/已触发句柄可安全重复清理。 */
 function clearRewardDismiss() {
@@ -114,6 +124,37 @@ function scheduleRewardDismiss() {
       log.warn('auto reward panel dismiss threw: %s', e && e.message);
     }
   }, REWARD_DISMISS_MS);
+}
+
+/**
+ * 捕获失败退避：捕获失败是确定性信号（symbol/形态漂移），前两轮仍短重试，第 3 轮起
+ * 告警一次并转长退避，之后重复失败只留 debug，避免 20s 热循环与日志风暴。
+ * @param {'tasks'|'box'} kind 请求类型（315 任务 / 316·304 宝箱）
+ * @returns {number} 下一轮唤醒毫秒
+ */
+function captureMissTick(kind) {
+  var n = (captureMissStreak[kind] || 0) + 1;
+  captureMissStreak[kind] = n;
+  if (n < CAPTURE_FAIL_LIMIT) return TRANSIENT_RETRY_MS;
+  if (n === CAPTURE_FAIL_LIMIT) {
+    log.warn(
+      'native capture failed %d consecutive rounds (%s); back off %ds.',
+      n,
+      kind,
+      CAPTURE_BACKOFF_MS / 1000,
+    );
+  } else {
+    log.debug('native capture still unavailable (%s, %d); keep backing off.', kind, n);
+  }
+  return CAPTURE_BACKOFF_MS;
+}
+
+/**
+ * 捕获成功即清零该类连续失败计数。
+ * @param {'tasks'|'box'} kind
+ */
+function captureOk(kind) {
+  captureMissStreak[kind] = 0;
 }
 
 /**
@@ -190,6 +231,7 @@ function syncDay(resetTs, uid) {
   readyTasks = new Map();
   boxOverrides = new Map();
   finishCountOverride = 0;
+  captureMissStreak = { tasks: 0, box: 0 };
 }
 
 /**
@@ -305,7 +347,8 @@ function applyTaskAck(snapshot, data) {
 async function claimTasks(snapshot) {
   if (!net) return { ok: false, claimed: 0, code: CODE_NOT_SENT };
   var native = nativeBridge.prepareTasks();
-  if (!native) return { ok: false, claimed: 0, code: CODE_NOT_SENT };
+  if (!native) return { ok: false, claimed: 0, code: CODE_CAPTURE_MISS };
+  captureOk('tasks');
   var ret = await net.sendGuarded(native.cmd, native.data, {
     protocol: native.protocol,
     nativeTarget: native.target,
@@ -333,7 +376,8 @@ async function claimTasks(snapshot) {
 async function claimBoxesAll(snapshot) {
   if (!net) return { ok: false, claimed: 0, code: CODE_NOT_SENT };
   var native = nativeBridge.prepareBox(snapshot[0], true);
-  if (!native) return { ok: false, claimed: 0, code: CODE_NOT_SENT };
+  if (!native) return { ok: false, claimed: 0, code: CODE_CAPTURE_MISS };
+  captureOk('box');
   var ret = await net.sendGuarded(native.cmd, native.data, {
     protocol: native.protocol,
     nativeTarget: native.target,
@@ -387,7 +431,7 @@ async function claimBoxesAll(snapshot) {
 }
 
 /**
- * 旧链路逐箱领取；单箱业务拒绝不阻断其余箱，CODE_NOT_SENT 立即停止本轮。
+ * 旧链路逐箱领取；单箱捕获失败只跳过该箱，业务拒绝不阻断其余箱，网络瞬态 CODE_NOT_SENT 立即停止本轮。
  * @param {number[]} snapshot 发包前可领 boxId
  * @returns {Promise<{ok:boolean,claimed:number,code:number,reason?:string,rejected:boolean}>}
  */
@@ -395,10 +439,16 @@ async function claimBoxesSingle(snapshot) {
   if (!net) return { ok: false, claimed: 0, code: CODE_NOT_SENT, rejected: false };
   var claimed = 0;
   var rejected = false;
+  var missed = 0;
   for (var i = 0; i < snapshot.length; i++) {
     var boxId = snapshot[i];
     var native = nativeBridge.prepareBox(boxId, false);
-    if (!native) return { ok: false, claimed: claimed, code: CODE_NOT_SENT, rejected: rejected };
+    if (!native) {
+      missed++;
+      log.debug('cmd 304 boxId=%d native capture unavailable; skip this box.', boxId);
+      continue;
+    }
+    captureOk('box');
     var ret = await net.sendGuarded(native.cmd, native.data, {
       protocol: native.protocol,
       nativeTarget: native.target,
@@ -439,6 +489,8 @@ async function claimBoxesSingle(snapshot) {
     boxOverrides.set(boxId, status);
     claimed++;
   }
+  if (missed && !claimed)
+    return { ok: false, claimed: 0, code: CODE_CAPTURE_MISS, rejected: rejected };
   return { ok: true, claimed: claimed, code: 0, rejected: rejected };
 }
 
@@ -472,6 +524,11 @@ async function cycleRun() {
       return pausedAfterTask ? 0 : RESCAN_MS;
     }
     if (!taskRet.ok) {
+      if (taskRet.code === CODE_CAPTURE_MISS) {
+        if (pausedAfterTask) return 0;
+        log.info('cmd 315 native capture unavailable; defer claim.');
+        return captureMissTick('tasks');
+      }
       if (taskRet.code === CODE_NOT_SENT) {
         if (pausedAfterTask) return 0;
         log.warn('cmd 315 transient (not sent/in-flight), retry soon.');
@@ -502,6 +559,11 @@ async function cycleRun() {
       return pausedAfterBoxes ? 0 : RESCAN_MS;
     }
     if (!boxRet.ok) {
+      if (boxRet.code === CODE_CAPTURE_MISS) {
+        if (pausedAfterBoxes) return 0;
+        log.info('daily-quest box native capture unavailable; defer claim.');
+        return captureMissTick('box');
+      }
       if (boxRet.code === CODE_NOT_SENT) {
         if (pausedAfterBoxes) return 0;
         log.warn('daily-quest box claim transient (not sent/in-flight), retry soon.');
@@ -565,6 +627,7 @@ function run(ctx) {
   readyTasks = new Map();
   boxOverrides = new Map();
   finishCountOverride = 0;
+  captureMissStreak = { tasks: 0, box: 0 };
   log.info('started.');
   cycle.kick();
 }
@@ -613,4 +676,5 @@ export function resetForTest() {
   readyTasks = new Map();
   boxOverrides = new Map();
   finishCountOverride = 0;
+  captureMissStreak = { tasks: 0, box: 0 };
 }

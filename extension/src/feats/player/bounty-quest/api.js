@@ -67,9 +67,31 @@ registerCaps({
   questNative: () => !!(questController() && rawNet() && mvcMsgs()),
 });
 
+/** @type {Set<string>} 已 warn 过的捕获失败原因；同因重复只留 debug，捕获成功后清空 */
+var captureWarned = new Set();
+
+/**
+ * 捕获失败告警去重：每个原因只 warn 一次，后续同因失败降为 debug。
+ * @param {string} key 去重键（方法名 + 失败类型）
+ * @param {string} fmt 日志模板
+ * @param {*} a
+ * @param {*} b
+ */
+function warnCaptureOnce(key, fmt, a, b) {
+  if (captureWarned.has(key)) {
+    log.debug(fmt, a, b);
+    return;
+  }
+  captureWarned.add(key);
+  log.warn(fmt, a, b);
+}
+
 /**
  * 捕获一次原生请求而禁止其真正上线。
- * 捕获期间同步替换 NET.send/sendPBV2，finally 必还原；不存在跨 await 的全局包装窗口。
+ * 捕获期间同步替换 NET.send/sendPBV2：读原函数、装桩、调用原生方法、还原全部包在同一
+ * try/finally 内，任一步抛错都不会把桩留在全局入口上。只吞下真正被接管的那一条请求，
+ * 其余（其他 cmd、重复的目标 cmd、回调缺失的漂移形态）原样透传给游戏原生实现，
+ * 避免反向破坏游戏自身领取路径。
  * @param {string} methodName QuestController 方法名
  * @param {Array<*>} args 方法参数
  * @param {number} expectedCmd 预期协议号
@@ -79,44 +101,58 @@ function captureNativeRequest(methodName, args, expectedCmd) {
   var controller = questController();
   var net = rawNet();
   if (!controller || !net || typeof controller[methodName] !== 'function') {
-    log.warn('native request capture %s unavailable; refuse direct fallback.', methodName);
+    warnCaptureOnce(
+      methodName + ':unavailable',
+      'native request capture %s unavailable; refuse direct fallback.',
+      methodName,
+    );
     return null;
   }
   var keys = ['send', 'sendPBV2'];
   var originals = {};
+  var installed = [];
   var captured = null;
-  for (var i = 0; i < keys.length; i++) {
-    var key = keys[i];
-    originals[key] = net[key];
-  }
-  keys.forEach(function (protocol) {
-    net[protocol] = function (cmd, data, target, callback) {
-      if (cmd === expectedCmd && typeof callback === 'function') {
-        captured = {
-          cmd: cmd,
-          data: data,
-          target: target,
-          callback: callback,
-          protocol: protocol,
-        };
-      }
-      return false; // 准备阶段绝不发包；统一交回 pocketcc.net
-    };
-  });
   try {
+    keys.forEach(function (protocol) {
+      originals[protocol] = net[protocol];
+      net[protocol] = function (cmd, data, target, callback) {
+        if (cmd === expectedCmd && typeof callback === 'function' && !captured) {
+          captured = {
+            cmd: cmd,
+            data: data,
+            target: target,
+            callback: callback,
+            protocol: protocol,
+          };
+          return false; // 只吞我们接管的那一条；实际发送交回 pocketcc.net
+        }
+        if (cmd === expectedCmd) {
+          log.debug(
+            'native capture %s saw non-capturable cmd %d; forward to native path.',
+            methodName,
+            expectedCmd,
+          );
+        }
+        return originals[protocol].apply(this, arguments);
+      };
+      installed.push(protocol);
+    });
     controller[methodName].apply(controller, args);
   } catch (e) {
     log.warn('native request capture %s failed: %s', methodName, e && e.message);
     captured = null;
   } finally {
-    for (var j = 0; j < keys.length; j++) net[keys[j]] = originals[keys[j]];
+    for (var i = 0; i < installed.length; i++) net[installed[i]] = originals[installed[i]];
   }
   if (!captured) {
-    log.warn(
+    warnCaptureOnce(
+      methodName + ':miss:' + expectedCmd,
       'native request capture %s missed cmd %d; refuse direct fallback.',
       methodName,
       expectedCmd,
     );
+  } else {
+    captureWarned.clear();
   }
   return captured;
 }
