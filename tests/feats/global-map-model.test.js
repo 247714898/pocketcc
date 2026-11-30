@@ -7,6 +7,8 @@ import {
   int64String,
   decodeShipStartMs,
   isIncomingLocalShip,
+  pickShipEntries,
+  estimateShipRounds,
 } from '../../extension/src/feats/system/map/ship-model.js';
 import {
   normalizeSubs,
@@ -1045,17 +1047,14 @@ test('901 不再推送的夺宝船按最后更新时间老化，不从列表与�
   assert.match(drop, /markEntitiesDirty\(\)/);
 });
 
-test('夺宝列表不再展示轮次，轮次推算代码与 21379 订阅已移除', () => {
+test('夺宝列表轮次以 21380 进入时刻为主锚点，旧 t0 模型与 21379 订阅不回归', () => {
   const read = (name) =>
     readFileSync(new URL(`../../extension/src/feats/system/map/${name}`, import.meta.url), 'utf8');
   const overlay = read('map-overlay.js');
   const model = read('ship-model.js');
   const globalMap = read('global-map.js');
   const intel = read('map-intel.js');
-  assert.equal(overlay.includes('roundMid'), false);
-  assert.equal(overlay.includes('roundText'), false);
-  assert.equal(overlay.includes('pcg-round'), false);
-  assert.equal(overlay.includes('回合'), false);
+  // 旧 t0-only 轮次模型（无进入账本）不得回归；21379 仍不订阅。
   for (const name of [
     'estimateRoundRange',
     'deriveFieldDurationSeconds',
@@ -1069,4 +1068,83 @@ test('夺宝列表不再展示轮次，轮次推算代码与 21379 订阅已移�
   assert.equal(globalMap.includes('ctx.on.push(21379'), false);
   assert.equal(intel.includes('applyRewardPush'), false);
   assert.equal(intel.includes('fieldDurationPrior'), false);
+  // 新模型：轮次列在人数列之后，单元格带秒级重算标记，进入账本挂在 21380 推送。
+  const membersIdx = overlay.indexOf("label: '人数'");
+  const roundIdx = overlay.indexOf("label: '轮次'");
+  assert.ok(membersIdx >= 0 && roundIdx > membersIdx);
+  assert.match(overlay, /data-shipround/);
+  assert.match(model, /export function pickShipEntries/);
+  assert.match(model, /export function estimateShipRounds/);
+  assert.match(globalMap, /var shipEntryLedger = new Map\(\)/);
+  assert.match(globalMap, /recordShipEntry\(sid, ts\)/);
+  // 同 sid 多候选不得只取最近：多候选并列展示多个预估轮次。
+  assert.match(globalMap, /row\.entryTsList = pickShipEntries\(entries, /);
+  assert.match(overlay, /estimateShipRounds\(\s*\{\s*entryTsList: it\.entryTsList/);
+  assert.match(overlay, /roundCellTip\(ests\)/);
+  // 139 行军 marchId 与 133 飞船同源：901 应答入账 + 行绑定到达时刻（秒级锚点）。
+  assert.match(globalMap, /var march139Ledger = new Map\(\)/);
+  assert.match(globalMap, /function ingestMarchList\(data\)/);
+  assert.match(globalMap, /ingestMarchList\(ev && ev\.data\)/);
+  assert.match(globalMap, /row\.arriveTs =/);
+  assert.match(overlay, /data-arrive="\$\{Number\(it\.arriveTs\) \|\| 0\}"/);
+});
+
+test('pickShipEntries 只认 t0 之后 10 分钟内的 21380，返回全部候选升序', () => {
+  const t0 = 1792000000000;
+  assert.deepEqual(pickShipEntries(undefined, t0), []);
+  assert.deepEqual(pickShipEntries([], t0), []);
+  // 船创建前不可能进入本区
+  assert.deepEqual(pickShipEntries([t0 - 5000], t0), []);
+  assert.deepEqual(pickShipEntries([t0 + 30000], t0), [t0 + 30000]);
+  // 同 sid 多候选全部保留（可能多艘同服飞船），升序交给界面并列展示
+  assert.deepEqual(pickShipEntries([t0 + 90000, t0 + 30000], t0), [t0 + 30000, t0 + 90000]);
+  // 超 10 分钟窗：不是这艘船的进入事件
+  assert.deepEqual(pickShipEntries([t0 + 601000], t0), []);
+  // 无 t0 不绑定
+  assert.deepEqual(pickShipEntries([t0 + 1000], 0), []);
+  // 同一时刻重推只留一条
+  assert.deepEqual(pickShipEntries([t0 + 1000, t0 + 1000], t0), [t0 + 1000]);
+});
+
+test('estimateShipRounds 以进入+40s 为首轮，38/50/61s 输出区间并夹到 1~10', () => {
+  const base = 1792000000000;
+  const r1 = base + 40000;
+  // 首轮开始前夹到 1
+  let ests = estimateShipRounds({ entryTsList: [base] }, r1 - 10000);
+  assert.equal(ests.length, 1);
+  assert.equal(ests[0].src, 'entry');
+  assert.deepEqual([ests[0].r, ests[0].lo, ests[0].hi], [1, 1, 1]);
+  // 首轮开始后 100s：中位 3 轮，慢节奏 2 轮，快节奏 3 轮；entry 优先于 t0
+  ests = estimateShipRounds({ entryTsList: [base], t0: base - 49000 }, r1 + 100000);
+  assert.equal(ests[0].src, 'entry');
+  assert.deepEqual([ests[0].r, ests[0].lo, ests[0].hi], [3, 2, 3]);
+  // 无 21380 绑定时按 t0+90s 粗估
+  ests = estimateShipRounds({ t0: base }, base + 90000 + 50000);
+  assert.equal(ests[0].src, 'snow');
+  assert.equal(ests[0].r, 2);
+  // 139 到达时刻最优先：多 entry 候选也压成一条
+  ests = estimateShipRounds(
+    { arriveTs: base, entryTsList: [base - 50000, base - 90000], t0: base - 100000 },
+    base + 2000,
+  );
+  assert.equal(ests.length, 1);
+  assert.equal(ests[0].src, 'arrive');
+  // 夹到 10 轮上限
+  ests = estimateShipRounds({ entryTsList: [base] }, base + 600000);
+  assert.equal(ests[0].r, 10);
+  // 无任何时间锚点
+  assert.deepEqual(estimateShipRounds({}, base), []);
+});
+
+test('estimateShipRounds 多候选各出一条预估（同 sid 多船歧义并行展示）', () => {
+  const base = 1792000000000;
+  const r1a = base + 30000 + 40000;
+  const r1b = base + 200000 + 40000;
+  const ests = estimateShipRounds({ entryTsList: [base + 30000, base + 200000] }, r1b + 100000);
+  assert.equal(ests.length, 2);
+  assert.equal(ests[0].src, 'entry');
+  assert.equal(ests[0].r1, r1a);
+  assert.equal(ests[1].r1, r1b);
+  // 早候选轮次更高（进入更早 → 轮次更老）
+  assert.ok(ests[0].r >= ests[1].r);
 });

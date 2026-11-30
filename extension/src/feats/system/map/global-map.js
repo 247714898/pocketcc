@@ -32,7 +32,12 @@ import { getTerrainBase } from './terrain.js';
 import * as scanner from './scanner.js';
 import { DEFAULTS, FILTER_TREE, SCAN_GRID, normalizeSubs, isSoloEnemy } from './map-meta.js';
 import { MapIntel } from './map-intel.js';
-import { TREASURE_SHIP_POINT_TYPE, decodeShipStartMs } from './ship-model.js';
+import {
+  TREASURE_SHIP_POINT_TYPE,
+  decodeShipStartMs,
+  pickShipEntries,
+  int64String,
+} from './ship-model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=GLOBALMAP） */
 const log = createLog('GLOBALMAP');
@@ -42,6 +47,12 @@ const GEOM_KEY = 'pocketcc.map.geom';
 
 /** 夺宝船在 901 快照里消失超该时长即移出列表（活动结束的残留点位不再展示/查询）。 */
 const SHIP_STALE_MS = 5 * 60 * 1000;
+
+/** 21380 进入账本保留时长：覆盖 t0→进入 max 442s + 往返余量。 */
+const SHIP_ENTRY_TTL_MS = 10 * 60 * 1000;
+
+/** 139 行军账本保留时长：覆盖单船全生命周期（实测 9~13 分钟）。 */
+const MARCH139_TTL_MS = 15 * 60 * 1000;
 
 /** @type {object|null} reactor 上下文 */
 var ctxRef = null;
@@ -53,6 +64,10 @@ var installed = false;
 var cfg = Object.assign({}, DEFAULTS, { subs: DEFAULTS.subs.slice() });
 /** @type {number} 当前视角桶服号（0=未知） */
 var lastVk = 0;
+/** @type {Map<number, number[]>} 21380 进入账本：来源服 sid → 进入本区的接收时刻（ms，活动期内滚动）。 */
+var shipEntryLedger = new Map();
+/** @type {Map<string,{arriveMs:number,seenMs:number}>} 139 行军账本：marchId → 到达宝藏点时刻（与 133 飞船 marchId 同源）。 */
+var march139Ledger = new Map();
 /** @type {?number} 可见期视角轮询定时器（ctx 托管句柄；兜底：SERVER_VIEW_CHANGE 常量取不到/事件漏收） */
 var pollTimer = null;
 /** @type {?number} 护盾过滤激活期的实体重建定时器（ctx 托管句柄；每分钟重判跨档） */
@@ -329,6 +344,64 @@ function shipDeployment(id, name, march) {
   };
 }
 
+/**
+ * 把两个时间账本绑定到行：139 行军 marchId 与 133 飞船同源，但外来船仅约 1/3 有条目、其中约 1/9 带有效
+ * marchArrive（零值条目视为未下发，回退 21380）；21380 账本用雪花 t0 过滤出全部候选进入时刻
+ * （同 sid 15 分钟内可能有多艘，候选 >1 条由界面并列展示多个预估）。
+ * 每次发布前重算（推送晚于建行）。
+ * @param {object} row shipRow 产物（需已带 id/departAt/fSid）
+ */
+function applyShipEntry(row) {
+  const hit = row.id ? march139Ledger.get(String(row.id)) : null;
+  row.arriveTs = hit && Date.now() - hit.seenMs <= MARCH139_TTL_MS ? Number(hit.arriveMs) || 0 : 0;
+  const sid = Number(row.fSid) || 0;
+  const entries = sid ? shipEntryLedger.get(sid) : null;
+  row.entryTsList = pickShipEntries(entries, Number(row.departAt) || 0);
+}
+
+/**
+ * 从 901 应答收集 marchType=139 的到达时刻。marchId 与 133 飞船 extData.marchId 同源（本服船 42/43 带全量时间；
+ * 外来船实测 12/35 有条目、仅 4/35 带有效 marchArrive）——零值条目跳过，船只自动回退 21380 账本。
+ * 扫描小块的 marchList 可能为空，故只增不清，按 seenMs 老化。
+ * @param {*} data 901 应答业务体
+ */
+function ingestMarchList(data) {
+  const list = data && Array.isArray(data.marchList) ? data.marchList : null;
+  if (!list || !list.length) return;
+  const now = Date.now();
+  for (const m of list) {
+    if (!m || Number(m.marchType) !== 139) continue;
+    const id = int64String(m.marchId);
+    const arrive = Number(m.marchArrive) || 0;
+    if (!id || !arrive) continue;
+    march139Ledger.set(id, { arriveMs: arrive * 1000, seenMs: now });
+  }
+  for (const [id, v] of march139Ledger) {
+    if (now - v.seenMs > MARCH139_TTL_MS) march139Ledger.delete(id);
+  }
+}
+
+/**
+ * 记一条 21380 进入事件（同 sid 允许多条，滚动过期）；返回是否首次记录。
+ * @param {number} sid 来源服
+ * @param {number} ts 接收时刻（ms）
+ */
+function recordShipEntry(sid, ts) {
+  const key = Number(sid) || 0;
+  const at = Number(ts) || Date.now();
+  if (!key) return false;
+  let list = shipEntryLedger.get(key);
+  if (!list) {
+    list = [];
+    shipEntryLedger.set(key, list);
+  }
+  if (list.length && list[list.length - 1] === at) return false;
+  list.push(at);
+  const floor = at - SHIP_ENTRY_TTL_MS;
+  while (list.length && list[0] < floor) list.shift();
+  return true;
+}
+
 function shipRow(e, env) {
   const ext = e.ext || {};
   const fromSid = Number(ext.fSid) || 0;
@@ -349,6 +422,8 @@ function shipRow(e, env) {
     membersKnown: extMarchSize > 0,
     maxMembers: 5,
     departAt: startMs,
+    entryTsList: [],
+    arriveTs: 0,
     deployments: [],
     troopsTotal: 0,
     cx: e.cellX,
@@ -360,6 +435,7 @@ function shipRow(e, env) {
     hideEndMs: ext.hideEndTime ? ext.hideEndTime * 1000 : 0,
     ts: e.ts || 0,
   };
+  applyShipEntry(row);
   applyShipDetail(row);
   return row;
 }
@@ -406,6 +482,7 @@ function publishList(env) {
       listShips.delete(key);
       continue;
     }
+    applyShipEntry(row);
     applyShipDetail(row);
     ships.push(row);
   }
@@ -873,6 +950,8 @@ function run(ctx) {
     if (scanReqLog.length > 64) scanReqLog.shift();
   });
   ctx.on.resp(CMD_GET_WORLD_INFO, (ev) => {
+    // 139 行军先入账：扫描块应答也要收（与 isScanResponse 归并路径互补），命中即秒级到达时刻。
+    ingestMarchList(ev && ev.data);
     // 扫描请求由 scanner 的 sendGuarded 回调统一归并；此处再吃一次会重复解析/提取扩展并刷新整表。
     if (isScanResponse(ev)) return;
     const vk = lastVk || targetVk();
@@ -882,8 +961,16 @@ function run(ctx) {
       overlay.view.markEntitiesDirty();
     refreshListThrottled();
   });
-  ctx.on.push(21380, () => {
-    // 推送只提示，不自动发 901；用户点击「开始扫描」后主动采集。
+  ctx.on.push(21380, (ev) => {
+    // 进入事件记入账本（轮次锚点）；推送只提示不自动发 901，用户点「开始扫描」再主动采集。
+    const sid =
+      Number(ev && ev.data && ev.data.crossTreasureCrossIn && ev.data.crossTreasureCrossIn.sid) ||
+      0;
+    const ts = Number(ev && ev.ts) || Date.now();
+    if (recordShipEntry(sid, ts)) {
+      for (const row of listShips.values()) applyShipEntry(row);
+      refreshListThrottled();
+    }
     if (overlay && activeTab === 'ship') {
       overlay.toast('检测到新的夺宝飞船汇入，请点击「开始扫描」更新');
     }
@@ -900,6 +987,8 @@ function pause() {
   stopShieldTimer();
   cancelListRefresh();
   scanReqLog.length = 0;
+  shipEntryLedger = new Map();
+  march139Ledger = new Map();
   if (intel) intel.reset();
 }
 

@@ -19,7 +19,7 @@ import { esc as utilEsc } from '../../../core/util.js';
 import { MapView } from './render.js';
 import { SERVER, fmtLargeNum, CITY_POINT_TYPE } from '../../../core/map.js';
 import { FILTER_TREE, SUB_MAP } from './map-meta.js';
-import { TREASURE_SHIP_POINT_TYPE } from './ship-model.js';
+import { TREASURE_SHIP_POINT_TYPE, estimateShipRounds, ENTRY_TO_R1_MS } from './ship-model.js';
 import { OverlayShell, clampGeom as overlayClamp } from '../../../core/overlay.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=MAPOVERLAY） */
@@ -71,7 +71,7 @@ const SHIP_COLS = [
   { key: 'name', label: '飞船名称', width: 390, type: 'text' },
   { key: 'troopsTotal', label: '队伍总兵力', width: 130, type: 'number', align: 'right' },
   { key: 'members', label: '人数', width: 100, type: 'number', align: 'right' },
-  { key: 'departAt', label: '出发时长', width: 140, type: 'number', align: 'right' },
+  { key: 'round', label: '轮次', width: 116, type: 'number', align: 'right' },
   { key: 'coord', label: '定位', width: 150, type: 'text', align: 'right' },
 ];
 const COLS = { player: PLAYER_COLS, ship: SHIP_COLS };
@@ -362,6 +362,8 @@ const CSS = `
   .pcg-trow:hover{border-color:#355071;background:#17273c;}
   .pcg-trow.on{border-color:rgba(98,168,255,.55);background:rgba(98,168,255,.1);}
   .pcg-td.name{overflow:hidden;}
+  .pcg-round{color:var(--gold);font-weight:600;font-variant-numeric:tabular-nums;}
+  .pcg-round.est{color:var(--text-3);font-weight:400;}
   .pcg-namecell{display:flex;align-items:center;gap:8px;min-width:0;}
   .pcg-avatar,.pcg-ship-icon{display:grid;width:30px;height:30px;flex:0 0 30px;place-items:center;border-radius:8px;font-size:12px;font-weight:700;}
   .pcg-avatar{color:var(--blue);background:var(--blue-bg);}
@@ -375,6 +377,8 @@ const CSS = `
   .pcg-level{display:inline-block;flex:0 0 auto;margin-left:0;padding:0 4px;border-radius:4px;color:var(--blue);background:var(--blue-bg);font-size:9px;font-weight:500;vertical-align:1px;}
   .pcg-uid{color:var(--text-3);}
   .pcg-sub{margin-top:2px;color:var(--text-3);font-size:10px;}
+  .pcg-sub span{display:inline-block;margin-right:10px;white-space:nowrap;}
+  .pcg-ship-namewrap{display:flex;flex-direction:column;gap:1px;}
   .pcg-badge{display:inline-flex;min-height:20px;align-items:center;justify-content:center;padding:2px 7px;border-radius:999px;font-size:10px;font-variant-numeric:tabular-nums;}
   .pcg-badge.success{color:var(--green);background:var(--green-bg);}
   .pcg-badge.warning{color:var(--warning);background:var(--warning-bg);}
@@ -424,14 +428,44 @@ export function formatTroops(value) {
   return fmtLargeNum(value);
 }
 
-/** 出发经过时长：12分18秒；不足一分显示秒。 */
-function formatElapsed(startMs, nowMs) {
-  const sec = Math.max(0, Math.floor(((nowMs || Date.now()) - Number(startMs || 0)) / 1000));
-  if (sec < 60) return sec + '秒';
-  const min = Math.floor(sec / 60);
-  if (min < 60) return min + '分' + String(sec % 60).padStart(2, '0') + '秒';
-  const hour = Math.floor(min / 60);
-  return hour + '时' + String(min % 60).padStart(2, '0') + '分';
+/**
+ * 轮次单元格文案：区间 3~4（快/慢节奏）；雪花粗估加 ≈ 前缀；无锚点 —。
+ * 候选 >1 条（同 sid 多船歧义）并列展示：`3~5 / 7~9`（>2 取首尾并加 …）。
+ * @param {Array<{r:number,lo:number,hi:number,src:string}>} ests
+ */
+function roundCellText(ests) {
+  if (!ests || !ests.length) return '—';
+  const seg = (e) => (e.lo === e.hi ? String(e.r) : e.lo + '~' + e.hi);
+  const picked = ests.length > 2 ? [ests[0], ests[ests.length - 1]] : ests;
+  const body = picked.map(seg).join(' / ') + (ests.length > 2 ? ' …' : '');
+  return ests[0].src === 'snow' ? '≈' + body : body;
+}
+
+/** 轮次依据说明（hover）：锚点时刻 + 首轮推算；多候选时逐条列出并注明歧义。 */
+function roundCellTip(ests) {
+  if (!ests || !ests.length) return '无创建时间/进入推送，无法推算轮次';
+  const at = (ms) => new Date(ms).toLocaleTimeString('zh-CN', { hour12: false });
+  const lines = ests.map((e) => {
+    if (e.src === 'arrive') {
+      return '行军到达（139）· 首轮开始 ' + at(e.r1) + ' · 按每轮 38~61s 推算';
+    }
+    if (e.src === 'entry') {
+      return (
+        '进入本区推送 ' +
+        at(e.r1 - ENTRY_TO_R1_MS) +
+        ' · 首轮开始 ' +
+        at(e.r1) +
+        ' · 按每轮 38~61s 推算'
+      );
+    }
+    return '无进入推送，按创建时间粗估首轮 ' + at(e.r1) + '（组建约 90s）';
+  });
+  if (ests.length > 1) {
+    lines.unshift(
+      '同来源服存在 ' + ests.length + ' 条进入推送，无法确定归属（可能多艘同服飞船），各候选预估：',
+    );
+  }
+  return lines.join('\n');
 }
 
 // 视口内几何钳制算法已上收 core/overlay.js（单一真相）；此处按本浮窗尺寸下限绑定为局部便捷名，保留既有调用点不变。
@@ -506,7 +540,7 @@ export class MapOverlay extends OverlayShell {
     /** @type {Object<string,{keys:Array<{key:string,dir:number}>}>} 每页组合排序键（首键为主排序） */
     this._sort = {
       player: { keys: [{ key: 'name', dir: 1 }] },
-      ship: { keys: [{ key: 'departAt', dir: -1 }] },
+      ship: { keys: [{ key: 'round', dir: -1 }] },
     };
     this._widths = {
       player: Object.assign({}, DEFAULT_WIDTHS.player),
@@ -920,6 +954,19 @@ export class MapOverlay extends OverlayShell {
   /** 单列比较：坐标按 gx/gy，文本按中文数字序，数值直减；null 降级为 0/空串 */
   _compareBy(a, b, key, dir) {
     if (key === 'coord') return (a.gx - b.gx || a.gy - b.gy) * dir;
+    if (key === 'round') {
+      const ea = estimateShipRounds({
+        entryTsList: a.entryTsList,
+        t0: a.departAt,
+        arriveTs: a.arriveTs,
+      });
+      const eb = estimateShipRounds({
+        entryTsList: b.entryTsList,
+        t0: b.departAt,
+        arriveTs: b.arriveTs,
+      });
+      return (((ea[0] && ea[0].r) || 0) - ((eb[0] && eb[0].r) || 0)) * dir;
+    }
     const numeric = key === 'shieldEnd' || key === 'level';
     let av = a[key],
       bv = b[key];
@@ -1143,7 +1190,7 @@ export class MapOverlay extends OverlayShell {
                   .join('')
               : '';
             text =
-              `<span class="pcg-namecell">${toggle}<span class="pcg-ship-icon">◇</span><span class="pcg-namewrap">` +
+              `<span class="pcg-namecell">${toggle}<span class="pcg-ship-icon">◇</span><span class="pcg-namewrap pcg-ship-namewrap">` +
               `<span class="pcg-name" title="${esc(it.name || '')}">${esc(it.name || '未知飞船')}</span>` +
               (sub ? `<span class="pcg-sub">${sub}</span>` : '') +
               `</span></span>`;
@@ -1156,9 +1203,16 @@ export class MapOverlay extends OverlayShell {
               it.membersKnown === false
                 ? `<span class="pcg-uid" title="正在获取飞船人数">— / ${esc(it.maxMembers || 5)}</span>`
                 : esc(it.members) + ' / ' + esc(it.maxMembers || 5);
-          else if (c.key === 'departAt')
-            text = `<span data-depart="${it.departAt}">${esc(formatElapsed(it.departAt, Date.now()))}</span>`;
-          else if (c.key === 'coord')
+          else if (c.key === 'round') {
+            const ests = estimateShipRounds(
+              { entryTsList: it.entryTsList, t0: it.departAt, arriveTs: it.arriveTs },
+              Date.now(),
+            );
+            text =
+              `<span class="pcg-round${ests.length && ests[0].src === 'snow' ? ' est' : ''}"` +
+              ` data-shipround data-entry="${(it.entryTsList || []).join(',')}" data-t0="${Number(it.departAt) || 0}" data-arrive="${Number(it.arriveTs) || 0}"` +
+              ` title="${esc(roundCellTip(ests))}">${esc(roundCellText(ests))}</span>`;
+          } else if (c.key === 'coord')
             text = `<button class="pcg-coord" type="button" data-coord="${index}" title="点击定位">${COORD_ICON}${esc(coordText(it))}</button>`;
         }
         return `<div class="pcg-td${cls}"${extra}>${text}</div>`;
@@ -1171,8 +1225,19 @@ export class MapOverlay extends OverlayShell {
     const now = Date.now();
     const pane = this._win.querySelector('#pcg-pane-' + this._tab);
     if (!pane) return;
-    pane.querySelectorAll('[data-depart]').forEach((el) => {
-      el.textContent = formatElapsed(Number(el.dataset.depart), now);
+    pane.querySelectorAll('[data-shipround]').forEach((el) => {
+      const ests = estimateShipRounds(
+        {
+          entryTsList: String(el.dataset.entry || '')
+            .split(',')
+            .filter(Boolean)
+            .map(Number),
+          t0: Number(el.dataset.t0) || 0,
+          arriveTs: Number(el.dataset.arrive) || 0,
+        },
+        now,
+      );
+      el.textContent = roundCellText(ests);
     });
     pane.querySelectorAll('[data-shield]').forEach((el) => {
       const end = Number(el.dataset.shield);
