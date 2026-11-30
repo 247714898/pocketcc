@@ -27,6 +27,7 @@ const { Battle } = await import('../../extension/src/core/battle.js');
 const { battlePreset } = await import('../../extension/src/core/game-api.js');
 const { game } = await import('../../extension/src/core/game.js');
 const { reprobe } = await import('../../extension/src/core/acl-engine.js');
+const { secretRealm } = await import('../../extension/src/feats/activity/secret-realm/api.js');
 
 const P = Object.freeze({
   info: 9475,
@@ -93,7 +94,7 @@ function mkRig(over = {}) {
   let alive = over.alive !== false;
   const env = {
     alive: () => alive,
-    teamActive: () => true,
+    teamActive: over.teamActive || (() => true),
     secret: {
       teamProtocols: () => over.protocols || P,
       teamContext: () => context,
@@ -480,6 +481,16 @@ test('已在队伍不重新 create/apply；队长切队员模式亦不越权申�
   assert.equal(cmds(rig, P.march).length, 0);
 });
 
+test('teamActive=false（秘境战场内）不查 info/不写包；离开战场恢复', async (t) => {
+  let active = false;
+  const rig = await boot(t, { teamActive: () => active });
+  await rig.step(6000);
+  assert.equal(rig.sent.length, 0, '战场内队伍已定型：info/建队/审批/派兵全部空转');
+  active = true;
+  await rig.wake();
+  assert.equal(cmds(rig, P.info).length, 1, '离开战场后首轮先读权威 info');
+});
+
 test('autoMarch 关闭时不发 9487，也不进入多槽重算', async (t) => {
   const { recalc } = stubBattlePresets(t);
   const rig = await boot(t, {
@@ -602,4 +613,61 @@ test('pause/stop 后迟到的 info/applyList 结果不再触发 create/approve �
   applyList.resolve({ ok: true, code: 0, data: { apply: [{ uid: long(MEMBER) }] } });
   await flush();
   assert.equal(cmds(stopped, P.approve).length, 0, 'stop 后迟到 applyList 不得审批');
+});
+
+// 真实 teamContext 门控契约：假 PabController 驱动，不经 teamContext stub。
+// 组队协议是 TES/V1 族（9475-9487），仅联盟秘境 type=1 且活动态 1~4 放行；普通秘境 type=0 走 85xx V0，不放行。
+test('teamContext：假 PabController 驱动真实门控，仅 type=1 且 state 1~4 放行', () => {
+  const realGameGet = game.get;
+  const myTeam = { id: long('7001'), uid: long(SELF), member: [] };
+  const fake = {
+    myTeam,
+    getV1RequestReplaceId: (id) => id,
+  };
+  let info = { type: 1, state: 3 };
+  Object.defineProperty(fake, 'baseActivityInfo', { get: () => info });
+  game.get = (name) => {
+    if (name === 'PabController') return { __esModule: true, default: { getInstance: () => fake } };
+    if (name === 'DataCenter') return { DATA: { UserData: { UID: long(SELF) } } };
+    return realGameGet ? realGameGet(name) : null;
+  };
+  reprobe('PabController');
+  try {
+    for (const row of [
+      { type: 1, state: 1, ok: true },
+      { type: 1, state: 4, ok: true },
+      { type: 1, state: 0, ok: false },
+      { type: 1, state: 5, ok: false },
+      { type: 0, state: 3, ok: false },
+      { type: 2, state: 2, ok: false },
+    ]) {
+      info = { type: row.type, state: row.state };
+      const tc = secretRealm.teamContext();
+      assert.equal(tc.ok, row.ok, `type=${row.type} state=${row.state}`);
+      assert.equal(secretRealm.activityState(), row.state, '面板可用性读同一份活动阶段');
+      assert.equal(tc.type, row.type);
+      assert.equal(tc.state, row.state);
+      // Int64 只经 String 比较：Long 桩的 toNumber 抛错，任何 Number 化都会炸
+      assert.equal(tc.selfUid, SELF);
+      assert.equal(tc.leaderUid, SELF);
+      assert.equal(tc.team, myTeam);
+    }
+
+    // subpack2 未接管（getInstance 返回 null）：静默不放行，不抛错
+    game.get = (name) =>
+      name === 'PabController'
+        ? { __esModule: true, default: { getInstance: () => null } }
+        : realGameGet
+          ? realGameGet(name)
+          : null;
+    reprobe('PabController');
+    const none = secretRealm.teamContext();
+    assert.equal(none.ok, false);
+    assert.equal(none.type, 0);
+    assert.equal(none.team, null);
+    assert.equal(secretRealm.activityState(), null, '实例未接管：无从判定，按放行处理');
+  } finally {
+    game.get = realGameGet;
+    reprobe('PabController');
+  }
 });
