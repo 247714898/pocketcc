@@ -498,6 +498,90 @@ export const secretRealm = {
     return out;
   },
   /**
+   * Int64/字符串 UID 的精确文本口径。禁止 Number()：14 位账号 ID 会丢精度。
+   * @param {*} uid protobuf Int64、字符串或普通数字
+   * @returns {string} 空值回空串
+   */
+  uidText(uid) {
+    if (uid == null) return '';
+    try {
+      return String(uid);
+    } catch (e) {
+      return '';
+    }
+  },
+  /**
+   * 当前活动协议号。请求号（含主通道 RequestId.PAB_TEAM_MARCH）均经
+   * PabController.getV1RequestReplaceId 按活动重映射；推送号取 NResponseIdV2。
+   * 任一符号漂移回 0，TeamEngine 因协议不齐而休眠，绝不硬编码跨活动发包。
+   * @returns {{create:number,info:number,teams:number,apply:number,applyList:number,approve:number,march:number,pushTeam:number,pushMember:number,pushApply:number}}
+   */
+  teamProtocols() {
+    var p = secretRealm.getPabController();
+    var out = {
+      create: 0,
+      info: 0,
+      teams: 0,
+      apply: 0,
+      applyList: 0,
+      approve: 0,
+      march: 0,
+      pushTeam: 0,
+      pushMember: 0,
+      pushApply: 0,
+    };
+    if (!p || typeof p.getV1RequestReplaceId !== 'function') return out;
+    var reqNames = {
+      create: 'ENIGMA_SECRET_TEAM_CREATE',
+      info: 'ENIGMA_SECRET_TEAM_INFO',
+      teams: 'ENIGMA_SECRET_TEAM_LIST2',
+      apply: 'ENIGMA_SECRET_TEAM_APPLY_OR_CANCEL',
+      applyList: 'ENIGMA_SECRET_TEAM_APPLY_LIST',
+      approve: 'ENIGMA_SECRET_TEAM_APPLY_OP',
+    };
+    try {
+      var v2 = ns(game.get('NRequestIdV2'));
+      Object.keys(reqNames).forEach(function (key) {
+        var logical = v2 && v2[reqNames[key]];
+        if (logical != null) out[key] = Number(p.getV1RequestReplaceId(logical)) || 0;
+      });
+      var req = ns(game.get('RequestId'));
+      var resp = ns(game.get('NResponseIdV2'));
+      if (req && req.PAB_TEAM_MARCH != null) {
+        out.march = Number(p.getV1RequestReplaceId(req.PAB_TEAM_MARCH)) || 0;
+      }
+      out.pushTeam = Number(resp && resp.ENIGMA_SECRET_TEAM_CHANGE) || 0;
+      out.pushMember = Number(resp && resp.ENIGMA_SECRET_TEAM_MEMBER_CHANGE) || 0;
+      out.pushApply = Number(resp && resp.ENIGMA_SECRET_TEAM_APPLY_CHANGE) || 0;
+    } catch (e) {
+      log.warn('team protocol resolve failed: %s', e && e.message);
+    }
+    return out;
+  },
+  /**
+   * 组队上下文只读快照。大厅与秘境图都可执行；仅普通秘境(type=0)且活动状态 1~4 开放，
+   * 不靠 PabController 实例存在放行（子包一旦加载，旧活动实例会长期留存）。
+   * myTeam 只读引用保留原始 Int64，供请求透传；selfUid/leaderUid 仅用于精确字符串比较。
+   * @returns {{ok:boolean,state:number,type:number,team:object|null,selfUid:string,leaderUid:string}}
+   */
+  teamContext() {
+    var p = secretRealm.getPabController();
+    var info = p && p.baseActivityInfo;
+    var state = Number(info && info.state) || 0;
+    var type = Number(info && info.type) || 0;
+    var team = (p && p.myTeam) || null;
+    var dc = game.get(SYM.modules.dataCenter);
+    var selfUid = dc && dc.DATA && dc.DATA.UserData && dc.DATA.UserData.UID;
+    return {
+      ok: !!(info && type === 0 && state >= 1 && state <= 4),
+      state: state,
+      type: type,
+      team: team,
+      selfUid: secretRealm.uidText(selfUid),
+      leaderUid: secretRealm.uidText(team && team.uid),
+    };
+  },
+  /**
    * 本人是否队长（游戏 `isTeamLeader(uid=true 口径)`：`String(UserData.UID) === roomBaseInfo.leaderUid`）。
    * 两个玩法都拿它当闸：① 上临时停泊平台（176）——verbatim `NWorldPabBossPlanePopup.refreshUI` 里
    *   `marchBtn.active = isTeamLeader()`；② 攻打 BOSS（8521）——**UI 本身不查**（`NWorldPabBossPopup.refreshUI`
