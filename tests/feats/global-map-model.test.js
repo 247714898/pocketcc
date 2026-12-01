@@ -841,7 +841,7 @@ test('扫描只入库玩家城池与夺宝飞船，地图按当前页类型收�
   assert.match(overlay, /this\.view\.setPointTypes\(this\._pointTypesOf\(this\._tab\)\)/);
 });
 
-test('玩家表按联盟/名称/UID/等级/战力/兵力/护盾/坐标排列，表头带排序标记', () => {
+test('玩家表按昵称/等级/战力/兵力/坐标/联盟/护盾排列，表头带排序标记', () => {
   const overlay = readFileSync(
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
@@ -851,14 +851,13 @@ test('玩家表按联盟/名称/UID/等级/战力/兵力/护盾/坐标排列，�
     overlay.indexOf('const SHIP_COLS'),
   );
   const labels = [
-    '联盟名称',
-    '玩家名称',
-    'UID',
-    '玩家等级',
-    '基地战力',
-    '基地兵力',
+    '玩家昵称',
+    '等级',
+    '战力',
+    '兵力',
+    '坐标',
+    '联盟',
     '护盾时间',
-    '坐标定位',
   ];
   let last = -1;
   for (const label of labels) {
@@ -866,6 +865,7 @@ test('玩家表按联盟/名称/UID/等级/战力/兵力/护盾/坐标排列，�
     assert.ok(at > last, `${label} 列缺失或顺序不对`);
     last = at;
   }
+  assert.equal(cols.includes(`label: 'UID'`), false);
   assert.match(overlay, /class="arrow\$\{active \? ' on' : ''\}"/);
   assert.match(overlay, /'⇅'/);
 });
@@ -892,7 +892,7 @@ test('最小缩放整图铺满显示区域：横向按视口宽度拉宽，缩�
   assert.doesNotMatch(render, /_minZoom/);
 });
 
-test('工具栏进度条常驻，独立状态角标已移除', () => {
+test('工具栏隐藏尺寸/地图操作/已存附注，保留扫描进度与状态按钮', () => {
   const overlay = readFileSync(
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
@@ -908,6 +908,52 @@ test('工具栏进度条常驻，独立状态角标已移除', () => {
   assert.doesNotMatch(overlay, /pcg-status/);
   assert.doesNotMatch(overlay, /setStatus\(/);
   assert.doesNotMatch(globalMap, /overlay\.setStatus/);
+  assert.doesNotMatch(overlay, /class="pcg-dim"/);
+  assert.doesNotMatch(overlay, /pcg-mapviewactions/);
+  assert.doesNotMatch(overlay, /class="pcg-btn act-fit"/);
+  assert.doesNotMatch(overlay, /class="pcg-btn act-zin"/);
+  assert.doesNotMatch(overlay, /class="pcg-btn act-zout"/);
+  assert.doesNotMatch(overlay, /class="pcg-btn act-grid"/);
+  assert.doesNotMatch(overlay, /note \? ' · ' \+ note/);
+});
+
+test('隐藏网格按钮后 Canvas 网格仍默认开启', () => {
+  const render = readFileSync(
+    new URL('../../extension/src/feats/system/map/render.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(render, /this\.showGrid = !\(opts && opts\.showGrid === false\)/);
+});
+
+test('缺少进度条 DOM 时 setProgress 仍刷新扫描状态与开始/停止按钮', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const scanning = [];
+  const overlay = {
+    _fill: null,
+    _progText: null,
+    _livePill: { textContent: '' },
+    _btnScan: { disabled: false },
+    _btnStop: { disabled: true },
+    view: { setScanning: (value) => scanning.push(value) },
+  };
+  MapOverlay.prototype.setProgress.call(
+    overlay,
+    { done: 2, total: 5, running: true },
+    '已存 9 点',
+  );
+  assert.equal(overlay._livePill.textContent, '扫描中');
+  assert.equal(overlay._btnScan.disabled, true);
+  assert.equal(overlay._btnStop.disabled, false);
+  assert.deepEqual(scanning, [true]);
+  MapOverlay.prototype.setProgress.call(
+    overlay,
+    { done: 5, total: 5, running: false },
+    '已存 9 点',
+  );
+  assert.equal(overlay._livePill.textContent, '已就绪');
+  assert.equal(overlay._btnScan.disabled, false);
+  assert.equal(overlay._btnStop.disabled, true);
+  assert.deepEqual(scanning, [true, false]);
 });
 
 test('列表筛选分组：等级 ≥N 与护盾三态独立生效，落单筛选项移除', () => {

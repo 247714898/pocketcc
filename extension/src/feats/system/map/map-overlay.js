@@ -17,7 +17,7 @@
 import { createLog } from '../../../core/log.js';
 import { esc as utilEsc } from '../../../core/util.js';
 import { MapView } from './render.js';
-import { SERVER, fmtLargeNum, CITY_POINT_TYPE } from '../../../core/map.js';
+import { fmtLargeNum, CITY_POINT_TYPE } from '../../../core/map.js';
 import { FILTER_TREE, SUB_MAP } from './map-meta.js';
 import { TREASURE_SHIP_POINT_TYPE, estimateShipRounds, ENTRY_TO_R1_MS } from './ship-model.js';
 import { OverlayShell, clampGeom as overlayClamp } from '../../../core/overlay.js';
@@ -88,14 +88,13 @@ const OWN_MODES = [
 
 /** A/B 表格列定义：宽度可拖拽/键盘调整，排序与渲染共用 key。 */
 const PLAYER_COLS = [
-  { key: 'alliance', label: '联盟名称', width: 140, type: 'text' },
-  { key: 'name', label: '玩家名称', width: 180, type: 'text' },
-  { key: 'id', label: 'UID', width: 120, type: 'text' },
-  { key: 'level', label: '玩家等级', width: 80, type: 'number', align: 'right' },
-  { key: 'basePower', label: '基地战力', width: 110, type: 'number', align: 'right' },
-  { key: 'baseTroops', label: '基地兵力', width: 110, type: 'number', align: 'right' },
-  { key: 'shieldEnd', label: '护盾时间', width: 130, type: 'number', align: 'right' },
-  { key: 'coord', label: '坐标定位', width: 150, type: 'text', align: 'right' },
+  { key: 'name', label: '玩家昵称', width: 220, type: 'text' },
+  { key: 'level', label: '等级', width: 70, type: 'number', align: 'right' },
+  { key: 'basePower', label: '战力', width: 130, type: 'number', align: 'right' },
+  { key: 'baseTroops', label: '兵力', width: 130, type: 'number', align: 'right' },
+  { key: 'coord', label: '坐标', width: 150, type: 'text', align: 'right' },
+  { key: 'alliance', label: '联盟', width: 120, type: 'text' },
+  { key: 'shieldEnd', label: '护盾时间', width: 160, type: 'number', align: 'right' },
 ];
 const SHIP_COLS = [
   { key: 'name', label: '飞船名称', width: 390, type: 'text' },
@@ -286,7 +285,6 @@ const CSS = `
   .pcg-live{display:inline-flex;align-items:center;gap:5px;margin-left:0;padding:2px 8px;border-radius:999px;
     color:var(--green);background:var(--green-bg);font-size:10px;font-weight:600;vertical-align:2px;}
   .pcg-live::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor;}
-  .pcg-dim{margin-left:8px;color:var(--text-3);font-size:11px;font-variant-numeric:tabular-nums;}
   .pcg-srvbadge{display:inline-flex;align-items:center;margin-left:0;padding:2px 7px;border:1px solid rgba(242,198,109,.3);
     border-radius:7px;color:var(--gold);background:var(--gold-bg);font-size:10px;white-space:nowrap;}
   .pcg-srvbadge[hidden]{display:none;}
@@ -297,7 +295,7 @@ const CSS = `
   .pcg-close{width:26px;height:26px;border:1px solid var(--line);border-radius:7px;background:var(--panel-2);
     color:var(--text-2);font-size:12px;opacity:1;}
   .pcg-close:hover{color:var(--text);border-color:#3a5274;background:var(--panel-3);}
-  .pcg-mapactions,.pcg-mapviewactions{display:flex;align-items:center;gap:5px;margin:0 4px;}
+  .pcg-mapactions{display:flex;align-items:center;gap:5px;margin:0 4px;}
   .pcg-mapbtn{height:26px;padding:0 9px;border:1px solid var(--line);border-radius:7px;color:var(--text-2);
     background:var(--panel-2);font:inherit;font-size:10px;cursor:pointer;white-space:nowrap;}
   .pcg-mapbtn:hover{color:var(--text);border-color:#3a5274;background:var(--panel-3);}
@@ -305,9 +303,6 @@ const CSS = `
   .pcg-mapbtn.warn{border-color:rgba(242,179,94,.4);color:var(--warning);background:var(--warning-bg);}
   .pcg-mapbtn[hidden]{display:none;}
   .pcg-mapbtn[disabled]{opacity:.4;cursor:default;}
-  .pcg-mapviewactions .pcg-btn{height:26px;padding:0 8px;border-color:var(--line);border-radius:7px;
-    background:var(--panel-2);color:var(--text-2);font-size:10px;}
-  .pcg-mapviewactions .pcg-btn:hover{border-color:#3a5274;background:var(--panel-3);color:var(--text);}
   .pcg-prog{flex:1 1 240px;min-width:170px;color:var(--text-3);font-size:10px;}
     .pcg-track{height:9px;border-radius:999px;background:var(--panel-3);box-shadow:inset 0 0 0 1px var(--line);}
     .pcg-fill{background:linear-gradient(90deg,#3f8cff,#6fc0ff);}
@@ -418,7 +413,7 @@ const CSS = `
   .pcg-coord:hover{border-color:#3d5c84;background:#182a43;}
   .pcg-lempty{padding:24px 12px;color:var(--text-3);text-align:center;}
   @media (max-width:1050px){.pcg-list{margin:10px;}.pcg-pane{padding:11px;}.pcg-legend{display:none;}}
-  @media (max-width:900px){.pcg-dim{display:none;}.pcg-mapactions{margin-left:auto;}}
+  @media (max-width:900px){.pcg-mapactions{margin-left:auto;}}
   @media (max-width:760px){.pcg-legend{display:none;}.pcg-tools{flex-wrap:wrap;}.pcg-searchbox{flex-basis:100%;}}
   /* 竖屏手机（面板窄于 ~440px）：多列表格列宽按权重同缩，标签超出列宽时用省略号截断，不压邻居 */
   @media (max-width:560px){
@@ -659,17 +654,14 @@ export class MapOverlay extends OverlayShell {
         `<div class="pcg-titlebar" title="拖动移动窗口"><span class="pcg-grip">⠿</span><span class="pcg-title">世界地图</span>` +
         `<span class="pcg-tspacer"></span><button class="pcg-close" title="关闭" aria-label="关闭">✕</button></div>` +
         `<div class="pcg-toolbar" role="toolbar" aria-label="世界地图工具">` +
-        `<span class="pcg-live">已就绪</span><span class="pcg-dim">/ ${SERVER.gameXMax || 408} × ${SERVER.gameYMax || 952}</span>` +
+        `<span class="pcg-live">已就绪</span>` +
         `<span class="pcg-srvbadge" hidden></span>` +
         `<div class="pcg-legend"><span><i class="pcg-legend-dot"></i>玩家目标</span><span><i class="pcg-legend-dot gold"></i>夺宝飞船</span></div>` +
         `<span class="pcg-tspacer"></span>` +
         `<div class="pcg-mapactions"><button class="pcg-mapbtn primary act-scan">开始扫描</button>` +
         `<button class="pcg-mapbtn warn act-stop" disabled>停止扫描</button>` +
         `<button class="pcg-mapbtn act-clear" title="清空本区已扫点位">清空</button></div>` +
-        `<div class="pcg-mapviewactions"><button class="pcg-btn act-fit">复位</button>` +
-        `<button class="pcg-btn act-zin" title="放大" aria-label="放大">＋</button>` +
-        `<button class="pcg-btn act-zout" title="缩小" aria-label="缩小">－</button>` +
-        `<button class="pcg-btn act-grid" title="切换坐标网格" aria-pressed="true">网格</button></div>` +
+
         `<span class="pcg-prog"><span class="pcg-text">未扫描</span><span class="pcg-track"><span class="pcg-fill"></span></span></span>` +
         `</div></div>` +
         `<div hidden style="display:none">${legend}${shield}</div>` +
@@ -848,19 +840,21 @@ export class MapOverlay extends OverlayShell {
   }
 
   /**
-   * 更新扫描进度条与状态胶囊。
+   * 更新扫描进度条与状态胶囊，不再展示已存点位附注。
    * @param {{done:number,total:number,running:boolean}} p
-   * @param {string} [note] 覆盖度/新鲜度附注
+   * @param {string} [note] 兼容旧调用，刻意不呈现
    */
-  setProgress(p, note) {
-    if (!this._fill) return;
-    const ratio = p.total > 0 ? Math.min(1, p.done / p.total) : 0;
-    this._fill.style.width = (ratio * 100).toFixed(1) + '%';
-    if (p.running)
-      this._progText.textContent = `扫描 ${p.done}/${p.total}` + (note ? ' · ' + note : '');
-    else if (p.total > 0 && p.done >= p.total)
-      this._progText.textContent = `已完成 ${p.done}/${p.total}` + (note ? ' · ' + note : '');
-    else this._progText.textContent = note || '未扫描';
+  setProgress(p, _note) {
+    if (this._fill) {
+      const ratio = p.total > 0 ? Math.min(1, p.done / p.total) : 0;
+      this._fill.style.width = (ratio * 100).toFixed(1) + '%';
+      if (this._progText) {
+        if (p.running) this._progText.textContent = `扫描 ${p.done}/${p.total}`;
+        else if (p.total > 0 && p.done >= p.total)
+          this._progText.textContent = `已完成 ${p.done}/${p.total}`;
+        else this._progText.textContent = '未扫描';
+      }
+    }
     // 扫描态驱动雷达动画与状态胶囊。
     if (this.view) this.view.setScanning(p.running);
     if (this._livePill)
@@ -1351,25 +1345,12 @@ export class MapOverlay extends OverlayShell {
 
   // _applyGeom / _wireBlockGameEvents / _wireHead 已上收基类 OverlayShell（closeSel/barSel 经构造注入）。
 
-  /** 工具栏：扫描/停止/复位/缩放 */
+  /** 工具栏：扫描/停止/清空（地图复位与缩放控件已隐藏，网格保持默认开启） */
   _wireToolbar() {
     const actions = this._win.querySelector('.pcg-mapactions');
     if (actions) actions.addEventListener('pointerdown', (e) => e.stopPropagation());
     this._btnScan.addEventListener('click', () => this._notify('onStartScan'));
     this._btnStop.addEventListener('click', () => this._notify('onStopScan'));
-    this._win.querySelector('.act-fit').addEventListener('click', () => {
-      if (this.view) this.view.fit();
-    });
-    this._win.querySelector('.act-zin').addEventListener('click', () => {
-      if (this.view) this.view.zoomBy(1.3);
-    });
-    this._win.querySelector('.act-zout').addEventListener('click', () => {
-      if (this.view) this.view.zoomBy(1 / 1.3);
-    });
-    const gridBtn = this._win.querySelector('.act-grid');
-    gridBtn.addEventListener('click', () => {
-      if (this.view) gridBtn.setAttribute(ARIA_PRESSED, String(this.view.toggleGrid()));
-    });
     // 坐标列表改为常驻（_listOpen 恒 true），无「列表」开关按钮；业务层始终供数。
     // 高度已固定为「近」(viewLevel=1)，不再提供工具栏下拉（旧 .act-level 已移除）。
     // 清空：两步确认（首次点击变「确认清空?」并高亮，3s 内再点才真正触发），避免误删
