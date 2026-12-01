@@ -197,19 +197,19 @@ const MODE_PANE_ID = 'battle';
 
 /**
  * 战斗设置首项：战斗模式总开关卡片。
- * 战斗模式是全局面板态（不属 feat、不落盘、F8 与图标/门控同源同步），故只出一行开关 + 一行说明；
- * 暖色描边与功能开关区分语义：打开它代表全体玩法暂停，而不是多开一个玩法。
+ * 战斗模式是全局面板态（不属 feat、不落盘、F8 与图标/门控同源同步），卡片只出面开关；
+ * 语义说明（日常任务暂停、战斗功能保留）收进 title 悬停提示，不单占一行高度。
  * @returns {string}
  */
 function renderCombatCard() {
   return (
-    `<div class="pc-sec pc-modecard">` +
+    `<div class="pc-sec pc-modecard" title="开启后全部日常任务暂停，战斗功能保持运行；图标转红。快捷键 F8。">` +
     cardHead(
       '战斗模式',
       '<input type="checkbox" id="pc-combat" aria-label="战斗模式（F8）">',
       false,
     ) +
-    `<div class="pc-mode-hint">开启后全部玩法暂停执行，图标转红；快捷键 F8。</div></div>`
+    `</div>`
   );
 }
 

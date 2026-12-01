@@ -86,11 +86,13 @@ export const PANEL_CSS = `
     .pc-sub{margin-left:8px;font-size:11px;font-weight:400;opacity:.6;letter-spacing:1.5px;}
     /* 左右两栏：左 TAB，右内容。TAB 条外包 .pc-tabscroll，窄屏横滑时给两端箭头当定位容器 */
     .pc-tabs{display:flex;gap:12px;align-items:stretch;}
-    .pc-tabscroll{position:relative;flex:0 0 88px;min-width:0;}
+    .pc-tabscroll{position:relative;flex:0 0 96px;min-width:0;}
     .pc-tabbar{display:flex;flex-direction:column;gap:4px;
       border-right:1px solid rgba(255,255,255,.12);padding-right:10px;}
     .pc-tab{appearance:none;text-align:left;border:none;background:transparent;color:#e8eef7;
-      font:inherit;font-size:13px;padding:8px 10px;border-radius:8px;cursor:pointer;
+      font:inherit;font-size:13px;padding:8px 9px;border-radius:8px;cursor:pointer;
+      /* 纵向 TAB 不换行：「CQ26印石」在旧 88px 列里被挤成两行，96px 列 + 缩小左右内边距后单行放得下，超长标签省略号兜底 */
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
       transition:background .15s,color .15s;}
     @media (hover:hover){.pc-tab:hover{background:rgba(255,255,255,.08);}}
     .pc-tab.active{background:rgba(70,140,255,.24);color:#dbeaff;font-weight:600;}
@@ -98,7 +100,7 @@ export const PANEL_CSS = `
     .pc-tab:disabled{opacity:.4;cursor:not-allowed;}
     @media (hover:hover){.pc-tab:disabled:hover{background:transparent;}}
     .pc-tabpanes{flex:1;min-width:0;}
-    /* 竖屏手机（面板宽度被 100vw 收窄）：左 TAB 定宽 88px 不参与收缩，会把内容列挤到 ~235px，
+    /* 竖屏手机（面板宽度被 100vw 收窄）：左 TAB 定宽 96px 不参与收缩，会把内容列挤到 ~235px，
        卡内多列行溢出被裁，故窄屏把 TAB 条移到顶部单行横滑。两端用淡蓝小箭头提示哪边还有未露出的类别
        （6 个类别在 360px 屏上约露出一半，箭头是“还能滑”的显式线索，不占额外高度）。 */
     @media (max-width:560px){
@@ -124,6 +126,12 @@ export const PANEL_CSS = `
     .pc-pane::-webkit-scrollbar-track{background:transparent;}
     .pc-pane::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18);border-radius:4px;}
     .pc-pane[hidden]{display:none;}
+    /* 触屏/窄屏隐藏面板与内容区的滞动条：常驻的浅色滚动条在手机上很扎眼，触屏靠惯性滞动即可；
+       同时撤掉 scrollbar-gutter 的常驻槽位，把 8px 还给内容列。桌面（细指针）保持现状。 */
+    @media (pointer:coarse),(max-width:560px){
+      .pc-panel,.pc-pane{scrollbar-width:none;scrollbar-gutter:auto;}
+      .pc-panel::-webkit-scrollbar,.pc-pane::-webkit-scrollbar{display:none;}
+    }
     /* 卡片：组 / 功能共用外壳。 */
     .pc-sec{border:1px solid rgba(255,255,255,.12);border-radius:8px;margin:0 0 8px;overflow:hidden;}
     .pc-sec:last-child{margin-bottom:0;}
@@ -138,14 +146,13 @@ export const PANEL_CSS = `
     .pc-sec.open > .pc-sec-head .pc-chev{transform:rotate(90deg);}
     .pc-sec-title{flex:1;font-weight:600;font-size:13px;}
     /* 战斗设置首项：战斗模式总开关（全局面板态，不属 feat、不落盘）。暖色描边与功能卡区分语义：
-       打开它代表全体玩法暂停；勾选后底色加深，扫一眼就知道当前处于战斗态。 */
+       打开它代表日常任务暂停（战斗功能保留）；勾选后底色加深，扫一眼就知道当前处于战斗态。 */
     .pc-modecard{border-color:rgba(255,120,90,.30);}
     .pc-modecard > .pc-sec-head{background:rgba(255,90,60,.08);}
     @media (hover:hover){.pc-modecard > .pc-sec-head:hover{background:rgba(255,90,60,.14);}}
     .pc-modecard:has(input:checked){border-color:rgba(255,140,100,.60);}
     .pc-modecard:has(input:checked) > .pc-sec-head{background:rgba(255,90,60,.22);}
     .pc-modecard .pc-sec-title{color:#ffd0b8;}
-    .pc-mode-hint{padding:0 12px 9px;font-size:11.5px;line-height:1.5;color:#e6b7a6;}
     .pc-en,.pc-gen{width:16px;height:16px;cursor:pointer;flex:0 0 auto;}
     /* 当前跑不起来的功能（活动未开 / 场景不适用 / 战斗模式停用）：整卡置灰提示；
        纯视觉，不禁用控件——活动没开也能先启用、先把参数配好，开启后自动生效 */

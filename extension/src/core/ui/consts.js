@@ -15,7 +15,8 @@ export function iconSize() {
   const short = Math.min(window.innerWidth, window.innerHeight);
   return Math.max(ICON_MIN, Math.min(ICON_SIZE, Math.round(short * 0.08)));
 }
-/** @type {number} 面板宽度（px，定位时用于算左右边界）；左 TAB 栏固定 88px，余量给右侧内容列，避免长标签/数值区拥挤换行 */
-export const PANEL_W = 560;
+/** @type {number} 面板宽度（px，定位时用于算左右边界）；左 TAB 栏固定 96px，余量给右侧内容列。
+ * 窄视口仍由 CSS max-width:calc(100vw-16px) 收窄到贴边（手机约 100vw-16）。 */
+export const PANEL_W = 520;
 /** @type {string} 图标位置存储键（属 UID 命名空间） */
 export const POS_KEY = 'pocketcc.ui.iconPos';
