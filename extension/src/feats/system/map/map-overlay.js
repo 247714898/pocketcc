@@ -32,7 +32,7 @@ const ARIA_PRESSED = 'aria-pressed';
 const COORD_ICON =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21s7-6.1 7-12a7 7 0 1 0-14 0c0 5.9 7 12 7 12Z"/><circle cx="12" cy="9" r="2.4"/></svg>';
 
-/** @type {number} 最小宽/高（px） */
+/** @type {number} 最小宽/高（px，桌面设计下限；视口更小时按视口收敛，见 minSizeOfViewport） */
 const MIN_W = 820;
 const MIN_H = 680;
 /** @type {number} 默认宽/高（px，地图需要空间，给得比聊天窗大） */
@@ -46,6 +46,36 @@ const MIN_LIST_H = 250;
 const BODY_CHROME_H = SPLITTER_H + 14 + 14 * 2 + 2;
 /** @type {number} 默认地图区域占可用高度的比例 */
 const DEFAULT_MAP_RATIO = 0.58;
+/** @type {number} 浮窗与视口边缘的最小留白（px，双端各 8） */
+const VIEWPORT_GAP = 16;
+/** @type {number} 视口收敛后的尺寸下限地板（px）：窗口再小也要保持可用的最小操作尺寸 */
+const MIN_FLOOR = 240;
+
+/**
+ * 视口内的尺寸下限：竖屏手机视口（~390px）小于 820×680 设计下限，若仍按设计值钳制，
+ * 面板会被强制撑到 820px 宽顶出屏幕右侧（地图/表格被裁）。下限收敛为「视口 − 16px」；
+ * 桌面视口足够时与设计下限一致，行为不变。
+ * @returns {{w:number,h:number}}
+ */
+function minSizeOfViewport() {
+  return {
+    w: Math.min(MIN_W, Math.max(MIN_FLOOR, window.innerWidth - VIEWPORT_GAP)),
+    h: Math.min(MIN_H, Math.max(MIN_FLOOR, window.innerHeight - VIEWPORT_GAP)),
+  };
+}
+
+/**
+ * 默认几何：优先设计尺寸（桌面布局不变）；视口放不下时收进视口内（宽度居中、顶部保留 40px 余量），
+ * 竖屏首开不再溢出。
+ * @returns {{x:number,y:number,w:number,h:number}}
+ */
+function defaultGeom() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const w = Math.max(MIN_FLOOR, Math.min(DEFAULT_W, vw - VIEWPORT_GAP));
+  const h = Math.max(MIN_FLOOR, Math.min(DEFAULT_H, vh - VIEWPORT_GAP));
+  return { x: Math.max(0, Math.round((vw - w) / 2)), y: Math.max(0, Math.min(40, vh - h)), w, h };
+}
 
 /** @type {Array<[string,string]>} 归属筛选模式（[值, 标签]），与 MapView.setOwner 对齐 */
 const OWN_MODES = [
@@ -390,6 +420,14 @@ const CSS = `
   @media (max-width:1050px){.pcg-list{margin:10px;}.pcg-pane{padding:11px;}.pcg-legend{display:none;}}
   @media (max-width:900px){.pcg-dim{display:none;}.pcg-mapactions{margin-left:auto;}}
   @media (max-width:760px){.pcg-legend{display:none;}.pcg-tools{flex-wrap:wrap;}.pcg-searchbox{flex-basis:100%;}}
+  /* 竖屏手机（面板窄于 ~440px）：多列表格列宽按权重同缩，标签超出列宽时用省略号截断，不压邻居 */
+  @media (max-width:560px){
+    .pcg-th{padding:0 6px;}
+    .pcg-td{padding:8px 6px;}
+    .pcg-sort{gap:3px;}
+    .pcg-sort>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+    .pcg-sort .arrow{flex:0 0 auto;}
+  }
 `;
 
 /**
@@ -468,8 +506,7 @@ function roundCellTip(ests) {
   return lines.join('\n');
 }
 
-// 视口内几何钳制算法已上收 core/overlay.js（单一真相）；此处按本浮窗尺寸下限绑定为局部便捷名，保留既有调用点不变。
-const clampGeom = (g) => overlayClamp(g, MIN_W, MIN_H);
+// 视口内几何钳制算法已上收 core/overlay.js（单一真相）；下限用实例上的 _minW/_minH（随视口收敛，见 _syncMinSize）。
 
 /** 大类代表色（chip 色点用）：取该类首个细分类的色 */
 const CAT_COLOR = (() => {
@@ -481,15 +518,11 @@ const CAT_COLOR = (() => {
 export class MapOverlay extends OverlayShell {
   /** @param {object} handlers 回调面（见文件头注释） */
   constructor(handlers) {
+    const min = minSizeOfViewport();
     super(handlers, {
-      geom: {
-        x: Math.max(0, (window.innerWidth - DEFAULT_W) / 2),
-        y: 40,
-        w: DEFAULT_W,
-        h: DEFAULT_H,
-      },
-      minW: MIN_W,
-      minH: MIN_H,
+      geom: defaultGeom(),
+      minW: min.w,
+      minH: min.h,
       log,
       closeSel: '.pcg-close',
       barSel: '.pcg-titlebar',
@@ -1258,6 +1291,42 @@ export class MapOverlay extends OverlayShell {
     this._applyMapRatio();
   }
 
+  /**
+   * 恢复几何（读档）：基类钳制只保证 60×40 可见，桌面存档（1200×1000）拿到竖屏上会停在「只露一角」的位置；
+   * 这里先把外接矩形收进视口（宽/高按视口收紧，x/y 保证整窗可见）再交基类——拖拽仍保留旧的部分出屏语义。
+   * @param {{x?:number,y?:number,w?:number,h?:number}} g 读档几何
+   * @returns {void}
+   */
+  setGeom(g) {
+    if (!g) return;
+    // 先按当前视口刷新基类下限，避免旋转后 resize 防抖未到时就读档，基类拿旧下限又撑出屏幕
+    this._syncMinSize();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const min = minSizeOfViewport();
+    const w = Math.max(min.w, Math.min(g.w != null ? g.w : this._geom.w, vw - VIEWPORT_GAP));
+    const h = Math.max(min.h, Math.min(g.h != null ? g.h : this._geom.h, vh - VIEWPORT_GAP));
+    const x = g.x != null ? g.x : this._geom.x;
+    const y = g.y != null ? g.y : this._geom.y;
+    super.setGeom({
+      x: Math.max(0, Math.min(x, vw - w)),
+      y: Math.max(0, Math.min(y, vh - h)),
+      w,
+      h,
+    });
+  }
+
+  /**
+   * 视口变化后重算尺寸下限（覆写基类钩子）：竖屏手机/分屏视口小于 820×680 设计下限时，
+   * 下限收敛到「视口 − 16px」；否则旋转/分屏后基类仍按旧下限钳制，面板会再次顶出屏幕。
+   * @returns {void}
+   */
+  _syncMinSize() {
+    const min = minSizeOfViewport();
+    this._minW = min.w;
+    this._minH = min.h;
+  }
+
   /** 释放本浮窗私货：搜索防抖定时器、MapView、ResizeObserver（公共定时器/监听/host 由基类 unmount 收尾）。 */
   _teardownExtras() {
     if (this._listTimer) {
@@ -1667,12 +1736,12 @@ export class MapOverlay extends OverlayShell {
         if (dir === 'b' || dir === 'bl' || dir === 'br') {
           h = rs.oh + dy;
         }
-        if ((dir === 'l' || dir === 'bl') && w < MIN_W) {
-          w = MIN_W;
-          x = rs.ox + rs.ow - MIN_W;
+        if ((dir === 'l' || dir === 'bl') && w < this._minW) {
+          w = this._minW;
+          x = rs.ox + rs.ow - this._minW;
         }
-        if (h < MIN_H) h = MIN_H;
-        this._geom = clampGeom({ x, y, w, h });
+        if (h < this._minH) h = this._minH;
+        this._geom = overlayClamp({ x, y, w, h }, this._minW, this._minH);
         this._applyGeom();
       });
       const end = (e) => {
