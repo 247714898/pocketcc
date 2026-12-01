@@ -204,6 +204,15 @@ const CASES = [
     },
   },
   {
+    // 队列技能：只锁收起骨架（render 不调 fd.get，展开 body 由 assemble 懒渲染，非纯函数不进快照）
+    name: 'queueskills',
+    fid: 'snap-queueskills',
+    f: {
+      fields: [{ key: '_skillInfo', type: 'queueskills', label: '队列技能', hint: '出发瞬间快照' }],
+    },
+    cfg: {},
+  },
+  {
     name: 'timeranges',
     fid: 'snap-timeranges',
     f: { fields: [{ key: 'times', type: 'timeranges', label: '下田时段' }] },
@@ -388,6 +397,24 @@ const CASES = [
       ],
     },
     cfg: { rgDelay: 5, rgLimit: 0, rgOn: true, rgDelay2: 0, rgLimit2: 10, rgOn2: true },
+  },
+  {
+    // 矩阵下拉（快速修理）：3 列 × 2 行，窄屏表宽是紧约束，纳入布局审计
+    name: 'matrixselect',
+    fid: 'snap-matrixselect',
+    f: {
+      fields: [
+        {
+          key: 'matrix',
+          type: 'matrixselect',
+          label: '维修矩阵',
+          codes: [11, 12, 13, 21, 22, 23],
+          matrix: { cols: ['陆军', '海军', '空军'], rows: ['普通', '雷神'] },
+          hint: '每格选择维修档位',
+        },
+      ],
+    },
+    cfg: { matrix: { 11: 1, 12: 0, 13: 2, 21: 0, 22: 3, 23: 1 } },
   },
   // ── 数字兜底（type 未命中任一注册表 → renderNumber） ──
   {

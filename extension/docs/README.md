@@ -28,6 +28,8 @@
 | [core/storage.md](core/storage.md)             | `src/core/storage.js`       | UID 隔离存储抽象：双 blob + slot + raw 通道 + 每 blob 串行队列 + 上下文失效降级             |
 | [core/ui.md](core/ui.md)                       | `src/core/acl/ui.js`        | 原生 UI 开关/回退：OpenUI/CloseUI 主路 + 组件 `close()` 逐层回退兜底（Esc 关窗/回退）       |
 
+> 跨模块 UI 约定：[ui-width.md](ui-width.md) —— 面板窄屏宽度契约（320/360 基准、比例定宽、`npm run ui-audit`）。
+
 （规划中：core/player.md——后续同类 API 改动时补。）
 
 > 另见：[`feat-控制模式归类.md`](feat-控制模式归类.md) —— 非单篇 API，而是全 feat「控制结构选型」的单一真相（A/B/C/E 四族归类 + 30 秒决策树 + 逐条重构顺序）。

@@ -206,6 +206,15 @@ npm run build     # 或 npm run watch（壳侧 + 远程体各入口并行监听�
 2. 「加载解压缩的扩展」选择 **`extension/` 这一层**（直接含 `manifest.json` 的目录；选仓库根或 `dist/` 会报清单缺失）。
 3. 打开游戏页登录即可。**改完源码必须 `npm run build` 并 F5 刷新游戏页面**（不是只重载扩展）——MAIN world 的 monkey-patch 只有干净页面才清得掉。
 
+### UI 窄屏审计（字段布局改动必跑）
+
+```bash
+npm run ui-snapshot   # 结构基线：全部字段类型的 render HTML 逐字一致
+npm run ui-audit      # 窄屏布局：生成审计页并在 http://127.0.0.1:8141/ 提供服务
+```
+
+`ui-audit` 把 `tests/fixtures/ui-snapshots` 的全部夹具塞进真实面板骨架，按 320/360/430/1000 四档视口量横向溢出与硬截断；判据与定宽规则见 [docs/ui-width.md](docs/ui-width.md)。改了字段 render 或面板 CSS 后，至少过 320、360 两档 0 FAIL。
+
 ### 开发调试与升级通道
 
 日常调试**不需要任何密钥**：dev 构建（`npm run build` / `watch`）把 `__OSS_BASE__` 与 `__UPDATE_KEY__` 一律注入空串，`configured()` 即为 false，`runCheck` 开头就把状态归 `unconfigured` 直接返回——不发请求、不下载正文，跑的是磁盘上你刚构建出来的那份 `dist/remote.js`。dev 构建也不碰 `host_permissions`，不会撤销发布用的那条域名权限。

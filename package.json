@@ -19,6 +19,7 @@
     "arch": "depcruise extension/src --config .dependency-cruiser.cjs && node scripts/arch-size-guard.mjs && node scripts/check-slice-fns.mjs",
     "ui-snapshot": "node scripts/ui-snapshot.mjs --check",
     "ui-snapshot:baseline": "node scripts/ui-snapshot.mjs",
+    "ui-audit": "node scripts/ui-audit.mjs",
     "knip": "knip",
     "knip:fix": "knip --fix",
     "test": "node --test",

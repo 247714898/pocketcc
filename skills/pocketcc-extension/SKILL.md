@@ -8,6 +8,7 @@ description: pocketcc Chrome MV3 扩展侧工程规范，覆盖 feat 新增/修�
 ## 构建与验证
 
 - 改动后必须跑 `npm run build`（esbuild 六入口 IIFE，target chrome110：壳侧 shell/bridge/background/anti-throttle/popup + 远程体 remote）与 `npm run lint`；结构性改动再跑 `npm run arch` / `test` / `ui-snapshot`。
+- 字段 render / 面板 CSS 改动再跑 `npm run ui-audit`，在审计页的 320/360 两档确认 0 FAIL（判据与定宽规则见 `extension/docs/ui-width.md`；新字段类型必须同时补 `scripts/ui-snapshot.mjs` 的 CASES）。
 - `extension/dist/` 是构建产物，禁止手工编辑或直接改它来"调试"。
 - 新增入口需同时修改 `esbuild.config.mjs` 的 builds 数组（壳侧进 `shellGroup`、玩法侧进 `remoteGroup`）与 `extension/manifest.json`。
 
@@ -132,3 +133,4 @@ debug 故障可诊断条款：
 - [ ] 活动类 feat 的感知/领取全部走 hub + runner：无自建 841/3103/10904/10912、无自建退避，hub attach/watch 在 pause 已释放，runner 在 run 时 reset
 - [ ] 生命周期定时器走 `ctx.setTimeout/setInterval` 托管、在飞休眠传 `ctx.signal`；`run()` 里新建的引擎实例/裸定时器已存引用，并有 `pause` 钩子收尾
 - [ ] 关键决策与协议形态在文件头注释标注了报文实证来源
+- [ ] UI 字段/布局改动已过 `npm run ui-audit`：320/360 两档 0 FAIL（卡内横滑仅限已声明的二维表）

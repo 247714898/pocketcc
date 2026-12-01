@@ -458,7 +458,7 @@ function wireContainerFields(panel) {
   // multiopts 已迁 field-types/multiopts.js（T3）：勾选 change（满额回弹只 refresh 不提交）+ 全选/清空 click
   // 由上方 dispatchToModule 按 fd.type 分发；options 运行时枚举、maxSelect 上限退化取前 N 均随 module 自持。
 
-  // minerules 已迁 field-types/minerules.js（T3）：矿种/等级 change（不重刷）+ ★点选/增删 click 由 dispatchToModule
+  // minerules 已迁 field-types/minerules.js（T3）：矿种/等级/星级 change（不重刷）+ 增删 click 由 dispatchToModule
   // 按 fd.type 分发；加行关总开关改走 ctx.box.closest('.pc-sec') + ctx.syncChecks（不取 panel 根，同 farmrules）。
 
   // farmrules 已迁 field-types/farmrules.js（T2）：family/kind/preset change + 增删 click 三路数据事件由上方
