@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自更新只暴露 cache/update.apk 单文件；不要改成 path="."，否则整个 cache 目录都可被安装器读取。 -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="update_apk" path="update.apk" />
+</paths>
