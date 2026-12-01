@@ -415,12 +415,15 @@ test('MapIntel 合并连续详情通知，reset 取消待发刷新', async () =>
   assert.equal(changes, 1);
 });
 
-test('表格网格按 fr 铺满，隐藏页不重建 DOM，时钟不逐秒重绘筛选表', async () => {
+test('表格列宽按内容生成共享像素模板，隐藏页不重建 DOM，时钟不逐秒重绘筛选表', async () => {
   const src = readFileSync(
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
   );
-  assert.match(src, /Math\.max\(1, this\._widths\[tab\]\[c\.key\]\) \+ 'fr'/);
+  assert.match(src, /_naturalColumnWidths\(tab, rows\)/);
+  assert.match(src, /nameWidth \+ 'px'/);
+  assert.match(src, /c\.width \+ 'px'/);
+  assert.doesNotMatch(src, /Math\.max\(1, this\._widths\[tab\]\[c\.key\]\) \+ 'fr'/);
   assert.match(src, /if \(tab !== this\._tab\) return/);
   assert.match(src, /count !== this\._filterCounts\.player/);
   assert.match(src, /overflow-x:hidden/);
@@ -856,7 +859,7 @@ test('玩家表按昵称/等级/战力/兵力/护盾排列，最右侧为定位�
     '等级',
     '战力',
     '兵力',
-    '护盾时间',
+    '护盾',
     '定位',
   ];
   let last = -1;
@@ -867,12 +870,90 @@ test('玩家表按昵称/等级/战力/兵力/护盾排列，最右侧为定位�
   }
   assert.equal(cols.includes(`label: '坐标'`), false);
   assert.equal(cols.includes(`label: '联盟'`), false);
+  assert.equal(cols.includes(`label: '护盾时间'`), false);
   assert.match(overlay, /class="arrow\$\{active \? ' on' : ''\}"/);
   assert.match(overlay, /'⇅'/);
   assert.match(cols, /key: 'locate'[\s\S]*sortable: false/);
   assert.match(overlay, /class="pcg-locate"[^>]*data-coord=/);
   assert.match(overlay, /it\.level == null \|\| it\.level === ''/);
   assert.doesNotMatch(overlay, /'Lv' \+ esc\(it\.level\)/);
+});
+
+test('玩家表右侧列按内容生成紧凑像素列宽，手动列宽优先且名称列承接剩余空间', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const proto = MapOverlay.prototype;
+  const rows = [
+    {
+      name: '甲',
+      level: 100,
+      basePower: 123456,
+      baseTroops: 123456,
+      shieldEnd: Date.now() + 3600000,
+    },
+  ];
+
+  const natural = proto._naturalColumnWidths.call({}, 'player', rows);
+  assert.ok(natural.level > 0 && natural.level < 100, `等级列自适应过宽: ${natural.level}`);
+  assert.ok(natural.basePower > 0 && natural.basePower < 140, `战力列自适应过宽: ${natural.basePower}`);
+  assert.ok(natural.baseTroops > 0 && natural.baseTroops < 140, `兵力列自适应过宽: ${natural.baseTroops}`);
+  assert.ok(natural.shieldEnd > 0 && natural.shieldEnd < 160, `护盾列自适应过宽: ${natural.shieldEnd}`);
+  assert.ok(natural.locate >= 58 && natural.locate <= 90, `定位列宽度不合理: ${natural.locate}`);
+
+  const table = { clientWidth: 800, style: {}, querySelectorAll: () => [] };
+  const overlay = {
+    _win: { querySelector: () => table },
+    _manualWidths: { player: {} },
+    _naturalWidths: { player: null },
+    _naturalColumnWidths: proto._naturalColumnWidths,
+    _visibleRows: { player: [] },
+    _gridTemplates: { player: '' },
+    _widths: { player: { name: 220 } },
+    _effectiveWidths: { player: {} },
+    _availableTableWidth: proto._availableTableWidth,
+  };
+
+  proto._syncGrid.call(overlay, 'player', rows);
+  const parts = overlay._gridTemplates.player.split(' ');
+  assert.equal(parts.length, 6);
+  assert.ok(parts.every((part) => /^\d+px$/.test(part)), `列模板未全部使用像素: ${overlay._gridTemplates.player}`);
+  assert.equal(
+    parts.reduce((sum, part) => sum + Number.parseInt(part, 10), 0),
+    798,
+  );
+  assert.ok(Number.parseInt(parts[0], 10) >= 120, '名称列必须承接剩余宽度且保留可读下限');
+
+  overlay._manualWidths.player.basePower = 90;
+  proto._syncGrid.call(overlay, 'player', [
+    { name: '乙', level: 100, basePower: 987654321, baseTroops: 987654321, shieldEnd: Date.now() + 7200000 },
+  ]);
+  assert.ok(overlay._gridTemplates.player.includes(' 90px'), '手动拖宽的列不应被自适应宽度覆盖');
+  assert.equal(proto._resizableWidth.call(overlay, 'player', 'basePower'), 90);
+
+  proto._syncGrid.call(overlay, 'player', rows);
+  const narrowTable = { clientWidth: 360, style: {}, querySelectorAll: () => [] };
+  const narrowOverlay = {
+    _win: { querySelector: () => narrowTable },
+    _manualWidths: { player: {} },
+    _naturalWidths: { player: null },
+    _naturalColumnWidths: proto._naturalColumnWidths,
+    _visibleRows: { player: [] },
+    _gridTemplates: { player: '' },
+    _widths: { player: { name: 220 } },
+    _effectiveWidths: { player: {} },
+    _availableTableWidth: proto._availableTableWidth,
+  };
+  proto._syncGrid.call(narrowOverlay, 'player', rows);
+  const narrowParts = narrowOverlay._gridTemplates.player.split(' ');
+  assert.equal(narrowParts.length, 6);
+  assert.ok(
+    narrowParts.every((part) => /^\d+px$/.test(part)),
+    `窄屏模板仍应全部使用像素: ${narrowOverlay._gridTemplates.player}`,
+  );
+  assert.equal(
+    narrowParts.reduce((sum, part) => sum + Number.parseInt(part, 10), 0),
+    358,
+  );
+  assert.ok(Number.parseInt(narrowParts[0], 10) >= 120, '窄屏也必须保留名称列可读下限');
 });
 
 test('最小缩放整图铺满显示区域：横向按视口宽度拉宽，缩放与复位以 MIN_ZOOM 为下限', () => {

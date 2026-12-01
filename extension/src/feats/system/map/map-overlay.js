@@ -96,7 +96,7 @@ const PLAYER_COLS = [
   { key: 'level', label: '等级', width: 70, type: 'number', align: 'right' },
   { key: 'basePower', label: '战力', width: 130, type: 'number', align: 'right' },
   { key: 'baseTroops', label: '兵力', width: 130, type: 'number', align: 'right' },
-  { key: 'shieldEnd', label: '护盾时间', width: 160, type: 'number', align: 'right' },
+  { key: 'shieldEnd', label: '护盾', width: 160, type: 'number', align: 'right' },
   {
     key: 'locate',
     label: '定位',
@@ -478,6 +478,72 @@ export function formatTroops(value) {
   return fmtLargeNum(value);
 }
 
+/** @type {string} 表格列宽估算字体，与表头/单元格 CSS 保持一致 */
+const AUTO_TEXT_FONT = '11px system-ui,-apple-system,"Segoe UI",sans-serif';
+/** @type {CanvasRenderingContext2D|null} 懒创建的文本测量上下文（Shadow DOM 外无需挂载） */
+let autoTextCtx = null;
+
+/**
+ * 估算一段文案在表格字体下的像素宽度。
+ * @param {string} text 待测文案
+ * @returns {number}
+ */
+function measureTextPx(text) {
+  const value = String(text ?? '');
+  if (!value) return 0;
+  if (typeof document !== 'undefined' && document.createElement) {
+    if (!autoTextCtx) {
+      const canvas = document.createElement('canvas');
+      autoTextCtx = canvas.getContext && canvas.getContext('2d');
+    }
+    if (autoTextCtx) {
+      autoTextCtx.font = AUTO_TEXT_FONT;
+      return autoTextCtx.measureText(value).width;
+    }
+  }
+  const cjk = (value.match(/[⺀-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯]/g) || []).length;
+  return cjk * 11 + (value.length - cjk) * 6.5 + 2;
+}
+
+/**
+ * 取某列参与自适应宽度的代表文案；动作列没有文本时返回空串，由固定控件宽度兜底。
+ * @param {string} tab player/ship
+ * @param {object} c 列定义
+ * @param {object} it 行对象
+ * @param {number} now 当前时间戳
+ * @returns {string}
+ */
+function autoColumnSample(tab, c, it, now) {
+  if (!it) return '';
+  if (tab === 'player') {
+    if (c.key === 'level') return it.level == null || it.level === '' ? '-' : String(it.level);
+    if (c.key === 'id') return String(it.id || '-');
+    if (c.key === 'alliance') return String(it.alliance || '无联盟');
+    if (c.key === 'basePower') return it.basePower == null ? '-' : fmtLargeNum(it.basePower);
+    if (c.key === 'baseTroops') return it.baseTroops == null ? '-' : formatTroops(it.baseTroops);
+    if (c.key === 'shieldEnd') return shieldBadgeText(it.shieldEnd, now);
+    if (c.key === 'locate') return '';
+    if (c.key === 'coord') return coordText(it);
+  } else {
+    if (c.key === 'troopsTotal') {
+      const total = Number(it.troopsTotal) || 0;
+      return total > 0 ? formatTroops(total) : '—';
+    }
+    if (c.key === 'members') {
+      return (it.membersKnown === false ? '—' : String(it.members)) + ' / ' + String(it.maxMembers || 5);
+    }
+    if (c.key === 'round') {
+      const ests = estimateShipRounds(
+        { entryTsList: it.entryTsList, t0: it.departAt, arriveTs: it.arriveTs },
+        now,
+      );
+      return roundCellText(ests);
+    }
+    if (c.key === 'coord') return coordText(it);
+  }
+  return String(it[c.key] ?? '');
+}
+
 /**
  * 轮次单元格文案：区间 3~4（快/慢节奏）；雪花粗估加 ≈ 前缀；无锚点 —。
  * 候选 >1 条（同 sid 多船歧义）并列展示：`3~5 / 7~9`（>2 取首尾并加 …）。
@@ -591,6 +657,12 @@ export class MapOverlay extends OverlayShell {
       player: Object.assign({}, DEFAULT_WIDTHS.player),
       ship: Object.assign({}, DEFAULT_WIDTHS.ship),
     };
+    /** @type {Object<string,Object<string,number>>} 当前会话内手动拖列的即时宽度 */
+    this._manualWidths = { player: {}, ship: {} };
+    /** @type {Object<string,Object<string,number>|null>} 当前列表快照算出的自然列宽缓存 */
+    this._naturalWidths = { player: null, ship: null };
+    /** @type {Object<string,Object<string,number>>} 最近一次实际生效的像素列宽，供拖列读取起点 */
+    this._effectiveWidths = { player: {}, ship: {} };
     /** @type {Object<string,string>} 每页列网格模板缓存；权重变化才写 DOM。 */
     this._gridTemplates = { player: '', ship: '' };
     /** @type {Object<string,number>} 当前可见页筛选行数（护盾到期跨档时才重建表）。 */
@@ -778,6 +850,10 @@ export class MapOverlay extends OverlayShell {
     const w = this._wrap.clientWidth,
       h = this._wrap.clientHeight;
     if (w > 0 && h > 0) this.view.resize(w, h);
+    if (this._win) {
+      this._syncGrid('player');
+      this._syncGrid('ship');
+    }
   }
 
   /** 按当前比例应用地图高度；始终给表格保留最小可用区域。 */
@@ -954,11 +1030,128 @@ export class MapOverlay extends OverlayShell {
     this.renderTables(items || [], [], { playerTotal: total || 0, shipTotal: 0 });
   }
 
-  _syncGrid(tab) {
+  /**
+   * 拖拽/键盘调宽时读取当前生效宽度：即时手动宽度优先，其次实际模板，再次内容自然宽。
+   * @param {string} tab
+   * @param {string} key
+   * @returns {number}
+   */
+  _resizableWidth(tab, key) {
+    const manual = this._manualWidths[tab][key];
+    if (manual != null) return manual;
+    const effective = this._effectiveWidths[tab] && this._effectiveWidths[tab][key];
+    if (effective != null) return effective;
+    if (key === 'name') return this._widths[tab][key];
+    const natural = this._naturalWidths[tab] && this._naturalWidths[tab][key];
+    return natural != null ? natural : DEFAULT_WIDTHS[tab][key] || 64;
+  }
+
+  /**
+   * 当前表格可用宽度：与模板写入口径一致，预留 2px 边框。
+   * @param {string} tab
+   * @param {HTMLElement} [table]
+   * @returns {number}
+   */
+  _availableTableWidth(tab, table) {
+    const node = table || (this._win && this._win.querySelector('.pcg-table[data-table="' + tab + '"]'));
+    return Math.max(320, ((node && node.clientWidth) || 720) - 2);
+  }
+
+  /**
+   * 按表头和可见内容估算非首列自然宽度。列表只抽前 80 行，避免扫描刷新时测量成本失控。
+   * @param {string} tab
+   * @param {object[]} rows
+   * @returns {Object<string,number>}
+   */
+  _naturalColumnWidths(tab, rows) {
+    const now = Date.now();
+    const sample = (rows || []).slice(0, 80);
+    const widths = {};
+    for (const c of COLS[tab]) {
+      if (c.key === 'name') continue;
+      let max = measureTextPx(c.label) + 40;
+      if (c.sortable !== false) max += 14;
+      if (c.key === 'locate') max = Math.max(max, 74);
+      if (c.key === 'coord') max = Math.max(max, 104);
+      for (const it of sample) {
+        let extra = 40;
+        if ((tab === 'player' && c.key === 'shieldEnd') || (tab === 'ship' && c.key === 'round')) {
+          extra += 14;
+        }
+        if (c.key === 'coord') extra += 20;
+        const text = autoColumnSample(tab, c, it, now);
+        max = Math.max(max, measureTextPx(text) + extra);
+      }
+      const min = c.key === 'locate' ? 58 : tab === 'player' ? 52 : 66;
+      const cap = c.key === 'coord' ? 180 : 190;
+      widths[c.key] = Math.round(Math.min(cap, Math.max(min, max)));
+    }
+    return widths;
+  }
+
+  /**
+   * 应用一次手动列宽：即时像素覆写当前页模板。
+   * @param {string} tab
+   * @param {string} key
+   * @param {number} value
+   * @returns {void}
+   */
+  _applyColumnWidth(tab, key, value) {
+    const min = tab === 'ship' && key === 'name' ? 150 : 56;
+    const width = Math.max(min, Math.min(420, value));
+    if (!this._manualWidths) this._manualWidths = { player: {}, ship: {} };
+    if (!this._widths) this._widths = { player: {}, ship: {} };
+    this._widths[tab][key] = width;
+    this._manualWidths[tab][key] = width;
+    this._syncGrid(tab);
+  }
+
+  _syncGrid(tab, rows) {
     const table = this._win && this._win.querySelector('.pcg-table[data-table="' + tab + '"]');
     if (!table) return;
+    if (!this._naturalWidths) this._naturalWidths = { player: null, ship: null };
+    if (!this._manualWidths) this._manualWidths = { player: {}, ship: {} };
+    if (!this._effectiveWidths) this._effectiveWidths = { player: {}, ship: {} };
+    if (rows) this._naturalWidths[tab] = this._naturalColumnWidths(tab, rows);
+    else if (!this._naturalWidths[tab]) {
+      this._naturalWidths[tab] = this._naturalColumnWidths(tab, this._visibleRows[tab] || []);
+    }
     const cols = COLS[tab];
-    const template = cols.map((c) => Math.max(1, this._widths[tab][c.key]) + 'fr').join(' ');
+    const available = this._availableTableWidth(tab, table);
+    const manual = this._manualWidths[tab];
+    const natural = this._naturalWidths[tab] || {};
+    const fixed = cols
+      .filter((c) => c.key !== 'name')
+      .map((c) => {
+        const value = manual[c.key] != null ? manual[c.key] : natural[c.key];
+        return {
+          key: c.key,
+          width: Math.round(value != null ? value : DEFAULT_WIDTHS[tab][c.key] || 64),
+        };
+      });
+    const nameMin = Math.max(120, Math.round(manual.name || 160));
+    const compactMax = Math.max(0, available - nameMin);
+    const sum = () => fixed.reduce((acc, c) => acc + c.width, 0);
+    if (sum() > compactMax) {
+      const ratio = compactMax / sum();
+      let used = 0;
+      fixed.forEach((c, idx) => {
+        if (idx === fixed.length - 1) {
+          c.width = Math.max(1, compactMax - used);
+        } else {
+          c.width = Math.max(1, Math.floor(c.width * ratio));
+        }
+        used += c.width;
+      });
+    }
+    const nameWidth = Math.max(nameMin, available - sum());
+    const effective = { name: nameWidth };
+    for (const c of fixed) effective[c.key] = c.width;
+    this._effectiveWidths[tab] = effective;
+    const template = [
+      nameWidth + 'px',
+      ...fixed.map((c) => c.width + 'px'),
+    ].join(' ');
     this._gridTemplates[tab] = template;
     if (table.style.gridTemplateColumns !== template) table.style.gridTemplateColumns = template;
     table.querySelectorAll('.pcg-tr').forEach((row) => {
@@ -1188,7 +1381,7 @@ export class MapOverlay extends OverlayShell {
       more.innerHTML = `<div class="pcg-tr"><div class="pcg-lempty" style="grid-column:1/-1">仅显示前 ${limit} 条，请缩小筛选范围</div></div>`;
       table.append(more.content.firstElementChild);
     }
-    this._syncGrid(tab);
+    this._syncGrid(tab, visible);
     if (tab === this._tab) this._paintIdx = visible;
   }
 
@@ -1512,7 +1705,7 @@ export class MapOverlay extends OverlayShell {
       e.preventDefault();
       const tabKey = this._tab;
       const key = rz.dataset.resize;
-      const old = this._widths[tabKey][key];
+      const old = this._resizableWidth(tabKey, key);
       const min = tabKey === 'ship' && key === 'name' ? 150 : 56;
       const max = 420;
       const value =
@@ -1521,8 +1714,7 @@ export class MapOverlay extends OverlayShell {
           : e.key === 'End'
             ? max
             : Math.max(min, Math.min(max, old + (e.key === 'ArrowRight' ? 8 : -8)));
-      this._widths[tabKey][key] = value;
-      this._syncGrid(tabKey);
+      this._applyColumnWidth(tabKey, key, value);
     });
     list.addEventListener('pointerdown', (e) => {
       const rz = e.target.closest('[data-resize]');
@@ -1532,12 +1724,10 @@ export class MapOverlay extends OverlayShell {
       const tab = this._tab;
       const key = rz.dataset.resize;
       const startX = e.clientX;
-      const startW = this._widths[tab][key];
+      const startW = this._resizableWidth(tab, key);
       rz.setPointerCapture(e.pointerId);
       const move = (ev) => {
-        const min = tab === 'ship' && key === 'name' ? 150 : 56;
-        this._widths[tab][key] = Math.max(min, Math.min(420, startW + ev.clientX - startX));
-        this._syncGrid(tab);
+        this._applyColumnWidth(tab, key, startW + ev.clientX - startX);
       };
       const end = () => {
         rz.removeEventListener('pointermove', move);
