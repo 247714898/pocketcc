@@ -238,14 +238,34 @@ function wireUpdate(panel) {
 }
 
 /**
- * 触发一次页面内下载（「导出设置」用）：blob + `<a download>`。
+ * 触发一次文件保存（「导出设置」用）：Android 宿主优先走原生桥，桌面回退 blob + `<a download>`。
+ * 为什么需要原生桥：Android WebView 不接管 blob 下载，`<a download>` 在壳里没有落点；
+ *   原生 saveTextFile 会把 JSON 写进系统「下载/PocketCC/」并 toast 实际路径。
  * 为什么不走 chrome.downloads：那要在**壳侧**加权限与消息通道，为一个导出功能改壳文件等于让所有人重新加载扩展；
  * 为什么不走 showSaveFilePicker（popup.js 导出凭证走的就是它）：系统保存框会让玩家改名甚至改了后缀，
  *   而「文件名可预期、按名称排序就是按时间排序」正是这个功能要给的保证，宁可直落下载文件夹。
  * @param {string} name 文件名
  * @param {string} text 文件内容
+ * @returns {boolean} 是否已成功触发保存（原生桥存在但落盘失败时返回 false）
  */
 function saveTextFile(name, text) {
+  /** @type {{saveTextFile?:function(string,string):boolean}|undefined} Android 宿主注入的原生桥 */
+  const native = window.__pccNative;
+  if (native) {
+    if (typeof native.saveTextFile !== 'function') {
+      // 旧版 Android 壳：有原生桥但没有落盘方法，blob 下载在 WebView 里同样不可用
+      logCore.warn('native bridge lacks saveTextFile; update the Android APK');
+      return false;
+    }
+    try {
+      if (native.saveTextFile(name, text)) return true;
+      logCore.warn('native saveTextFile declined: %s', name);
+    } catch (e) {
+      logCore.warn('native saveTextFile failed: %s', e instanceof Error ? e.message : String(e));
+    }
+    // 原生桥在但写入失败：不要再用 Android WebView 不支持的 blob 下载假装成功
+    return false;
+  }
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
   const a = document.createElement('a');
   a.href = url;
@@ -256,6 +276,7 @@ function saveTextFile(name, text) {
   a.remove();
   // 立刻 revoke 会让部分浏览器来不及取走文件，留一拍再回收
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return true;
 }
 
 /**
@@ -307,7 +328,11 @@ function wireSettings(panel) {
       remoteVer: revision(),
       channel: CHANNEL_NAME,
     });
-    saveTextFile(name, JSON.stringify(env, null, 2));
+    if (!saveTextFile(name, JSON.stringify(env, null, 2))) {
+      setStatus('导出失败：无法写入下载目录，详见控制台日志', true);
+      logCore.warn('settings export failed: %s', name);
+      return;
+    }
     const n = Object.keys(settings).length;
     setStatus(`已导出 ${n} 项设置：${name}`);
     logCore.info('settings exported: %s (items=%d)', name, n);

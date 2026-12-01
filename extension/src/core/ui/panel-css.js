@@ -108,12 +108,15 @@ export const PANEL_CSS = `
     .pc-sub{margin-left:8px;font-size:var(--pc-fs-s2);font-weight:400;opacity:.6;letter-spacing:1.5px;}
     /* 左右两栏：左 TAB，右内容。TAB 条外包 .pc-tabscroll，窄屏横滑时给两端箭头当定位容器 */
     .pc-tabs{display:flex;gap:12px;align-items:stretch;}
-    .pc-tabscroll{position:relative;flex:0 0 96px;min-width:0;}
+    /* 左 TAB 列按内容自适应宽度（不低于 96px 的 PC 基准）：定宽 96px 时列内可用文字宽只有 67px
+       （96 − tabbar 右内边距/边框 11 − tab 左右内边距 18），字号补偿后的「CQ26印石」需 ~78px，
+       会被挤成省略号；PC 13px 字号下最宽标签仍 <96 故宽度与旧观感一致。 */
+    .pc-tabscroll{position:relative;flex:0 0 auto;min-width:96px;}
     .pc-tabbar{display:flex;flex-direction:column;gap:4px;
       border-right:1px solid rgba(255,255,255,.12);padding-right:10px;}
     .pc-tab{appearance:none;text-align:left;border:none;background:transparent;color:#e8eef7;
       font:inherit;font-size:var(--pc-fs);padding:8px 9px;border-radius:8px;cursor:pointer;
-      /* 纵向 TAB 不换行：「CQ26印石」在旧 88px 列里被挤成两行；96px 列 + 9px 内边距在 12~13px 字号下仍有余量，超长标签省略号兜底 */
+      /* 纵向 TAB 不换行，列宽由最长标签决定；极端超长标签仍用省略号兜底 */
       white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
       transition:background .15s,color .15s;}
     @media (hover:hover){.pc-tab:hover{background:rgba(255,255,255,.08);}}

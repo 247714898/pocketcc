@@ -11,7 +11,7 @@ import { shouldBadge } from '../update.js';
 import { fetchSnapshot, runSource, updateSnapshot } from '../update-client.js';
 import { iconSVG } from './icon-svg.js';
 import { isCombat, setCombatMode } from '../mode.js';
-import { iconSize, PANEL_W, POS_KEY } from './consts.js';
+import { iconSize, POS_KEY } from './consts.js';
 import { PANEL_CSS } from './panel-css.js';
 import { clampPos, rescuePos, readIconPos } from './icon-pos.js';
 import {
@@ -93,6 +93,19 @@ export async function mountUI() {
   document.body.appendChild(host);
 
   wirePanel(panel);
+
+  /** @type {number} placePanel 之后抑制 ResizeObserver 重锚的截止时刻（hidden 切换会二次触发观察） */
+  let roSuppressUntil = 0;
+
+  // 面板内容高度变化（切页签/展开卡片/动态字段）后需重新锚定，否则底边可能越出视口——
+  // 壳里 .pc-pane 上限放宽到近视口高，长页签可把面板撑到越过底部。placePanel 自身的
+  // hidden 切换会二次触发观察，用 roSuppressUntil 抑制窗口防「重锚→观察→重锚」死循环。
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => {
+      if (panel.hidden || Date.now() < roSuppressUntil) return;
+      placePanel();
+    }).observe(panel);
+  }
 
   // 窄屏 TAB 条是单行横滑：两端淡蓝小箭头提示哪边还有未露出的类别（纯视觉，不拦截触摸）。
   // 面板 hidden 时布局为零量不到溢出，故除 scroll 事件外，开面板/resize 后还要主动重算一次。
@@ -273,31 +286,37 @@ export async function mountUI() {
   }
 
   /**
-   * 把面板摆到图标上方（放不下则往下），先量高再定位
+   * 把面板摆到图标上方（放不下则往下），右缘对齐图标右缘，先量高再定位。
+   * 移动壳会给面板加 transform:scale（transform-origin:top right），此时 getBoundingClientRect
+   * 与图标 rect 都是视觉坐标，而 style.left/top 是布局坐标：按矩阵 a 分量还原视觉尺寸，
+   * 算完再换回布局坐标（origin 为 top right 时视觉右缘/顶边与布局一致）。zoom=1 时与旧逻辑等价。
    */
   function placePanel() {
     const rect = icon.getBoundingClientRect();
-    const pw = Math.min(PANEL_W, window.innerWidth - 16); // 与 CSS max-width:calc(100vw-16px) 同式，窄视口下面板已收窄
-    let left = rect.right - pw;
-    if (left < 8) left = 8;
-    if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - pw - 8);
-    panel.style.left = `${left}px`;
+    // 面板打开时也可能重锚（切页签/拖图标）：量尺寸要临时显示，量完必须恢复原 hidden 状态
+    const wasHidden = panel.hidden;
+    const prevVis = panel.style.visibility;
+    roSuppressUntil = Date.now() + 150;
     panel.style.visibility = 'hidden';
     panel.hidden = false;
-    const panelH = panel.offsetHeight;
-    const panelW = panel.offsetWidth;
-    panel.hidden = true;
-    panel.style.visibility = '';
-    // 实测宽可能与 pw 有偏差（移动端 vw 与 innerWidth 不等、滚动条槽等）：按真实宽再钉一次，防右缘出屏
-    if (panelW && panelW !== pw) {
-      left = Math.max(8, Math.min(left, window.innerWidth - panelW - 8));
-      panel.style.left = `${left}px`;
-    }
-    let top = rect.top - panelH - 12;
-    if (top < 8) top = rect.bottom + 12;
-    // 图标靠下 + 面板较高时上/下两方案都可能探出视口：再钉一次，保证整块可见（CSS 已把面板高限到 100vh-16）
-    top = Math.max(8, Math.min(top, window.innerHeight - panelH - 8));
-    panel.style.top = `${top}px`;
+    const ph = panel.offsetHeight; // 布局高（缩放前）
+    const pw = panel.offsetWidth; // 布局宽（缩放前）
+    // 必须在显示状态下读 transform：[hidden]（display:none）时 computed transform 回落 none，
+    // 会把缩放系数误判为 1（壳里面板高按未缩尺寸算，导致上方/下方两分支全错、面板被钉到 top:8）
+    const m = /^matrix\(([-\d.]+)/.exec(getComputedStyle(panel).transform);
+    panel.hidden = wasHidden;
+    panel.style.visibility = prevVis;
+    const zoom = m ? Math.abs(parseFloat(m[1])) || 1 : 1;
+    const vw = pw * zoom; // 视觉宽
+    const vh = ph * zoom; // 视觉高
+    // 水平：面板视觉右缘对齐图标右缘，夹在屏内
+    const vLeft = Math.max(8, Math.min(rect.right - vw, window.innerWidth - vw - 8));
+    // 垂直：优先图标上方 12px，放不下改下方 12px；上/下都放不下时钉回可见区（宁可与图标轻微重叠也要整块可见）
+    let vTop = rect.top - vh - 12;
+    if (vTop < 8) vTop = rect.bottom + 12;
+    vTop = Math.max(8, Math.min(vTop, window.innerHeight - vh - 8));
+    panel.style.left = `${vLeft + vw - pw}px`;
+    panel.style.top = `${vTop}px`;
   }
 
   /** 展开面板并刷一次只读字段 */
@@ -353,7 +372,10 @@ export async function mountUI() {
 
   let dragging = false;
   let moved = false;
-  let suppressClick = false;
+  /** @type {number} 抑制随后 click 的截止时刻。不能用布尔：点击路径可能因游戏 preventDefault 吞掉 click 而无人清除，残留下去就会吞掉用户下一次点图标 */
+  let suppressClickUntil = 0;
+  /** @type {number} 拖拽判定阈值（px）：触摸屏点按抖动常超 5px，太小会把「轻点」误判成拖拽导致点不开面板 */
+  const DRAG_THRESHOLD = 8;
   let startX = 0;
   let startY = 0;
   let originX = 0;
@@ -373,7 +395,7 @@ export async function mountUI() {
     if (!dragging) return;
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
-    if (!moved && Math.hypot(dx, dy) < 5) return;
+    if (!moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
     moved = true;
     pos = clampPos({ x: originX + dx, y: originY + dy });
     applyPos(pos);
@@ -384,29 +406,38 @@ export async function mountUI() {
     if (!dragging) return;
     dragging = false;
     icon.releasePointerCapture(e.pointerId);
+    suppressClickUntil = Date.now() + 350; // 吞掉收尾的 click（拖拽与开合都会跟一次），免得双重开关
     if (moved) {
       storage.set(POS_KEY, pos);
-      suppressClick = true; // 拖拽收尾会紧跟一次 click，须吞掉，免得拖完顺手把面板开关翻了
-    }
-  });
-
-  // 开合走 click：鼠标点击与键盘 Enter/Space 都汇入这里（pointerup 只管落位，不再直接翻面板）
-  icon.addEventListener('click', () => {
-    if (suppressClick) {
-      suppressClick = false;
       return;
     }
+    // 未拖动的点按直接开合：真实触摸下 click 是否产生不受控（游戏常 preventDefault 吞掉），
+    // 不能只依赖 click；click 保留给键盘 Enter/Space（无 pointer 序列）
     panel.hidden ? openPanel() : closePanel();
   });
 
-  // 点击外部收起：shadow DOM 内事件在 document 上 target 被重定向为 host
-  document.addEventListener(
-    'click',
-    (e) => {
-      if (panel.hidden) return;
-      if (e.target === host || host.contains(e.target)) return;
-      closePanel();
-    },
-    true,
-  );
+  icon.addEventListener('pointercancel', () => {
+    dragging = false; // 系统手势接管的半途结束：不 toggle，避免误开/误关
+  });
+
+  // click 只处理键盘 Enter/Space 与未经过 pointer 序列的合成点击；
+  // pointerup 已开合过的情况由 suppressClickUntil 时间窗吞掉（过期自动失效，不会残留）
+  icon.addEventListener('click', () => {
+    if (Date.now() < suppressClickUntil) return;
+    panel.hidden ? openPanel() : closePanel();
+  });
+
+  // 点击外部收起：shadow DOM 内事件在 document 上 target 被重定向为 host（图标/面板/自绘
+  // 下拉菜单都挂在 host 里，点它们不会误触）。移动壳里游戏常在 touchstart 阶段 preventDefault
+  // 吞掉后续 click，PC 的 click 路径在触摸下会失效，故同一判据同时挂 pointerdown/mousedown/
+  // touchstart（模拟器注入的输入不一定有 pointerdown，与 mobile-ui 菜单的收场通道保持一致）。
+  const closeIfOutside = (e) => {
+    if (panel.hidden) return;
+    if (e.target === host || host.contains(e.target)) return;
+    closePanel();
+  };
+  document.addEventListener('pointerdown', closeIfOutside, true);
+  document.addEventListener('mousedown', closeIfOutside, true);
+  document.addEventListener('touchstart', closeIfOutside, { capture: true, passive: true });
+  document.addEventListener('click', closeIfOutside, true);
 }
