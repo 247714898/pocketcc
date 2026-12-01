@@ -11,7 +11,7 @@ import { shouldBadge } from '../update.js';
 import { fetchSnapshot, runSource, updateSnapshot } from '../update-client.js';
 import { iconSVG } from './icon-svg.js';
 import { isCombat, setCombatMode } from '../mode.js';
-import { ICON_SIZE, PANEL_W, POS_KEY } from './consts.js';
+import { iconSize, PANEL_W, POS_KEY } from './consts.js';
 import { PANEL_CSS } from './panel-css.js';
 import { clampPos, rescuePos, readIconPos } from './icon-pos.js';
 import {
@@ -40,6 +40,10 @@ export async function mountUI() {
   const host = document.createElement('div');
   host.id = 'pocketcc-host';
   host.style.cssText = 'all:initial;';
+  // 图标直径随视口短边收敛（手机约 29~34px，桌面 44px）；CSS 变量交给 .pc-icon，SVG 用 100% 跟随。
+  // 旋转/分屏后短边可能变，resize 分支里重算（见下方）。
+  let iconPx = iconSize();
+  host.style.setProperty('--pc-icon-size', `${iconPx}px`);
   const root = host.attachShadow({ mode: 'open' });
 
   const style = document.createElement('style');
@@ -72,7 +76,7 @@ export async function mountUI() {
     icon.classList.toggle('combat', isCombat());
     icon.innerHTML =
       '<span class="pc-halo"></span>' +
-      iconSVG(isCombat(), ICON_SIZE) +
+      iconSVG(isCombat(), iconPx) +
       (hasBadge() ? '<span class="pc-badge" title="新版本已就绪"></span>' : '');
   }
   renderIcon();
@@ -89,6 +93,21 @@ export async function mountUI() {
   document.body.appendChild(host);
 
   wirePanel(panel);
+
+  // 窄屏 TAB 条是单行横滑：两端淡蓝小箭头提示哪边还有未露出的类别（纯视觉，不拦截触摸）。
+  // 面板 hidden 时布局为零量不到溢出，故除 scroll 事件外，开面板/resize 后还要主动重算一次。
+  const tabScroll = panel.querySelector('.pc-tabscroll');
+  const tabbar = panel.querySelector('.pc-tabbar');
+  /** 按横滑位置切换两端箭头：哪边还有内容就亮哪边（桌面纵向 TAB 无横向溢出，永不亮） */
+  function syncTabMore() {
+    if (!tabScroll || !tabbar) return;
+    const max = tabbar.scrollWidth - tabbar.clientWidth;
+    const x = tabbar.scrollLeft;
+    tabScroll.classList.toggle('pc-more-l', max > 1 && x > 1);
+    tabScroll.classList.toggle('pc-more-r', max > 1 && x < max - 1);
+  }
+  if (tabbar) tabbar.addEventListener('scroll', syncTabMore, { passive: true });
+
   refreshFieldVisibility(panel); // 条件字段（fd.showIf）初始态：按当前配置把不该出现的行收起
   refreshTabGates(panel); // 活动型 TAB（CQ26印石）初始可点态；游戏符号未就绪时下面开面板还会再核一次
   refreshFeatureAvailability(panel); // 功能卡片/子项的可用性（场景/战斗模式/活动闸）初始置灰态
@@ -219,11 +238,21 @@ export async function mountUI() {
     resizeTimer = setTimeout(() => {
       resizeTimer = null;
       const nvw = window.innerWidth;
-      const rightGap = lastVW - (pos.x + ICON_SIZE); // 图标右缘到旧视口右边距（拖拽 clampPos 保证 ≥0）
-      pos = clampPos({ x: nvw - rightGap - ICON_SIZE, y: pos.y }); // 新视口过窄时贴左/右缘兜底
+      const rightGap = lastVW - (pos.x + iconPx); // 图标右缘到旧视口右边距（拖拽 clampPos 保证 ≥0）
+      // 短边变化（竖→横/分屏/窗口缩放）会改图标直径：先换尺寸并重出 SVG，右缘仍贴原右距
+      const nextPx = iconSize();
+      if (nextPx !== iconPx) {
+        iconPx = nextPx;
+        host.style.setProperty('--pc-icon-size', `${nextPx}px`);
+        renderIcon();
+      }
+      pos = clampPos({ x: nvw - rightGap - iconPx, y: pos.y }); // 新视口过窄时贴左/右缘兜底
       lastVW = nvw;
       applyPos(rescuePos(pos));
-      if (!panel.hidden) placePanel();
+      if (!panel.hidden) {
+        placePanel();
+        syncTabMore(); // 视口宽变→TAB 条溢出状态/箭头跟着变
+      }
       storage.set(POS_KEY, pos); // x 语义已随视口平移，同步存档
     }, 120);
   });
@@ -256,8 +285,14 @@ export async function mountUI() {
     panel.style.visibility = 'hidden';
     panel.hidden = false;
     const panelH = panel.offsetHeight;
+    const panelW = panel.offsetWidth;
     panel.hidden = true;
     panel.style.visibility = '';
+    // 实测宽可能与 pw 有偏差（移动端 vw 与 innerWidth 不等、滚动条槽等）：按真实宽再钉一次，防右缘出屏
+    if (panelW && panelW !== pw) {
+      left = Math.max(8, Math.min(left, window.innerWidth - panelW - 8));
+      panel.style.left = `${left}px`;
+    }
     let top = rect.top - panelH - 12;
     if (top < 8) top = rect.bottom + 12;
     // 图标靠下 + 面板较高时上/下两方案都可能探出视口：再钉一次，保证整块可见（CSS 已把面板高限到 100vh-16）
@@ -286,6 +321,7 @@ export async function mountUI() {
       el.focus({ preventScroll: true });
       break;
     }
+    syncTabMore(); // 面板由 hidden 转可见后才有布局宽度，此时才能判断 TAB 条是否溢出
   }
   /** 收起面板 */
   function closePanel() {

@@ -4,16 +4,18 @@ import { ICON_SIZE, PANEL_W } from './consts.js';
 
 /** @type {string} */
 export const PANEL_CSS = `
-    .pc-icon{position:fixed;width:${ICON_SIZE}px;height:${ICON_SIZE}px;border-radius:50%;
+    /* 图标直径随视口短边收敛（consts.iconSize）：--pc-icon-size 由 mountUI 写入，缺省回桌面设计尺寸。
+       svg 强制 100% 跟随按钮，改尺寸只需改 CSS 变量，不必重排 SVG 内容。 */
+    .pc-icon{position:fixed;width:var(--pc-icon-size,${ICON_SIZE}px);height:var(--pc-icon-size,${ICON_SIZE}px);border-radius:50%;
       background:transparent;border:none;padding:0;
       display:flex;align-items:center;justify-content:center;
       cursor:pointer;user-select:none;touch-action:none;
       z-index:2147483647;}
-    .pc-icon svg{position:relative;z-index:1;
+    .pc-icon svg{position:relative;z-index:1;width:100%;height:100%;
       filter:drop-shadow(0 0 10px rgba(47,155,255,.7)) drop-shadow(0 2px 5px rgba(0,0,0,.55));transition:filter .15s;}
     @media (hover:hover){.pc-icon:hover svg{filter:drop-shadow(0 0 13px rgba(47,155,255,.9)) drop-shadow(0 2px 5px rgba(0,0,0,.55)) brightness(1.2);}}
     .pc-icon.combat svg{filter:drop-shadow(0 0 12px rgba(255,59,48,.95)) drop-shadow(0 2px 5px rgba(0,0,0,.55));}
-    /* 光晕层必须明显大于图标：亮带半径要落在不透明圆盘（约 21px）之外，否则整圈被圆盘盖住。 */
+    /* 光晕层必须明显大于图标：亮带半径要落在不透明圆盘（约直径的 48%）之外，否则整圈被圆盘盖住。 */
     .pc-halo{position:absolute;left:50%;top:50%;width:190%;height:190%;
       transform:translate(-50%,-50%);border-radius:50%;pointer-events:none;z-index:0;
       background:radial-gradient(circle closest-side,
@@ -43,11 +45,28 @@ export const PANEL_CSS = `
       .pc-mrstar{transition:transform .1s,color .1s;}
       .pc-frkcaret{transition:transform .12s;}
     }
-    .pc-mode{display:flex;align-items:center;justify-content:space-between;gap:8px;
-      margin:2px 0 10px;padding:8px 10px;border-radius:8px;cursor:pointer;
-      border:1px solid rgba(255,120,90,.35);background:rgba(255,90,60,.10);}
-    .pc-mode span{font-weight:600;font-size:13px;color:#ffd0b8;}
-    .pc-mode input{width:16px;height:16px;cursor:pointer;}
+    /* 触屏/窄屏：光晕收成贴边软光。190% 的光晕再乘呼吸 1.3~1.38 倍，峰值直径近图标本体的 2.6 倍，
+       盖住游戏 HUD、观感像图标被放大；只收光晕几何与亮度。
+       150% 时亮环半径约 0.62×直径，仍落在圆盘半径（约 0.48×直径）之外，不会出现“半圈被圆盘盖住”。 */
+    @media (pointer:coarse),(max-width:560px){
+      .pc-halo{width:150%;height:150%;filter:blur(4px);
+        background:radial-gradient(circle closest-side,
+          rgba(110,190,255,0) 0 50%, rgba(110,190,255,.5) 70%,
+          rgba(140,205,255,.8) 82%, rgba(110,190,255,0) 100%);}
+      .pc-icon.combat .pc-halo{filter:blur(5px);
+        background:radial-gradient(circle closest-side,
+          rgba(255,95,65,0) 0 50%, rgba(255,95,65,.55) 70%,
+          rgba(255,130,100,.85) 82%, rgba(255,95,65,0) 100%);}
+    }
+    /* 标题行：标题 + 战斗模式胶囊（原为面板里独占一整行，挤在状态胶囊里又太窄，挪到标题右侧省高度） */
+    .pc-titlerow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;}
+    /* 特异度高于后面的 .pc-panel h3，把标题自带的下边距收进外层行，避免标题行多出 8px */
+    .pc-panel .pc-titlerow h3{margin:0;}
+    .pc-modechip{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;
+      border:1px solid rgba(255,120,90,.35);background:rgba(255,90,60,.10);cursor:pointer;
+      font-size:12px;line-height:1.5;color:#ffd0b8;white-space:nowrap;user-select:none;flex:0 0 auto;}
+    .pc-modechip input{width:14px;height:14px;margin:0;cursor:pointer;}
+    .pc-modechip:has(input:checked){border-color:rgba(255,140,100,.8);background:rgba(255,90,60,.30);color:#ffe2d4;}
     /* 头部行：世界态胶囊左 + 钻石胶囊右（钻石纯本地读数，开面板期间 2s 轻刷） */
     .pc-headrow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;}
     /* 钻石胶囊：当前余额 + 背包钻石道具货值，悬停 title 看拆解 */
@@ -74,9 +93,10 @@ export const PANEL_CSS = `
     .pc-panel[hidden]{display:none;}
     .pc-panel h3{margin:0 0 8px;font-size:14px;font-weight:600;letter-spacing:.5px;color:#cfe8ff;}
     .pc-sub{margin-left:8px;font-size:11px;font-weight:400;opacity:.6;letter-spacing:1.5px;}
-    /* 左右两栏：左 TAB，右内容。 */
+    /* 左右两栏：左 TAB，右内容。TAB 条外包 .pc-tabscroll，窄屏横滑时给两端箭头当定位容器 */
     .pc-tabs{display:flex;gap:12px;align-items:stretch;}
-    .pc-tabbar{flex:0 0 88px;display:flex;flex-direction:column;gap:4px;
+    .pc-tabscroll{position:relative;flex:0 0 88px;min-width:0;}
+    .pc-tabbar{display:flex;flex-direction:column;gap:4px;
       border-right:1px solid rgba(255,255,255,.12);padding-right:10px;}
     .pc-tab{appearance:none;text-align:left;border:none;background:transparent;color:#e8eef7;
       font:inherit;font-size:13px;padding:8px 10px;border-radius:8px;cursor:pointer;
@@ -87,6 +107,26 @@ export const PANEL_CSS = `
     .pc-tab:disabled{opacity:.4;cursor:not-allowed;}
     @media (hover:hover){.pc-tab:disabled:hover{background:transparent;}}
     .pc-tabpanes{flex:1;min-width:0;}
+    /* 竖屏手机（面板宽度被 100vw 收窄）：左 TAB 定宽 88px 不参与收缩，会把内容列挤到 ~235px，
+       卡内多列行溢出被裁，故窄屏把 TAB 条移到顶部单行横滑。两端用淡蓝小箭头提示哪边还有未露出的类别
+       （6 个类别在 360px 屏上约露出一半，箭头是“还能滑”的显式线索，不占额外高度）。 */
+    @media (max-width:560px){
+      .pc-tabs{flex-direction:column;gap:8px;align-items:stretch;}
+      .pc-tabscroll{flex:0 0 auto;width:100%;}
+      .pc-tabbar{flex-direction:row;gap:4px;overflow-x:auto;overflow-y:hidden;
+        -webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;scrollbar-width:none;
+        border-right:none;border-bottom:1px solid rgba(255,255,255,.12);padding:0 0 8px;}
+      .pc-tabbar::-webkit-scrollbar{display:none;}
+      .pc-tab{flex:0 0 auto;white-space:nowrap;padding:6px 10px;}
+      /* 哪边还有未露出的 TAB 就在哪边亮一个小箭头（index.js 按 scrollLeft 切 .pc-more-l/.pc-more-r） */
+      .pc-tabscroll::before,.pc-tabscroll::after{content:'';position:absolute;top:calc(50% - 4px);
+        width:7px;height:7px;margin-top:-5px;border-top:2px solid #7fc4ff;border-right:2px solid #7fc4ff;
+        opacity:0;pointer-events:none;z-index:1;filter:drop-shadow(0 0 3px rgba(6,10,16,.95));}
+      .pc-tabscroll::before{left:-2px;transform:rotate(-135deg);}
+      .pc-tabscroll::after{right:-2px;transform:rotate(45deg);}
+      .pc-tabscroll.pc-more-l::before,.pc-tabscroll.pc-more-r::after{opacity:.95;}
+      .pc-tabpanes{flex:1 1 auto;}
+    }
     .pc-pane{max-height:56vh;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding-right:2px;}
     /* 固定滞动条槽宽度 + 细滑动条：避免内容超高时滞动条出现/消失导致面板横向跳动 */
     .pc-pane::-webkit-scrollbar{width:8px;}

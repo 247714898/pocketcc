@@ -458,7 +458,7 @@ function renderCategoryPane(cat, active) {
 }
 
 /**
- * 面板主体 HTML：标题 + 战斗模式开关 + 左 TAB 条 + 右内容区
+ * 面板主体 HTML：标题行（标题 + 战斗模式胶囊）+ 头部胶囊行（世界态/钻石）+ TAB 条/内容区
  * @returns {string}
  */
 export function buildPanelHTML() {
@@ -468,15 +468,19 @@ export function buildPanelHTML() {
   ).join('');
   const panes = MENU.map((c, i) => renderCategoryPane(c, i === 0)).join('');
   return `
-      <h3>口袋控制中心<span class="pc-sub">POCKETCC</span></h3>
+      <div class="pc-titlerow">
+        <h3>口袋控制中心<span class="pc-sub">POCKETCC</span></h3>
+        <label class="pc-modechip" title="战斗模式（F8）"><input type="checkbox" id="pc-combat"><span>战斗模式</span></label>
+      </div>
       <div class="pc-headrow">
         <div class="pc-world" id="pc-world"></div>
         <div class="pc-gem" id="pc-gem"></div>
       </div>
       <div id="pc-upd-banner"></div>
-      <label class="pc-mode"><span>战斗模式</span><input type="checkbox" id="pc-combat"></label>
       <div class="pc-tabs">
-        <div class="pc-tabbar" role="tablist" aria-orientation="vertical" aria-label="功能分类">${tabs}</div>
+        <div class="pc-tabscroll">
+          <div class="pc-tabbar" role="tablist" aria-orientation="vertical" aria-label="功能分类">${tabs}</div>
+        </div>
         <div class="pc-tabpanes">${panes}</div>
       </div>`;
 }
