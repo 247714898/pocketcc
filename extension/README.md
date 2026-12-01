@@ -43,7 +43,7 @@
 - **日志上送** — 与报文录制平行的独立开关（不同存储键/不同端点）：`core/log.js` 单点 tee 到 `core/log-collect.js`，缓冲+连续同文案折叠后批量 POST 到 dashcam `/log`；长期常开设计，热路径仅一次判空+push（序列化/网络全部延迟到 flush），录制器自身日志走 quiet 豁免防自录回声。
 - **设置备份** — 导出/导入配置 blob（不含运行数据），导入逐键并入、写完重读盘并全量重推，即时生效不必刷新页面。判据在 `core/settings-io.js`，口径见[使用 · 设置备份](#设置备份导出--导入)。
 - **战斗模式总开关** — 面板上的全局开关（或热键 `F8`）：开启时派行军类的功能主动挂起，纯发包类与会话看门狗继续跑；浮动图标同步切换日常/战斗双态并带呼吸光晕。
-- **在线自动升级** — 本地壳季度级换一次，日常只把新远程体传 OSS：后台每 4h 检查、下正文、双验（SHA-256 + HMAC）后只落缓存，面板/角标/欢迎页脚提示「刷新页面即生效」；OSS 挂了照旧跑包内基线，零中断。
+- **在线自动升级** — 本地壳季度级换一次，日常只把新远程体传 OSS：后台每 4h 检查、下正文、校验（SHA-256 + ECDSA P-256 验签）后只落缓存，面板/角标/欢迎页脚提示「刷新页面即生效」；OSS 挂了照旧跑包内基线，零中断。
 - **菜单树驱动面板** — Shadow DOM 左右两栏：左为类别 TAB（**玩家设置 / 联盟设置 / 活动设置 / CQ26印石 / 战斗设置 / 系统设置** 六个，切换只换右栏），右为卡片列表（组卡片带主闸门开关，关则级联停用子项；功能卡片带启用开关，可展开详细字段）。层级定义在 `core/menu.js`，字段/存储/默认值仍在各功能 descriptor；一键型日常与快捷战斗只出 checkbox 不需详细参数，改动即存档即生效。
 
 ## 架构
@@ -154,6 +154,7 @@ extension/
    │  │  ├─ storage.js       MAIN→bridge 代理读写 chrome.storage（UID 前缀下 config/data 两个 blob + slot 分片 + raw 通道）
    │  │  ├─ settings-io.js   设置备份导出/导入判据纯函数（信封 schema/文件名/逐键取舍），不碰 DOM 与 storage
    │  │  ├─ update.js        升级通道判据单一真相（版本/清单/地址/就绪选择/下载决策/验签/提示口径），纯函数无 I/O；`BASELINE_URL` 声明处
+   │  │  ├─ update-keys.js   验签公钥常量（SPKI base64 + 签名算法口径）：公开、随壳分发；私钥只在发布端
    │  │  ├─ update-client.js MAIN 侧只读镜像：向 bridge 取快照、订阅状态广播，供面板/角标/欢迎页脚消费
    │  │  ├─ log.js           统一日志 [POCKETCC://MODULE] + sink tee 口
    │  │  ├─ log-collect.js   日志上送器（window.pocketcc.logCollect）：缓冲 + 折叠 + 批量 POST dashcam /log
@@ -217,11 +218,11 @@ npm run ui-audit      # 窄屏布局：生成审计页并在 http://127.0.0.1:81
 
 ### 开发调试与升级通道
 
-日常调试**不需要任何密钥**：dev 构建（`npm run build` / `watch`）把 `__OSS_BASE__` 与 `__UPDATE_KEY__` 一律注入空串，`configured()` 即为 false，`runCheck` 开头就把状态归 `unconfigured` 直接返回——不发请求、不下载正文，跑的是磁盘上你刚构建出来的那份 `dist/remote.js`。dev 构建也不碰 `host_permissions`，不会撤销发布用的那条域名权限。
+日常调试**不需要任何密钥**：dev 构建（`npm run build` / `watch`）把 `__OSS_BASE__` 注入空串，`configured()` 即为 false（基址或验签公钥任一为空都视为未配置），`runCheck` 开头就把状态归 `unconfigured` 直接返回——不发请求、不下载正文，跑的是磁盘上你刚构建出来的那份 `dist/remote.js`。dev 构建也不碰 `host_permissions`，不会撤销发布用的那条域名权限。
 
 一个细节以前会咬人、现在不会了：`serveBundle` **不看 `configured()` 闸门**，它照样读升级缓存、与包内基线比个高并取高的那份执行。早期 dev 与发布壳共用一个 `manifest.key`（⇒ 同一个扩展 ID ⇒ 共用 `chrome.storage.local`），装过发布壳再回 dev 调试就会被那份旧缓存抢先。现在三档通道各持一组 key、各是独立实例（见下节「发布通道」），dev 读的是 `pccupd.dev:bundle`，与正式/快照的缓存天然分开，不需要再手动「清除已下载包」。
 
-一句口诀：**调试不带钥，发版才带钥**。但 `UPDATE_BASES` 一旦填成真实地址，`esbuild.config.mjs` 那道「有基址、无密钥即退出」的 fail-fast 就对所有发布形态生效（`build:release` / `pack:release` / `pack:snapshot` / `publish:release` / `publish:snapshot`）——这些都必须先设好 `PCC_UPDATE_KEY`；只有 `npm run build` / `watch`（dev 通道）不需要。
+一句口诀：**调试不碰远程，发版才签名**——签名是「仓库里常驻的公钥 + 仓库外常驻的私钥」，不是每次构建现填的密钥。`UPDATE_BASES` 一旦填成真实地址，`esbuild.config.mjs` 那道「有基址、无验签公钥即退出」的 fail-fast 就对所有发布形态生效（`build:release` / `pack:release` / `pack:snapshot` / `publish:release` / `publish:snapshot`）；公钥已随 `core/update-keys.js` 入库，故这些构建本身零密钥，只有 `publish:*` 需要签名私钥（见「发远程体」）。
 
 两条与「壳 exec 远程体」这个注入方式绑定的调试事实：
 
@@ -325,7 +326,9 @@ dev 也**不出分发包**：`package-release.mjs --channel=dev` 会直接中断
 **snapshot：自己先吃真实分发链路**
 
 ```bash
-export PCC_UPDATE_KEY='<与正式同一把>'   # Git Bash 写法；PowerShell / CMD 见下文「环境变量在 Windows 上怎么设」
+# 两把密钥都缺省读仓库根文件（都已 gitignore、不随仓库分发）：
+#   .update-hmac-key      HMAC 兼容钥（只给 1.0.0 旧壳生成 hmac 字段；PCC_UPDATE_KEY_FILE / --update-key= 可覆写）
+#   .update-sign-key.pem  ECDSA 签名私钥（PCC_SIGN_KEY_FILE / --sign-key= 可覆写）
 # 需要新版才改根 package.json 的 version（通常 Z++），然后：
 npm run publish:snapshot -- --notes="快照：改了行军回收"
 ```
@@ -337,7 +340,7 @@ npm run publish:snapshot -- --notes="快照：改了行军回收"
 **release：发给所有人**
 
 ```bash
-export PCC_UPDATE_KEY='<同一把>'
+# 密钥同快照：缺省读 .update-hmac-key 与 .update-sign-key.pem，无需每次 export
 npm run publish:release -- --notes="修了自动下田卡格"
 ```
 
@@ -345,7 +348,7 @@ npm run publish:release -- --notes="修了自动下田卡格"
 
 **转正（快照 → 正式）不必升号**：同一批代码跑一次 `npm run publish:release`，把新出来的 `extension/out/release/oss/` 那两个文件传上去即可；朋友侧零动作。
 
-**缺密钥时的表现**：`pack:release` / `pack:snapshot` / `publish:release` / `publish:snapshot` 都会 fail-fast 报「配了升级基址却没给 HMAC 密钥」；只有 dev 不受影响（它就是靠空串把整条远程通道短路掉的）。
+**缺密钥时的表现**：`publish:release` / `publish:snapshot` 需要两样不同的东西——清单 `sig` 用的**签名私钥**（缺省 `.update-sign-key.pem`，或 `--sign-key=` / `PCC_SIGN_KEY_FILE`）与 `hmac` 兼容字段用的 **HMAC 兼容钥**（缺省 `.update-hmac-key`，或环境变量 `PCC_UPDATE_KEY` / `--update-key=`），缺一样都 fail-fast（私钥与内置公钥不是一对也会当场中止）；`pack:release` / `pack:snapshot` 出壳**不需要任何密钥**（壳里只嵌入公开的验签公钥）。只有 dev 不受影响（它靠空基址把整条远程通道短路掉）。
 
 ### 出壳：`npm run pack:release`（快照：`npm run pack:snapshot`）
 
@@ -372,39 +375,62 @@ release 构建相对开发包的差异：`minify: true` + **关闭 sourcemap** +
 
 下面按正式通道写，快照走同一条流程、只是命令带 `--channel=snapshot`、目录换成各自那份（速查见上文「三档构建速查」）。
 
-两个前提：`esbuild.config.mjs` 顶部的 `UPDATE_BASES` 已填成真实地址（按通道取；留空即该通道不启用，脚本会 fail-fast），HMAC 密钥走环境变量 `PCC_UPDATE_KEY`（**不入库、不写进脚本**）。两个常量都是构建期常量、运行期不可改，但管的完全是两件事：
+前提：`esbuild.config.mjs` 顶部的 `UPDATE_BASES` 已填成真实地址（按通道取；留空即该通道不启用，脚本会 fail-fast）；发布端另持签名私钥。清单现在是**双字段**：`sig`（ECDSA P-256 签名，新壳只认它）与 `hmac`（HMAC-SHA256，仅为已分发的 1.0.0 旧壳保留的兼容字段）。三样东西各管各的，都是「换一次→重发壳」级别：
 
-| 常量 | 管什么 | 换成另一个的代价 |
+| 组件 | 管什么 | 换掉的代价 |
 | --- | --- | --- |
 | `UPDATE_BASES[channel]` | **去哪拿**。清单地址 = 基址 + `latest.json`；正文地址 = 基址 + 清单里的相对 `file`。它是客户端唯一的信任边界 | 地址烧在壳里、面板刻意不提供配置项 → 换基址等于重发所有人手上的壳 |
-| `PCC_UPDATE_KEY` | **拿到的是不是我签的那份**。发布侧用它签清单里的 `hmac`，运行侧 SW 用同一把对下载的正文复算 HMAC，与 SHA-256 组成双验 | **一把长期固定复用**。换钥 = 老壳对上任意新清单全部验签失败、连续三次即熔断，也只能重发壳 |
+| `UPDATE_PUBKEY_SPKI`（公钥，`core/update-keys.js`） | **拿到的是不是我签的那份**。运行侧先比 SHA-256，再验 `sig`；公钥是公开常量，谁都能验、只有私钥能签 | 换密钥对 = 存量新壳对上任意新清单验签失败（连续三次熔断），只能重发壳 |
+| `PCC_UPDATE_KEY`（HMAC 兼容钥，`.update-hmac-key` 或环境变量） | 只为清单的 `hmac` 字段服务——1.0.0 旧壳还只认它 | **1.0.0 壳清零前既不能停发 `hmac`、也不能换这把钥**；清零后即可退役 |
 
-地址不是秘密（本来就在每个人手上），所以 `UPDATE_BASES` 写进仓库是设计使然；密钥一旦入库，任何人 fork 就能自己签包，所以它只来自环境变量或 `--update-key=`。
+地址不是秘密（本来就在每个人手上），所以 `UPDATE_BASES` 写进仓库是设计使然；公钥同理。**私钥一旦入库，任何人 fork 就能自己签包**，所以它只在发布端（`.update-sign-key.pem`，已 gitignore），且发布前会用「私钥导出公钥 == 内置公钥」自检把错钥拦下。
 
-#### 环境变量在 Windows 上怎么设
+#### HMAC 兼容钥：本地文件（推荐，与签名私钥同构）
 
-只在你要发版的那**一个终端窗口**里设（会话级），关掉就没了，不需要动系统环境变量也不需要重启：
+仓库根 `.update-hmac-key`（已 gitignore）放这把钥。发布脚本的读取顺序：`--update-key=` > `--update-key-file=` / `PCC_UPDATE_KEY_FILE` 指向的文件 > 默认 `.update-hmac-key` > 环境变量 `PCC_UPDATE_KEY`（文件不存在时自动兜底，CI 可继续只用环境变量）。日常只需建一次文件，之后每次发版都不必再 export；发布日志会打印「来源：…/.update-hmac-key」（密钥本体绝不打印）。
 
 ```bash
-# Git Bash
-export PCC_UPDATE_KEY='<密钥>'
+# Git Bash：printf 不追加换行（尾换行会被 trim 掉，内部换行会直接拒收）
+printf '%s' '<密钥>' > .update-hmac-key
 ```
 
 ```powershell
-# PowerShell：务必单引号，双引号会让 $ ` ! 被解释
-$env:PCC_UPDATE_KEY = '<密钥>'
+# PowerShell：-NoNewline 同理
+Set-Content -NoNewline -Encoding ascii '.update-hmac-key' '<密钥>'
 ```
 
 ```cmd
-:: CMD：引号包住整串，否则值会把后面的命令一起吃掉
-set "PCC_UPDATE_KEY=<密钥>"
+:: CMD：<nul set /p 不加换行
+<nul set /p "=<密钥>" > .update-hmac-key
 ```
 
-设完先确认不是空串、又不把密钥打印出来：`echo ${#PCC_UPDATE_KEY}`（bash）或 `$env:PCC_UPDATE_KEY.Length`（PowerShell）。三个坑：
+建完确认长度对、又不把密钥打到屏幕上：`wc -c < .update-hmac-key`（bash）或 `(Get-Content .update-hmac-key -Raw).Length`（PowerShell）。三个坑：
 
-- 粘贴时带进了换行或中间空格。构建侧只 `trim()` 首尾空白，中间多一个字符就等于换了一把钥 → 全部客户端验签失败。
-- 别用 `setx` 或系统属性面板设永久值：明文常驻易被其他进程读到，而且 `setx` 对**已开的窗口无效**，最常出现的怪事就是「我明明设了怎么还报缺钥」。
-- 密钥丢了或换了都得重发所有人的壳，所以第一次就把它存进密码管理器，此后每次发版粘同一个值。
+- 文件里混进换行或首尾空白：脚本 `trim()` 后若仍含换行会直接报错；中间多一个字符就等于换了一把钥 → 1.0.0 旧壳全部 hmac 验不过并连续三次熔断（新壳只认 `sig`，不受影响）。
+- 文件已在 gitignore 名单里（`.update-hmac-key`），别 `git add -f`；也不要把同一把钥再 `setx` 成永久环境变量——文件优先，但两处不一致时排查会很绕。
+- 这把钥在 1.0.0 壳清零前不可换、不可丢，和 `.update-sign-key.pem` 一起备份进密码管理器；两者是不同的密钥，别混存成同一个文件。
+
+#### 签名私钥（发布端独有）
+
+首次使用（或换钥时）在仓库根跑：
+
+```bash
+node scripts/gen-update-sign-key.mjs          # 生成 .update-sign-key.pem，并把公钥写回 core/update-keys.js
+node scripts/gen-update-sign-key.mjs --force  # 已有私钥时强制重生成（= 换钥，必须重发所有人的壳）
+```
+
+- 私钥 `.update-sign-key.pem`（PKCS#8，已 gitignore）**只在发布端**：别压缩进壳、别上传 OSS、别贴进任何仓库文件。丢了无从找回——`publish-oss.mjs` 会用「私钥导出公钥 vs 内置公钥」自检把你拦在发布前；泄露则立刻 `--force` 换钥并重发壳。
+- 公钥 `UPDATE_PUBKEY_SPKI` 是公开常量，写进仓库不是泄露：它的全部意义就是「谁都能验、只有私钥持有者能签」。
+- 生成脚本会打印公钥指纹（16 位十六进制，如 `00db5afc79628a16`）；发布日志与壳产物自检打的是同一个指纹，对得上才算一条链。
+
+#### 兼容迁移纪律（顺序不能反）
+
+清单双写 `hmac` + `sig` 覆盖过渡期，但**必须先发带 `sig` 的清单、再发内置公钥的新壳**：
+
+1. 用新发布脚本发一次清单（旧壳看 `hmac` 照常升级；此时还没有新壳）；
+2. 拿到 OSS 后浏览器直开 `latest.json`，确认 `sig`/`sigAlg` 已就位，再出壳/出 APK 分发；
+3. 若反序（新壳先落地、清单还没 `sig`），新壳会以 `no-sig` 拒绝所有清单并连续三次熔断——只能等下一次带 `sig` 的清单发布后手动「检查更新」复活；
+4. 1.0.0 旧壳全部换新之前，`hmac` 与 `PCC_UPDATE_KEY` 都不得停发/更换；旧壳清零后，`hmac` 字段可以留着不再维护（新壳忽略它）。
 
 发版命令本身：
 
@@ -413,11 +439,11 @@ set "PCC_UPDATE_KEY=<密钥>"
 npm run publish:release -- --notes="修了自动下田卡格"
 ```
 
-脚本零第三方依赖，且**不直连 OSS**（AccessKey 不落脚本），只做四件事：跑一次 release 构建 → 对 `dist/remote.js` 算 SHA-256 + HMAC → 落 `extension/out/release/oss/pocketcc-remote-<ver>.js` 与 `extension/out/release/oss/latest.json` → 自检「地址三处同值」（源码常量 / 已内联进 `background.js` 的值 / `manifest.host_permissions` 条目）后打印上传清单与顺序，再按下一节传那两个文件。
+脚本零第三方依赖，且**不直连 OSS**（AccessKey 不落脚本），只做四件事：跑一次 release 构建 → 对 `dist/remote.js` 算 SHA-256、用私钥签 `sig`（并顺带算 `hmac` 兼容字段）→ 落 `extension/out/release/oss/pocketcc-remote-<ver>.js` 与 `extension/out/release/oss/latest.json` → 自检「地址三处同值」（源码常量 / 已内联进 `background.js` 的值 / `manifest.host_permissions` 条目）与「私钥公钥是一对 + 壳产物含内置公钥」后打印上传清单与顺序，再按下一节传那两个文件。
 
 一次构建同时出「要上传的正文」与「分发包内基线」，两者逐字节一致、版本口径不分家。`extension/out/release/oss/` 里的旧版本正文不删：清单的 `versions[]` 留最近 5 条作回滚索引。
 
-其余旋钮：`--channel=` 是主旋钮（一次定下基址、待上传目录与分发目录，见上节与「发布通道」）；`--min=<ver>` / `--shell-min=<ver>` 是人工吊销位（低于它的版本不再供下载，客户端横幅改口为「此版本已停止支持，请重新加载扩展」且不给刷新按钮），缺省从上一份清单继承、**脚本绝不自动上抬**；`--oss-base=` / `--update-key=` 临时覆写（试跑 `--oss-base=` 会把该域名追加进 `extension/manifest.json`，不想入库就记得删；同 origin 不重复追加）；`--oss-dir=` / `--pkg-dir=` 单独点名目录（只在绕开通道缺省时用）；`--dry-run` 只算摘要与自检、待上传件不落盘，且**分发包只构建到 `.reviewtmp/dryrun-pkg-<通道>/`、绝不碰真实壳目录**（出壳那一步会把 `--update-key=` 一并内联进 `dist/background.js`，早前版本拿一把试跑的钥干跑一次就能把人手上那批壳作废：扩展 ID 未变、装上却恒定验签失败）。但**仍会跑一次 release 构建**，`extension/dist` 会变成发布形态，跑完记得 `npm run build` 回 dev。
+其余旋钮：`--channel=` 是主旋钮（一次定下基址、待上传目录与分发目录，见上节与「发布通道」）；`--min=<ver>` / `--shell-min=<ver>` 是人工吊销位（低于它的版本不再供下载，客户端横幅改口为「此版本已停止支持，请重新加载扩展」且不给刷新按钮），缺省从上一份清单继承、**脚本绝不自动上抬**；`--oss-base=` 临时覆写（试跑 `--oss-base=` 会把该域名追加进 `extension/manifest.json`，不想入库就记得删；同 origin 不重复追加）；`--sign-key=<path>` 临时点名签名私钥（缺省 `PCC_SIGN_KEY_FILE` → `.update-sign-key.pem`；只影响本次签名，不进任何产物）；`--oss-dir=` / `--pkg-dir=` 单独点名目录（只在绕开通道缺省时用）；`--dry-run` 只算摘要与自检、待上传件不落盘，且**分发包只构建到 `.reviewtmp/dryrun-pkg-<通道>/`、绝不碰真实壳目录**（壳里只嵌入基址与公开公钥，任何私钥都不会进产物，试跑一把错钥也作废不了任何存量壳）。但**仍会跑一次 release 构建**，`extension/dist` 会变成发布形态，跑完记得 `npm run build` 回 dev。
 
 ### 快照通道：先自己吃这一天构建
 
@@ -436,9 +462,9 @@ dev 通道刻意没发布命令：`publish-oss.mjs --channel=dev` 会直接中�
 1. 传 `extension/out/release/oss/pocketcc-remote-<ver>.js`，HTTP 头填 `Cache-Control: public, max-age=31536000, immutable`（文件名自带版本——快照通道还自带摘要段——可永久缓存）。
 2. 浏览器直接打开该 URL，**能看到一大段 JS 文本才继续**。这一步没过就传清单，客户端会指向一个还不存在的文件，连续失败三次即熔断。
 3. 传 `extension/out/release/oss/latest.json`，HTTP 头填 `Cache-Control: no-cache` —— 不设，新版会被缓存挡住，最长要等一轮 alarms（4h）才看得见。以后每次发版：正文是**新增**，清单是**覆盖**。
-4. 传完别在控制台编辑这两个文件：字节一改摘要就对不上。`Content-Type` 不用管（客户端只按文本读）；清单里的 `size` 仅展示，真校验只认 `sha256` + `hmac`。
+4. 传完别在控制台编辑这两个文件：字节一改摘要/签名就对不上。`Content-Type` 不用管（客户端只按文本读）；清单里的 `size` 仅展示，真校验认 `sha256` + `sig`（1.0.0 旧壳认 `hmac`，故两个字段都得在）。
 
-发快照时上面四步一字不改，只把本地待上传目录 `extension/out/release/oss/` 换成 `extension/out/snapshot/oss/`、OSS 上的目标前缀换成 `/extension/snapshot/`（正文文件名多了一段摘要，不影响步骤）。**两个通道的文件绝不互抄**：清单里的 `hmac` 虽同钥可算，但 `versions[]` 回滚史各自一份。
+发快照时上面四步一字不改，只把本地待上传目录 `extension/out/release/oss/` 换成 `extension/out/snapshot/oss/`、OSS 上的目标前缀换成 `/extension/snapshot/`（正文文件名多了一段摘要，不影响步骤）。**两个通道的文件绝不互抄**：清单里的 `hmac`/`sig` 虽同钥可算，但 `versions[]` 回滚史各自一份。
 
 快照通道同号重发时记得：旧正文对象**别删也别盖**（immutable 缓存里已经存着它，删了会让旧机器回滚不了），只需覆盖清单。
 
@@ -448,9 +474,9 @@ dev 通道刻意没发布命令：`publish-oss.mjs --channel=dev` 会直接中�
 
 装壳是一次性人工动作：`chrome://extensions`（或 `edge://extensions`）→ 开发者模式 → 「加载解压缩的扩展」选 `extension/out/release/pocketcc-extension/` 这一层（快照通道则是 `extension/out/snapshot/pocketcc-extension/`；两个都能装，但**只启用一个**，见「发布通道」）。
 
-**第一次装完什么都不会发生，这是对的**：包内基线的版本 = `manifest.version`，清单的 `latest` 也是同号、正文又同源于一次构建（快照通道连摘要也一致 ⇒ 同一个发布身份），`pickBundle` 走到「身份未变」→ `stay / uptodate`，既不下载也不出横幅。此时通道状态应为 `uptodate`，面板不给任何升级提示；出现 `unconfigured`（基址或密钥没吃到）、`failed`（校验未通过）或 `fused`（已熔断）才是问题。
+**第一次装完什么都不会发生，这是对的**：包内基线的版本 = `manifest.version`，清单的 `latest` 也是同号、正文又同源于一次构建（快照通道连摘要也一致 ⇒ 同一个发布身份），`pickBundle` 走到「身份未变」→ `stay / uptodate`，既不下载也不出横幅。此时通道状态应为 `uptodate`，面板不给任何升级提示；出现 `unconfigured`（基址或验签公钥没吃到）、`failed`（校验未通过）或 `fused`（已熔断）才是问题。
 
-要验整条下载链路：正式通道发一个真新版本，只把根 `package.json` 的 `version` 按上节规则抬一级（小修小补就 `1.0.0` → `1.0.1`，**代码一行不用改**——版本号会内联进远程体的 `__PCC_VERSION__`，正文天然与上一版字节不同，不撞同号禁忌），`npm run publish:release` → 只传 `pocketcc-remote-1.0.1.js` + 覆盖 `latest.json` → 游戏页**刷新一次**收到横幅「新版 v1.0.1 已下载完成，刷新页面即生效」→ **再刷新一次**才生效，面板转为「已下载的新版 · v1.0.1」。这两次刷新的分工就是整套设计：第一次只走「取清单 → 下正文 → 双验 → 落缓存」，第二次才由壳从缓存 handOff。
+要验整条下载链路：正式通道发一个真新版本，只把根 `package.json` 的 `version` 按上节规则抬一级（小修小补就 `1.0.0` → `1.0.1`，**代码一行不用改**——版本号会内联进远程体的 `__PCC_VERSION__`，正文天然与上一版字节不同，不撞同号禁忌），`npm run publish:release` → 只传 `pocketcc-remote-1.0.1.js` + 覆盖 `latest.json` → 游戏页**刷新一次**收到横幅「新版 v1.0.1 已下载完成，刷新页面即生效」→ **再刷新一次**才生效，面板转为「已下载的新版 · v1.0.1」。这两次刷新的分工就是整套设计：第一次只走「取清单 → 下正文 → 验签 → 落缓存」，第二次才由壳从缓存 handOff。
 
 快照通道要验同一条链路不必抬号：代码改一处（或干脆不改，只等构建时间戳类字节变）再 `npm run publish:snapshot`，新正文摘要就与基线不同，客户端会把它当另一份发布拉下来——面板上两份正文会显示为 `v1.0.0@03b39054`（正在运行）与 `v1.0.0@aa11bb22`（本地已就绪）。
 
@@ -467,7 +493,7 @@ dev 通道刻意没发布命令：`publish-oss.mjs --channel=dev` 会直接中�
 
 ### 检测与提示
 
-触发四源：SW 唤醒即检（受 60s 最小间隔约束，MV3 下 worker 会被频繁回收）、`chrome.alarms` 每 4h、面板「检查更新」手动、壳执行远程体后一次例行补检（非强制，首装靠它把基线换成新版）。单次流程全程只写缓存、绝不碰正在运行的代码：拉 `latest.json`（1.5s 超时）→ 判发布身份新旧（正式看版本号，快照看 `版本号@摘要`）→ 下正文（6s 超时）→ `crypto.subtle` 双验 → 写全局键 `pccupd<通道后缀>:bundle`（正式无后缀；**刻意绕开 `core/storage.js` 的 UID 前缀**：升级缓存是全局的，按 UID 存会换号即丢且重复占空间）→ 广播状态。
+触发四源：SW 唤醒即检（受 60s 最小间隔约束，MV3 下 worker 会被频繁回收）、`chrome.alarms` 每 4h、面板「检查更新」手动、壳执行远程体后一次例行补检（非强制，首装靠它把基线换成新版）。单次流程全程只写缓存、绝不碰正在运行的代码：拉 `latest.json`（1.5s 超时）→ 判发布身份新旧（正式看版本号，快照看 `版本号@摘要`）→ 下正文（6s 超时）→ `crypto.subtle` 过 SHA-256 + ECDSA 验签 → 写全局键 `pccupd<通道后缀>:bundle`（正式无后缀；**刻意绕开 `core/storage.js` 的 UID 前缀**：升级缓存是全局的，按 UID 存会换号即丢且重复占空间）→ 广播状态。
 
 四层提示，打扰度递增、条件互斥：
 

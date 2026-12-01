@@ -64,6 +64,7 @@
 | [ADR-0001](adr/0001-uid-gated-build-distribution.md) | 构建期按 UID 出授权包                | 已被 0002 取代 |
 | [ADR-0002](adr/0002-remote-bundle-delivery.md)       | 远程下发 bundle（薄壳 + OSS 远程体） | accepted       |
 | [ADR-0003](adr/0003-release-channels.md)             | 发布通道是版本号之外的独立维度       | accepted       |
+| [ADR-0004](adr/0004-asymmetric-update-signing.md)    | 远程体验签改非对称（ECDSA P-256）与存量壳兼容迁移 | accepted |
 
 与 `core/*.md`「一个 API 一篇」的分工：ADR 记的是**整体形态与有意反转**（为什么承担远程下发风险、为什么通道不能进版本号），API 文档记的是**模块内部的取舍**。新增一篇的格式与「什么时候值得写」见 skill `domain-modeling`。
 
