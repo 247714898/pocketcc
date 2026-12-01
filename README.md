@@ -119,15 +119,16 @@ npm start        # 监听 http://127.0.0.1:7391，面板「系统设置」里打
 
 ## 工程构成
 
-仓库并列三个**相互独立**的工程，各有自己的 `package.json`，互不参与对方的构建：
+仓库并列四个**相互独立**的工程，各有自己的 `package.json`，互不参与对方的构建：
 
 | 工程                         | 类型                     | 说明                                                                                                                         | 文档                                         |
 | ---------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
 | [`extension/`](./extension/) | Chrome MV3 扩展          | 发给玩家的那一份：注入游戏页 MAIN world 的自动化辅助主体——会话恢复、日常/活动/战斗自动化、地图与聊天浮层、报文录制           | [extension/README.md](./extension/README.md) |
 | [`dashcam/`](./dashcam/)     | Node.js HTTP 服务        | 本地接收端：把扩展上送的 NDJSON 报文与引擎日志按会话/日期落盘，附只读分析 CLI，供逆向回放                                    | [dashcam/README.md](./dashcam/README.md)     |
 | [`warroom/`](./warroom/)     | Node.js CLI + 静态工作台 | 战报复盘系统：按战报 ID 从游戏自己的报告 OSS 永久缓存原文，解码入库（SQLite），渲染成单文件、零 JavaScript 的战报工作台 HTML | [warroom/README.md](./warroom/README.md)     |
+| [`mobile/`](./mobile/)       | Android WebView 壳（内部工程） | 手机端宿主：把扩展的壳与远程体注入游戏页，附 `bridge-mobile.js` 协议 shim 与前台保活，产出自用 APK | [mobile/README.md](./mobile/README.md)       |
 
-只有 `extension/` 会分发出去；`dashcam/` 与 `warroom/` 是逆向与分析侧的两件工具，都不打进扩展包，也不参与根 `esbuild` 构建。
+只有 `extension/` 会分发出去；`dashcam/` 与 `warroom/` 是逆向与分析侧的两件工具，`mobile/` 是自用的手机壳——三者都不打进扩展包，也不参与根 `esbuild` 构建。
 
 扩展与 dashcam 之间只有单向的数据链路——扩展采集，dashcam 落盘——且链路上的两个开关默认均为关闭：
 
@@ -149,7 +150,7 @@ node cli.js fetch 4878890640079697925     # 下载原文并永久留档（幂等
 node cli.js parse && node cli.js html     # 解码入库 → 渲染 analysis/<id>.html，双击即开
 ```
 
-三者的依赖面，审计时值得先知道：`extension/` 运行期零第三方依赖，只在构建期使用 esbuild；`dashcam/` 纯 `node:http`，同样零依赖；`warroom/` 是全仓库唯一引入三方依赖的工程——`better-sqlite3`（含原生二进制）。根 `package.json` 的 `devDependencies` 只服务构建、检查与测试，不进入任何产物。
+四者的依赖面，审计时值得先知道：`extension/` 运行期零第三方依赖，只在构建期使用 esbuild；`dashcam/` 纯 `node:http`，同样零依赖；`mobile/` 运行期零第三方依赖（宿主只有 androidx），构建期用 esbuild 打协议 shim；`warroom/` 是全仓库唯一引入三方依赖的工程——`better-sqlite3`（含原生二进制）。根 `package.json` 的 `devDependencies` 只服务构建、检查与测试，不进入任何产物。
 
 ## 仓库布局
 
@@ -159,6 +160,7 @@ pocketcc/
 │  └─ docs/              核心模块设计文档 + adr/ 架构决策记录
 ├─ dashcam/              报文/日志接收服务 + 离线分析 CLI，详见 dashcam/README.md
 ├─ warroom/              战报下载·解码·复盘工作台（SQLite + 单文件 HTML），详见 warroom/README.md
+├─ mobile/               Android WebView 手机壳（内部工程）：扩展壳/远程体注入 + bridge-mobile shim，详见 mobile/README.md
 ├─ scripts/              构建发版、架构守卫、协议注册表抽取、录制对拍内核
 ├─ tests/                判据层单测（node:test）
 ├─ GLOSSARY.md           业务与架构术语表
