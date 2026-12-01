@@ -45,6 +45,8 @@ const log = createLog('GLOBALMAP');
 
 /** @type {string} 浮层几何存储键（UID 命名空间下） */
 const GEOM_KEY = 'pocketcc.map.geom';
+/** @type {string} 横竖屏列宽比例存储键（UID 命名空间下） */
+const COL_WIDTH_KEY = 'pocketcc.map.colWidths';
 
 /** 夺宝船在 901 快照里消失超该时长即移出列表（活动结束的残留点位不再展示/查询）。 */
 const SHIP_STALE_MS = 5 * 60 * 1000;
@@ -855,6 +857,11 @@ function makeHandlers() {
         Promise.resolve(storage.set(GEOM_KEY, geom)).catch(() => {});
       } catch (e) {}
     },
+    onColWidthsChange: (ratios) => {
+      try {
+        Promise.resolve(storage.set(COL_WIDTH_KEY, ratios)).catch(() => {});
+      } catch (e) {}
+    },
   };
 }
 
@@ -905,6 +912,13 @@ function install(ctx) {
     .get(GEOM_KEY)
     .then((g) => {
       if (g && overlay) overlay.setGeom(g);
+    })
+    .catch(() => {});
+  // 列宽比例存档：横屏/竖屏各一套；读不到就用内置默认比例，不影响首开
+  storage
+    .get(COL_WIDTH_KEY)
+    .then((r) => {
+      if (r && overlay) overlay.setColWidths(r);
     })
     .catch(() => {});
   installed = true;

@@ -909,7 +909,9 @@ test('玩家表右侧列按内容生成紧凑像素列宽，手动列宽优先�
     _gridTemplates: { player: '' },
     _widths: { player: { name: 220 } },
     _effectiveWidths: { player: {} },
+    _syncOrientation: () => false,
     _availableTableWidth: proto._availableTableWidth,
+    _ratioWidths: proto._ratioWidths,
   };
 
   proto._syncGrid.call(overlay, 'player', rows);
@@ -940,7 +942,9 @@ test('玩家表右侧列按内容生成紧凑像素列宽，手动列宽优先�
     _gridTemplates: { player: '' },
     _widths: { player: { name: 220 } },
     _effectiveWidths: { player: {} },
+    _syncOrientation: () => false,
     _availableTableWidth: proto._availableTableWidth,
+    _ratioWidths: proto._ratioWidths,
   };
   proto._syncGrid.call(narrowOverlay, 'player', rows);
   const narrowParts = narrowOverlay._gridTemplates.player.split(' ');
@@ -954,6 +958,122 @@ test('玩家表右侧列按内容生成紧凑像素列宽，手动列宽优先�
     358,
   );
   assert.ok(Number.parseInt(narrowParts[0], 10) >= 120, '窄屏也必须保留名称列可读下限');
+});
+
+test('横屏与竖屏各自使用默认列宽比例，手动拖列只固化当前视口方向的比例', async () => {
+  const savedWindow = globalThis.window;
+  try {
+    globalThis.window = {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+    const overlay = new MapOverlay({});
+    const defaults = overlay.getColWidths();
+    assert.equal(defaults.version, 1);
+    for (const orientation of ['landscape', 'portrait']) {
+      for (const tab of ['player', 'ship']) {
+        const ratios = defaults[orientation][tab];
+        const values = Object.values(ratios);
+        assert.equal(values.length, 5 + (tab === 'player' ? 1 : 0));
+        assert.ok(values.every((value) => Number(value) > 0));
+        assert.ok(Math.abs(values.reduce((sum, value) => sum + Number(value), 0) - 1) < 0.001);
+      }
+    }
+
+    const rows = [{ name: '甲', level: 100, basePower: 123456, baseTroops: 654321 }];
+    const useTable = (width) => {
+      const table = { clientWidth: width, style: {}, querySelectorAll: () => [] };
+      overlay._win = { querySelector: () => table };
+      overlay._manualWidths = { player: {}, ship: {} };
+      overlay._naturalWidths = { player: null, ship: null };
+      overlay._effectiveWidths = { player: {}, ship: {} };
+      overlay._gridTemplates = { player: '', ship: '' };
+      overlay._visibleRows = { player: rows, ship: [] };
+      return table;
+    };
+
+    globalThis.window = {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    useTable(800);
+    overlay._syncGrid('player', rows);
+    const landscapeTemplate = overlay._gridTemplates.player.split(' ');
+    const landscapeWidths = landscapeTemplate.map((value) => Number.parseInt(value, 10));
+    assert.equal(landscapeWidths.length, 6);
+    assert.equal(landscapeWidths.reduce((sum, value) => sum + value, 0), 798);
+
+    globalThis.window = {
+      innerWidth: 500,
+      innerHeight: 1000,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    useTable(800);
+    overlay._syncGrid('player', rows);
+    const portraitTemplate = overlay._gridTemplates.player.split(' ');
+    const portraitWidths = portraitTemplate.map((value) => Number.parseInt(value, 10));
+    assert.equal(portraitWidths.length, 6);
+    assert.equal(portraitWidths.reduce((sum, value) => sum + value, 0), 798);
+    assert.equal(overlay._orientation, 'portrait');
+    assert.ok(
+      portraitWidths[0] !== landscapeWidths[0],
+      `横竖屏默认名称列宽度应不同: ${landscapeWidths[0]} vs ${portraitWidths[0]}`,
+    );
+
+    const dragged = {
+      name: 300,
+      level: 80,
+      basePower: 120,
+      baseTroops: 100,
+      shieldEnd: 138,
+      locate: 60,
+    };
+    overlay._effectiveWidths.player = Object.assign({}, dragged);
+    overlay._captureColRatios('player');
+    const portrait = overlay.getColWidths().portrait.player;
+    for (const [key, value] of Object.entries(dragged)) {
+      assert.ok(Math.abs(Number(portrait[key]) - value / 798) < 0.002, `${key}: ${portrait[key]}`);
+    }
+    assert.deepEqual(overlay._manualWidths.player, {});
+    useTable(800);
+    overlay._syncGrid('player', rows);
+    const captured = overlay._gridTemplates.player.split(' ').map((value) => Number.parseInt(value, 10));
+    assert.equal(captured.reduce((sum, value) => sum + value, 0), 798);
+
+    globalThis.window = {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    useTable(800);
+    overlay._syncGrid('player', rows);
+    assert.equal(overlay._orientation, 'landscape');
+    assert.equal(
+      overlay._gridTemplates.player,
+      landscapeTemplate.join(' '),
+      '切回横屏必须恢复横屏比例档',
+    );
+
+    const globalMap = readFileSync(
+      new URL('../../extension/src/feats/system/map/global-map.js', import.meta.url),
+      'utf8',
+    );
+    assert.match(globalMap, /const COL_WIDTH_KEY = 'pocketcc\.map\.colWidths';/);
+    assert.match(globalMap, /onColWidthsChange: \(ratios\) => \{/);
+    assert.match(globalMap, /storage\.set\(COL_WIDTH_KEY, ratios\)/);
+    assert.match(globalMap, /storage\s*\.get\(COL_WIDTH_KEY\)/);
+    assert.match(globalMap, /overlay\.setColWidths\(r\)/);
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+  }
 });
 
 test('最小缩放整图铺满显示区域：横向按视口宽度拉宽，缩放与复位以 MIN_ZOOM 为下限', () => {

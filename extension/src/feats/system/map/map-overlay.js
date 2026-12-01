@@ -13,6 +13,7 @@
  *   onListPick(cx, cy, k)       坐标列表行点击（跳转+回中）
  *   onVisibleChange(visible)    show/hide 之后
  *   onGeomChange(geom)          拖拽/resize 松手后落盘
+ *   onColWidthsChange(ratios)   手动调整列宽后落盘，按横屏/竖屏分别保存比例
  */
 import { createLog } from '../../../core/log.js';
 import { esc as utilEsc } from '../../../core/util.js';
@@ -118,6 +119,124 @@ const DEFAULT_WIDTHS = {
   player: Object.fromEntries(PLAYER_COLS.map((c) => [c.key, c.width])),
   ship: Object.fromEntries(SHIP_COLS.map((c) => [c.key, c.width])),
 };
+
+/** @type {number} 列宽比例存档版本；字段漂移时业务层可据此忽略旧档。 */
+const COL_WIDTH_RATIO_VERSION = 1;
+/** @type {string} 横屏视口标识 */
+const ORIENTATION_LANDSCAPE = 'landscape';
+/** @type {string} 竖屏视口标识 */
+const ORIENTATION_PORTRAIT = 'portrait';
+/**
+ * 横屏/竖屏默认列宽比例：按用户真机截图里已调好的视觉比例收口。
+ * 用户手动拖列时会在当前视口方向上覆写并落盘；未落盘的新窗口仍用这组默认比例。
+ */
+const DEFAULT_COL_RATIOS = {
+  player: {
+    [ORIENTATION_LANDSCAPE]: {
+      name: 0.235,
+      level: 0.125,
+      basePower: 0.167,
+      baseTroops: 0.167,
+      shieldEnd: 0.195,
+      locate: 0.111,
+    },
+    [ORIENTATION_PORTRAIT]: {
+      name: 0.23,
+      level: 0.108,
+      basePower: 0.162,
+      baseTroops: 0.135,
+      shieldEnd: 0.185,
+      locate: 0.18,
+    },
+  },
+  ship: {
+    [ORIENTATION_LANDSCAPE]: {
+      name: 0.38,
+      troopsTotal: 0.16,
+      members: 0.12,
+      round: 0.16,
+      coord: 0.18,
+    },
+    [ORIENTATION_PORTRAIT]: {
+      name: 0.22,
+      troopsTotal: 0.18,
+      members: 0.14,
+      round: 0.18,
+      coord: 0.28,
+    },
+  },
+};
+
+/** @returns {string} 当前视口方向；Node 测试环境无 window 时按横屏兜底。 */
+function viewportOrientation() {
+  if (typeof window === 'undefined') return ORIENTATION_LANDSCAPE;
+  return window.innerWidth >= window.innerHeight ? ORIENTATION_LANDSCAPE : ORIENTATION_PORTRAIT;
+}
+
+/**
+ * 深拷贝列宽比例档，避免调用方传入对象后继续持有内部状态。
+ * @param {object} ratios 横竖屏 × A/B 页比例
+ * @returns {object} 拷贝后的比例档
+ */
+function cloneColRatios(ratios) {
+  const out = {};
+  for (const orientation of [ORIENTATION_LANDSCAPE, ORIENTATION_PORTRAIT]) {
+    out[orientation] = {};
+    for (const tab of ['player', 'ship']) {
+      out[orientation][tab] = Object.assign({}, (ratios && ratios[orientation] && ratios[orientation][tab]) || {});
+    }
+  }
+  return out;
+}
+
+/**
+ * 把任意比例对象归一为当前列集合的完整比例；缺列或非法值回落到默认档。
+ * @param {object[]} cols 当前页列定义
+ * @param {object} ratios 列 key -> 比例
+ * @param {object} fallback 缺列时使用的默认比例
+ * @returns {object} 列 key -> 归一化比例
+ */
+function normalizeColRatios(cols, ratios, fallback) {
+  const out = {};
+  let sum = 0;
+  for (const c of cols) {
+    const raw = Number(ratios && ratios[c.key]);
+    const fallbackRaw = Number(fallback && fallback[c.key]);
+    const value = raw > 0 ? raw : fallbackRaw > 0 ? fallbackRaw : 1 / cols.length;
+    out[c.key] = value;
+    sum += value;
+  }
+  if (!(sum > 0)) return Object.assign({}, fallback);
+  let acc = 0;
+  cols.forEach((c, idx) => {
+    if (idx === cols.length - 1) {
+      out[c.key] = Math.max(0.02, Number((1 - acc).toFixed(5)));
+    } else {
+      out[c.key] = Math.max(0.02, Number((out[c.key] / sum).toFixed(5)));
+      acc += out[c.key];
+    }
+  });
+  return out;
+}
+
+/**
+ * 创建默认横竖屏列宽比例档。
+ * @returns {object} 横竖屏 × A/B 页比例
+ */
+function createDefaultColRatios() {
+  const out = {};
+  for (const orientation of [ORIENTATION_LANDSCAPE, ORIENTATION_PORTRAIT]) {
+    out[orientation] = {};
+    for (const tab of ['player', 'ship']) {
+      out[orientation][tab] = normalizeColRatios(
+        COLS[tab],
+        DEFAULT_COL_RATIOS[tab][orientation],
+        DEFAULT_COL_RATIOS[tab][orientation],
+      );
+    }
+  }
+  return out;
+}
 
 /** @type {string} Shadow DOM 样式（深色毛玻璃，延续 core/ui.js 风格） */
 const CSS = `
@@ -657,11 +776,15 @@ export class MapOverlay extends OverlayShell {
       player: Object.assign({}, DEFAULT_WIDTHS.player),
       ship: Object.assign({}, DEFAULT_WIDTHS.ship),
     };
-    /** @type {Object<string,Object<string,number>>} 当前会话内手动拖列的即时宽度 */
+    /** @type {Object<string,Object<string,number>>} 当前会话内手动拖列的即时宽度；松手后转成比例档 */
     this._manualWidths = { player: {}, ship: {} };
     /** @type {Object<string,Object<string,number>|null>} 当前列表快照算出的自然列宽缓存 */
     this._naturalWidths = { player: null, ship: null };
-    /** @type {Object<string,Object<string,number>>} 最近一次实际生效的像素列宽，供拖列读取起点 */
+    /** @type {string} 当前视口方向：横屏/竖屏各自保留一套列宽比例 */
+    this._orientation = viewportOrientation();
+    /** @type {object} 横竖屏 × A/B 页的列宽比例档 */
+    this._colRatios = createDefaultColRatios();
+    /** @type {Object<string,Object<string,number>>} 最近一次实际生效的像素列宽，供拖列转比例用 */
     this._effectiveWidths = { player: {}, ship: {} };
     /** @type {Object<string,string>} 每页列网格模板缓存；权重变化才写 DOM。 */
     this._gridTemplates = { player: '', ship: '' };
@@ -974,6 +1097,42 @@ export class MapOverlay extends OverlayShell {
     this._syncLegendChecks();
   }
 
+  /**
+   * 返回横屏/竖屏两套列宽比例，供业务层落盘。
+   * @returns {{version:number,landscape:object,portrait:object}} 比例档
+   */
+  getColWidths() {
+    return {
+      version: COL_WIDTH_RATIO_VERSION,
+      landscape: cloneColRatios(this._colRatios)[ORIENTATION_LANDSCAPE],
+      portrait: cloneColRatios(this._colRatios)[ORIENTATION_PORTRAIT],
+    };
+  }
+
+  /**
+   * 恢复业务层读取的列宽比例；缺字段自动回落到内置横竖屏默认比例。
+   * @param {{landscape?:object,portrait?:object}} ratios 存档比例
+   * @returns {void}
+   */
+  setColWidths(ratios) {
+    const next = createDefaultColRatios();
+    for (const orientation of [ORIENTATION_LANDSCAPE, ORIENTATION_PORTRAIT]) {
+      for (const tab of ['player', 'ship']) {
+        const src = ratios && ratios[orientation] && ratios[orientation][tab];
+        if (!src || !Object.keys(src).length) continue;
+        next[orientation][tab] = normalizeColRatios(
+          COLS[tab],
+          src,
+          DEFAULT_COL_RATIOS[tab][orientation],
+        );
+      }
+    }
+    this._colRatios = next;
+    this._manualWidths = { player: {}, ship: {} };
+    this._syncGrid('player');
+    this._syncGrid('ship');
+  }
+
   /** 依据 this._subs 同步 DOM：所有细分类勾选 + 大类 chip 的全选/半选态 */
   _syncLegendChecks() {
     if (!this._win) return;
@@ -1047,6 +1206,18 @@ export class MapOverlay extends OverlayShell {
   }
 
   /**
+   * 视口方向变化时切换对应比例档，并清掉上一方向的即时拖宽。
+   * @returns {boolean} 是否发生切换
+   */
+  _syncOrientation() {
+    const next = viewportOrientation();
+    if (this._orientation === next) return false;
+    this._orientation = next;
+    this._manualWidths = { player: {}, ship: {} };
+    return true;
+  }
+
+  /**
    * 当前表格可用宽度：与模板写入口径一致，预留 2px 边框。
    * @param {string} tab
    * @param {HTMLElement} [table]
@@ -1055,6 +1226,36 @@ export class MapOverlay extends OverlayShell {
   _availableTableWidth(tab, table) {
     const node = table || (this._win && this._win.querySelector('.pcg-table[data-table="' + tab + '"]'));
     return Math.max(320, ((node && node.clientWidth) || 720) - 2);
+  }
+
+  /**
+   * 把当前视口方向的比例档折算成共享像素模板。
+   * @param {string} tab
+   * @param {number} available
+   * @returns {?Object<string,number>} 无比例档或比例非法时返回 null，交给自然宽度兜底
+   */
+  _ratioWidths(tab, available) {
+    const ratios =
+      this._colRatios &&
+      this._colRatios[this._orientation || viewportOrientation()] &&
+      this._colRatios[this._orientation || viewportOrientation()][tab];
+    if (!ratios) return null;
+    const cols = COLS[tab];
+    for (const c of cols) {
+      const value = Number(ratios[c.key]);
+      if (!(value > 0)) return null;
+    }
+    const out = {};
+    let used = 0;
+    cols.forEach((c, idx) => {
+      const width =
+        idx === cols.length - 1
+          ? Math.max(1, available - used)
+          : Math.max(1, Math.floor(available * Number(ratios[c.key])));
+      out[c.key] = width;
+      used += width;
+    });
+    return out;
   }
 
   /**
@@ -1090,7 +1291,27 @@ export class MapOverlay extends OverlayShell {
   }
 
   /**
-   * 应用一次手动列宽：即时像素覆写当前页模板。
+   * 将当前实际像素模板转成当前横竖屏的比例档；手动拖列后用它落盘。
+   * @param {string} tab
+   * @returns {void}
+   */
+  _captureColRatios(tab) {
+    if (!this._effectiveWidths || !this._effectiveWidths[tab]) return;
+    const available = this._availableTableWidth(tab);
+    const ratios = {};
+    for (const c of COLS[tab]) ratios[c.key] = Number(this._effectiveWidths[tab][c.key]) / available;
+    if (!this._colRatios) this._colRatios = createDefaultColRatios();
+    if (!this._orientation) this._orientation = viewportOrientation();
+    this._colRatios[this._orientation][tab] = normalizeColRatios(
+      COLS[tab],
+      ratios,
+      DEFAULT_COL_RATIOS[tab][this._orientation],
+    );
+    this._manualWidths[tab] = {};
+  }
+
+  /**
+   * 应用一次手动列宽：先按即时像素重排，再转成当前横竖屏比例档。
    * @param {string} tab
    * @param {string} key
    * @param {number} value
@@ -1104,11 +1325,14 @@ export class MapOverlay extends OverlayShell {
     this._widths[tab][key] = width;
     this._manualWidths[tab][key] = width;
     this._syncGrid(tab);
+    this._captureColRatios(tab);
+    this._syncGrid(tab);
   }
 
   _syncGrid(tab, rows) {
     const table = this._win && this._win.querySelector('.pcg-table[data-table="' + tab + '"]');
     if (!table) return;
+    this._syncOrientation();
     if (!this._naturalWidths) this._naturalWidths = { player: null, ship: null };
     if (!this._manualWidths) this._manualWidths = { player: {}, ship: {} };
     if (!this._effectiveWidths) this._effectiveWidths = { player: {}, ship: {} };
@@ -1119,32 +1343,42 @@ export class MapOverlay extends OverlayShell {
     const cols = COLS[tab];
     const available = this._availableTableWidth(tab, table);
     const manual = this._manualWidths[tab];
+    const hasManual = Object.keys(manual).length > 0;
+    const ratioWidths = hasManual ? null : this._ratioWidths(tab, available);
     const natural = this._naturalWidths[tab] || {};
     const fixed = cols
       .filter((c) => c.key !== 'name')
       .map((c) => {
-        const value = manual[c.key] != null ? manual[c.key] : natural[c.key];
+        let value;
+        if (manual[c.key] != null) value = manual[c.key];
+        else if (ratioWidths) value = ratioWidths[c.key];
+        else value = natural[c.key];
         return {
           key: c.key,
           width: Math.round(value != null ? value : DEFAULT_WIDTHS[tab][c.key] || 64),
         };
       });
-    const nameMin = Math.max(120, Math.round(manual.name || 160));
-    const compactMax = Math.max(0, available - nameMin);
-    const sum = () => fixed.reduce((acc, c) => acc + c.width, 0);
-    if (sum() > compactMax) {
-      const ratio = compactMax / sum();
-      let used = 0;
-      fixed.forEach((c, idx) => {
-        if (idx === fixed.length - 1) {
-          c.width = Math.max(1, compactMax - used);
-        } else {
-          c.width = Math.max(1, Math.floor(c.width * ratio));
-        }
-        used += c.width;
-      });
+    let nameWidth;
+    if (ratioWidths) {
+      nameWidth = Math.round(ratioWidths.name);
+    } else {
+      const nameMin = Math.max(120, Math.round(manual.name || (ratioWidths && ratioWidths.name) || 160));
+      const compactMax = Math.max(0, available - nameMin);
+      const sum = () => fixed.reduce((acc, c) => acc + c.width, 0);
+      if (sum() > compactMax) {
+        const ratio = compactMax / sum();
+        let used = 0;
+        fixed.forEach((c, idx) => {
+          if (idx === fixed.length - 1) {
+            c.width = Math.max(1, compactMax - used);
+          } else {
+            c.width = Math.max(1, Math.floor(c.width * ratio));
+          }
+          used += c.width;
+        });
+      }
+      nameWidth = Math.max(nameMin, available - sum());
     }
-    const nameWidth = Math.max(nameMin, available - sum());
     const effective = { name: nameWidth };
     for (const c of fixed) effective[c.key] = c.width;
     this._effectiveWidths[tab] = effective;
@@ -1715,6 +1949,7 @@ export class MapOverlay extends OverlayShell {
             ? max
             : Math.max(min, Math.min(max, old + (e.key === 'ArrowRight' ? 8 : -8)));
       this._applyColumnWidth(tabKey, key, value);
+      this._notify('onColWidthsChange', this.getColWidths());
     });
     list.addEventListener('pointerdown', (e) => {
       const rz = e.target.closest('[data-resize]');
@@ -1736,6 +1971,7 @@ export class MapOverlay extends OverlayShell {
         try {
           rz.releasePointerCapture(e.pointerId);
         } catch (_) {}
+        this._notify('onColWidthsChange', this.getColWidths());
       };
       rz.addEventListener('pointermove', move);
       rz.addEventListener('pointerup', end);
