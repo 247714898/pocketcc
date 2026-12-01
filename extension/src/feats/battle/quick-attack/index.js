@@ -50,11 +50,17 @@
  *
  * 目标区/坐标来自「方案2」：拦截面板 prototype.onShow，游戏原逻辑填好目标数据后我们读它拷成纯标量存进
  * activePanel（默认读 this[spec.field] 的 tileX/tileY；坐标形状不同时由 spec.read 接管，如遗迹面板只有
- * _siteData.X/Y）。面板消失（prototype.onDisable）即清空 activePanel 并摘键盘监听。
+ * _siteData.X/Y）。面板消失（prototype.onDisable）即清空 activePanel 并收起触屏快捷条。
  *
- * 监听生命周期（机制B）：键盘事件只能挂 document（cc.Node 收不到 DOM keydown），故
- *   onShow（面板出现）→ 覆盖式挂 document keydown；onDisable（面板消失）→ 摘除。一次只展示一个面板，
- *   activePanel 单引用即可；onKeyDown 再复查 comp.isValid && node.activeInHierarchy 兜底防漏触发误发。
+ * 监听生命周期（机制B）：键盘事件只能挂 window（cc.Node 收不到 DOM keydown），run/pause 挂摘、
+ *   运行期常驻（与面板开合解耦，覆盖「feat 恢复前已打开面板」的时序缺口）；activePanel 单引用登记
+ *   当前在场面板（一次只展示一个），onKeyDown 再复查 comp.isValid && node.activeInHierarchy 兜底。
+ *
+ * 触屏入口（移动端无键盘）：目标面板在场时屏幕右侧浮出快捷按钮条（touch-bar.js）——单击=发一波、
+ *   长按 0.4s=连发三波，位置可拖动并按账号记住。按钮布局是 3×3 槽位（面板「按钮布局」拖拽排布），
+ *   只渲染有数字的格子、空行空列自动收起。显隐由 activePanel + 面板配置 touchBar 三态驱动
+ *   （auto=触屏设备显示 / on=始终 / off=关闭），与键盘两路共用 dispatchFire：归属分流/容量闸/
+ *   切皮/节奏走同一条 attackFlow，差异只在入口。
  *
  * 依赖游戏运行时只「读 + 发包」，不调任何 Update/Delete 改写类方法（遵守 feat 只读+发包约束）。
  * 部分场景带面板态前置闸（spec.gate，按键瞬间只读复查）：游戏自己会拦的（如夺宝飞船「今日次数已用完」）
@@ -95,6 +101,7 @@ import { isTypingTarget } from '../../../core/hotkeys.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { SKIN_MARCH_GAP_MS } from '../../../core/march-rhythm.js';
+import { createTouchBar, normalizeTouchBarMode, normalizeTouchBarSlots } from './touch-bar.js';
 
 import {
   CMD_MARCH_WORLD_POINT,
@@ -1307,6 +1314,8 @@ function buildModuleCfg(c) {
   });
   return {
     tripleIntervalMs: TRIPLE_INTERVAL_MS,
+    touchBar: normalizeTouchBarMode(c && c.touchBar),
+    touchBarSlots: normalizeTouchBarSlots(c && c.touchBarSlots),
     targets: targets,
     skinSwap: normalizeSkinSwapCfg(c || {}),
   };
@@ -1324,8 +1333,9 @@ var dataCenter;
 var ctxRef = null;
 
 /**
- * 模块内部配置：{ tripleIntervalMs:number, targets:{ <key>:{ enabled:boolean, marchTypes:{ attack:number } } } }
- * 初值即内置常量（见本文件 buildModuleCfg）；面板只出启用开关，不覆盖这些值。
+ * 模块内部配置：{ tripleIntervalMs:number, touchBar:'auto'|'on'|'off', touchBarSlots:number[9],
+ *   targets:{ <key>:{ enabled:boolean, marchTypes:{ attack:number } } } }
+ * 初值即内置常量（见本文件 buildModuleCfg）；面板只出启用开关与显示档，不覆盖这些值。
  * @type {object}
  */
 var cfg = buildModuleCfg();
@@ -1339,11 +1349,17 @@ var hooks = new Map();
 /** @type {number} 面板类缺失时的重试周期（毫秒）：世界地图子包可能晚于启用时机加载 */
 const CLASS_RETRY_MS = 5000;
 
+/** @type {number} 触屏条在场复查周期（毫秒）：个别面板关闭漏触发 onDisable 时靠它兜底收起 */
+const BAR_WATCH_MS = 500;
+
 /** @type {number} 类重试托管定时器句柄（ctx.setInterval；-1=未启动；挂满即自停） */
 var retryTimer = -1;
 
 /** @type {{spec:object, comp:object, target:object}|null} 当前在场面板；一次只展示一个，故单引用 */
 var activePanel = null;
+
+/** @type {ReturnType<createTouchBar>|null} 触屏快捷条实例（run 建 / pause 毁；DOM 生命周期跟 feat 运行态） */
+var touchBar = null;
 
 /** @type {boolean} keydown 监听是否已挂（attachKey/detachKey 维护，保证全局最多一个） */
 var keyListening = false;
@@ -1425,6 +1441,8 @@ function onPanelShow(spec, comp) {
     activePanel.target.y,
     activePanel.target.siteId != null ? activePanel.target.siteId : '-',
   );
+  // 触屏快捷条跟面板显隐：有面板才浮出按钮，关面板即收起
+  syncTouchBar();
 }
 
 /**
@@ -1450,7 +1468,10 @@ function readTileTarget(tile) {
  * @param {object} comp 面板组件实例（this）
  */
 function onPanelDisable(comp) {
-  if (activePanel && activePanel.comp === comp) activePanel = null;
+  if (activePanel && activePanel.comp === comp) {
+    activePanel = null;
+    syncTouchBar();
+  }
 }
 
 /**
@@ -1634,7 +1655,7 @@ function adoptLivePanel() {
 }
 
 /**
- * keydown 分派：校验在场面板 -> 解热键 -> 组装单次/三连计划 -> 交给 attackFlow。
+ * keydown 分派：校验在场面板 -> 解热键 -> 交给 dispatchFire（与触屏快捷条共用执行体）。
  * @param {KeyboardEvent} e 键盘事件
  */
 function onKeyDown(e) {
@@ -1658,26 +1679,50 @@ function onKeyDown(e) {
       adopted.target.x,
       adopted.target.y,
     );
+    // 懒登记补到的面板也要浮出快捷条（与 onPanelShow 同口径）
+    syncTouchBar();
   }
 
-  // 兜底：onDisable 漏触发时（切场景/对象池复用未 destroy），面板实际已不在场则直接放弃并收摊
-  var comp = activePanel.comp;
-  var node = comp && comp.node;
-  if (!comp || comp.isValid === false || (node && node.activeInHierarchy === false)) {
-    activePanel = null;
-    return;
-  }
+  if (!hasLivePanel()) return;
 
   var hk = readHotkey(e);
   if (!hk.digit) return;
 
-  var spec = activePanel.spec;
-  var target = activePanel.target;
-  var t = cfg.targets[spec.key];
+  var t = cfg.targets[activePanel.spec.key];
   if (!t || !t.enabled) return;
 
   e.preventDefault();
   e.stopPropagation();
+  dispatchFire(hk.digit, hk.triple);
+}
+
+/**
+ * 在场面板复查（键盘与触屏按钮共用）：onDisable 漏触发时（切场景/对象池复用未 destroy），
+ * 面板实际已不在场则收摊并同步快捷条显隐——面板已死还留着按钮，点下去只会静默无效。
+ * @returns {boolean} 面板仍可发车
+ */
+function hasLivePanel() {
+  if (!activePanel) return false;
+  var comp = activePanel.comp;
+  var node = comp && comp.node;
+  if (!comp || comp.isValid === false || (node && node.activeInHierarchy === false)) {
+    activePanel = null;
+    syncTouchBar();
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 解出预设号后的执行体（键盘 1-8 / Shift+1-8 与触屏快捷条共用）：
+ * 面板态分支 -> 前置闸 -> 组装单次/三连计划 -> 交给 attackFlow。
+ * @param {number} digit 预设号 1-8
+ * @param {boolean} triple 是否三连
+ */
+function dispatchFire(digit, triple) {
+  var spec = activePanel.spec;
+  var target = activePanel.target;
+  var comp = activePanel.comp;
 
   // 面板态分支（可选 spec.branchOf）：一个面板吃两个动作时先定本轮发哪个行军类型（如钢铁战车上阵/进攻），
   // 再连同分支一起交给前置闸与发包链。判据抛错/无动作时直接收摊：发错动作比不发难查得多。
@@ -1717,15 +1762,66 @@ function onKeyDown(e) {
     }
   }
 
-  var planList = [{ kind: 'preset', index: hk.digit }];
-  // Shift = 三连；一键一包的场景（spec.noTriple，如钢铁战车同地块重复派必被游戏自拦）让位，不白掉两波队列名额
-  if (hk.triple && !spec.noTriple) {
+  var planList = [{ kind: 'preset', index: digit }];
+  // Shift/长按 = 三连；一键一包的场景（spec.noTriple，如钢铁战车同地块重复派必被游戏自拦）让位，不白掉两波队列名额
+  if (triple && !spec.noTriple) {
     planList.push({ kind: 'minimal' }, { kind: 'minimal' });
   }
 
   attackFlow(spec, target, planList, branch, comp).catch(function (err) {
     log.warn('attack flow threw!', err);
   });
+}
+
+/**
+ * 触屏快捷条按钮入口：与键盘 1-8 同口径复查后在飞。
+ * 按钮只在面板在场时可见，这里仍复查 alive/在场（DOM 显隐可能滞后一帧），统一走 dispatchFire。
+ * @param {number} digit 预设号 1-8
+ * @param {boolean} triple 是否三连（长按）
+ */
+function barFire(digit, triple) {
+  if (!aliveFn()) {
+    log.debug('bar fire ignored. alive=false;digit=%d', digit);
+    return;
+  }
+  if (!hasLivePanel()) return;
+  var t = cfg.targets[activePanel.spec.key];
+  if (!t || !t.enabled) return;
+  log.info('bar fire. key=%s;digit=%d;triple=%d', activePanel.spec.key, digit, triple ? 1 : 0);
+  dispatchFire(digit, triple);
+}
+
+/**
+ * 触屏快捷条是否该显示（面板配置三态：auto 按 pointer:coarse 判定；matchMedia 缺失按桌面处理）。
+ * @returns {boolean}
+ */
+function touchBarWanted() {
+  var mode = cfg.touchBar;
+  if (mode === 'on') return true;
+  if (mode === 'off') return false;
+  try {
+    return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  } catch (err) {
+    return false;
+  }
+}
+
+/** 同步快捷条显隐：唯一入口（面板登记/清空、配置变化、懒登记都走这里） */
+function syncTouchBar() {
+  if (!touchBar) return;
+  touchBar.setSlots(cfg.touchBarSlots);
+  if (activePanel && aliveFn() && touchBarWanted()) touchBar.show();
+  else touchBar.hide();
+}
+
+/**
+ * 触屏条在场看门狗（托管定时器，pause 自动清）：onDisable 是主路径，但个别面板关闭走
+ * 节点隐藏/对象池复用不触发它，按钮会残留屏上——这里周期做一次只读在场复查
+ * （无面板/无条时零动作），失效即沿 hasLivePanel 的收摊路径清登记并收起。
+ */
+function barWatch() {
+  if (!touchBar || !activePanel) return;
+  hasLivePanel();
 }
 
 /**
@@ -2107,6 +2203,16 @@ function configure(partial) {
   }
   // 城皮切换：只认归一后的区段（normalizeSkinSwapCfg 幂等，面板键形态与已归一形态都吃得下）
   if (partial.skinSwap) cfg.skinSwap = normalizeSkinSwapCfg(partial.skinSwap);
+  // 触屏快捷条三态：配置热更即时生效（auto/on/off 切换后无需重开面板）
+  if (partial.touchBar != null) {
+    cfg.touchBar = normalizeTouchBarMode(partial.touchBar);
+    syncTouchBar();
+  }
+  // 按钮布局：拖拽排布后即时重渲染快捷条（syncTouchBar 统一把 slots 推给实例）
+  if (partial.touchBarSlots != null) {
+    cfg.touchBarSlots = normalizeTouchBarSlots(partial.touchBarSlots);
+    syncTouchBar();
+  }
   if (partial.enabled === false) unhookAll();
   return cfg;
 }
@@ -2158,6 +2264,10 @@ function install(ctx) {
 function run(ctx) {
   ctxRef = ctx;
   activePanel = null;
+  // 触屏快捷条：DOM 生命周期跟 run/pause（pause 销毁、resume 重建），点击回 barFire 走同一条发包链
+  touchBar = createTouchBar({ onFire: barFire, slots: cfg.touchBarSlots });
+  // 面板关闭的漏触发兜底：条最迟半个周期内跟着面板收起（托管定时器，pause 自动清）
+  ctx.setInterval(barWatch, BAR_WATCH_MS);
   // 按键监听运行期常驻：与面板开关解耦，覆盖「feat 恢复前已打开面板」的时序缺口
   attachKey();
   QUICK_ATTACK_TARGETS.forEach(hookSpec);
@@ -2167,9 +2277,10 @@ function run(ctx) {
   //   run 挂（arm 内部先摘再挂，resume 重跑不会重复注册）、pause 摘。
   armSkinSwap(swapHost());
   log.info(
-    'started, hooks=%d;skinSwap=%s;battlefield=%s',
+    'started, hooks=%d;skinSwap=%s;touchBar=%s;battlefield=%s',
     hooks.size,
     cfg.skinSwap && cfg.skinSwap.enabled ? 'on' : 'off',
+    cfg.touchBar,
     JSON.stringify(marchApi.flags()),
   );
   // 自愈一次（不 await：它带一次 855 往返，不能拖住快捷键挂载）；抛错只 warn，切皮失败绝不影响打靶
@@ -2185,6 +2296,11 @@ function run(ctx) {
 function pause() {
   disarmSkinSwap();
   stopClassRetry();
+  // 触屏快捷条随暂停销毁（resume 由 run 重建）：按钮留在屏上会把「暂停了怎么还能点」变成误发
+  if (touchBar) {
+    touchBar.destroy();
+    touchBar = null;
+  }
   // 门控暂停：按键监听一并摘（resume 由 run 重挂）；暂停期按键本就该无反应，不留常驻监听空转
   detachKey();
 }
@@ -2210,6 +2326,36 @@ function skinOptions() {
 const IDLE_MODE_OPTIONS = [
   { value: IDLE_MODE.BATTLE, label: '主战皮肤（防御加成最强）' },
   { value: IDLE_MODE.MARCH, label: '出征皮肤（下次出征不用等）' },
+];
+
+/**
+ * 触屏快捷条字段：显隐三态（auto/on/off）+ 按钮布局（3×3 槽位拖拽）。
+ * 放在卡片最前：玩家一眼能把「手机上为何多了一排按钮」关掉。
+ * @type {Array<object>}
+ */
+const TOUCH_BAR_FIELDS = [
+  {
+    key: 'touchBar',
+    type: 'select',
+    label: '显示方式',
+    section: '触屏快捷条',
+    options: [
+      { value: 'auto', label: '自动（触屏设备显示）' },
+      { value: 'on', label: '始终显示' },
+      { value: 'off', label: '关闭（只用键盘）' },
+    ],
+    hint: '目标面板打开时浮出快捷按钮条：单击发一波，长按三连；拖动顶部把手可挪位置，位置按账号记住。',
+  },
+  {
+    key: 'touchBarSlots',
+    type: 'slotgrid',
+    label: '按钮布局',
+    section: '触屏快捷条',
+    rows: 3,
+    cols: 3,
+    pool: [1, 2, 3, 4, 5, 6, 7, 8],
+    hint: '左侧金色格是已显示按钮，右侧是未显示的：拖进即显示，拖回右侧即隐藏；全空行、列自动收起。',
+  },
 ];
 
 /**
@@ -2285,13 +2431,17 @@ reactor.register({
   // 战斗设置类：不声明 offInCombat，战斗模式下依然生效（快捷战斗本就是战斗时的手动辅）
   defaults: {
     enabled: false,
+    // 触屏快捷条默认 auto：只在粗指针（触屏）设备显示，桌面端行为与改前逐字节一致
+    touchBar: 'auto',
+    // 按钮布局：默认只放常用的 1-3（3×3 九宫格行优先，0=空位；玩家可在面板里拖拽增删）
+    touchBarSlots: [1, 2, 3, 0, 0, 0, 0, 0, 0],
     // 城皮切换：默认关 + 两皮未选（哨兵）+ 待机回主战皮——未动面板时行为与改前逐字节一致
     skinSwapEnabled: false,
     swapSkinMarch: SKIN_UNSET,
     swapSkinBattle: SKIN_UNSET,
     swapIdleMode: IDLE_MODE.BATTLE,
   },
-  fields: SKIN_SWAP_FIELDS,
+  fields: TOUCH_BAR_FIELDS.concat(SKIN_SWAP_FIELDS),
   toModuleCfg: buildModuleCfg,
   install: install,
   configure: configure,

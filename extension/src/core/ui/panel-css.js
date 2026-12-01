@@ -266,6 +266,26 @@ export const PANEL_CSS = `
     .pc-scheck{flex:0 0 auto;width:15px;height:15px;margin:0;cursor:pointer;accent-color:#4aa3ff;}
     .pc-srow.pc-srowoff .pc-sname{opacity:.42;}
     .pc-srow.pc-srowoff .pc-srank{opacity:.3;}
+    /* 槽位网格字段（type:'slotgrid'，快捷战斗触屏条的按钮布局）：左侧金色九宫格 = 已装配，
+       右侧中性九宫格 = 未装配（无文字标签，全靠边框颜色区分）。项只能拖拽（pointer 绑定在
+       type module 里，见 slotgrid.js）：右格拖进左格即启用、左格换位、左格拖回右侧即移除；
+       格子/网格上 touch-action:none 防面板滚动抢手势。 */
+    .pc-slotgrid{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}
+    .pc-sgtitle{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+    .pc-sgcols{display:flex;align-items:flex-start;gap:8px;width:100%;}
+    .pc-sggrid,.pc-sgpoolgrid{flex:0 0 auto;display:grid;gap:3px;padding:2px;border-radius:10px;
+      -webkit-user-select:none;user-select:none;}
+    .pc-sggrid{border:1px solid rgba(232,197,106,.9);background:rgba(232,197,106,.07);}
+    .pc-sgpoolgrid{border:1px dashed rgba(255,255,255,.3);}
+    .pc-sgcell{display:flex;align-items:center;justify-content:center;height:40px;border-radius:7px;
+      border:1px dashed rgba(255,255,255,.22);font-weight:700;font-size:var(--pc-fs-l1);color:#e8eef7;}
+    .pc-sggrid .pc-sgcell{border-color:rgba(232,197,106,.45);}
+    .pc-sgcell.pc-sgon{border-style:solid;border-color:#e8c56a;background:rgba(232,197,106,.16);cursor:grab;touch-action:none;}
+    .pc-sgcell.pc-sgpon{border-style:solid;border-color:rgba(255,255,255,.45);background:rgba(255,255,255,.06);cursor:grab;touch-action:none;}
+    .pc-sgcell.pc-sgon:active,.pc-sgcell.pc-sgpon:active{cursor:grabbing;}
+    .pc-sgcell.pc-sgdrag{opacity:.35;}
+    .pc-sgcell.pc-sghover{border-color:#5eb3e8;background:rgba(94,179,232,.28);}
+    .pc-sgpoolgrid.pc-sghover{outline:1px dashed #5eb3e8;outline-offset:2px;}
     /* 领取优先级清单：整池奖励只能整行拖拽调序，无独立移动按钮（↑/↓ 已退役，见 mountSortList） */
     /* 物品清单字段（type:'itemlist'，秘境拾取）：行不可增删，每行 [拖拽 序号] 名称 [数字(0=占位显示上限/无上限)] [拾] [店]。
        容器不单独限高/滚动（整块随面板 .pc-pane 统一滞动），避免清单内嵌滞动条。 */

@@ -48,6 +48,7 @@ import { uidType } from './uid.js';
 import { tripickType } from './tripick.js';
 import { ctrlrowType } from './ctrlrow.js';
 import { rallygridType } from './rallygrid.js';
+import { slotgridType } from './slotgrid.js';
 
 /** @type {Map<string, object>} type → 字段类型 module */
 const MODULES = new Map();
@@ -153,3 +154,4 @@ registerType(uidType);
 registerType(tripickType);
 registerType(ctrlrowType);
 registerType(rallygridType);
+registerType(slotgridType);
