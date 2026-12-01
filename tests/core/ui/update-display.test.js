@@ -89,7 +89,14 @@ test('横幅判据：已停止支持优先于一切，且不给「立即刷新�
 });
 
 test('横幅判据：验签未过是被篡改的唯一信号，必须可见但仍不许刷新', () => {
-  for (const reason of ['sha-mismatch', 'hmac-mismatch', 'no-tag']) {
+  for (const reason of [
+    'sha-mismatch',
+    'sig-mismatch',
+    'no-sig',
+    'no-key',
+    'no-tag',
+    'hmac-mismatch',
+  ]) {
     const v = updateBannerView(snap({ state: 'failed', reason }));
     assert.equal(v.tone, 'warn', reason);
     assert.equal(v.canReload, false, reason);

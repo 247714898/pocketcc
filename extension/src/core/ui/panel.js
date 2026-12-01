@@ -4,7 +4,7 @@ import { configs, findFeature } from '../registry.js';
 import { MENU } from '../menu.js';
 import { list as hotkeyList } from '../hotkeys.js';
 import { gameData } from '../game-api.js';
-import { identityOf, revision, shouldPromptUpdate } from '../update.js';
+import { identityOf, isIntegrityReason, revision, shouldPromptUpdate } from '../update.js';
 import { CHANNEL_NAME } from '../constants.js';
 import { runSource, updateSnapshot } from '../update-client.js';
 import { escAttr, findFieldDescriptor } from './dom.js';
@@ -306,11 +306,7 @@ export function updateBannerView(snap, cfg) {
       dismissId: '',
     };
   }
-  if (
-    snap.reason === 'sha-mismatch' ||
-    snap.reason === 'hmac-mismatch' ||
-    snap.reason === 'no-tag'
-  ) {
+  if (isIntegrityReason(snap.reason)) {
     return {
       tone: 'warn',
       text: `更新包校验未通过，仍在使用 v${snap.runningVer || '?'}${extra}`,

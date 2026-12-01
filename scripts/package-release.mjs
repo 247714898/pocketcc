@@ -75,7 +75,7 @@ function runStep(script, args) {
 }
 
 // 1. 构建（release：minify、关 sourcemap、写版本 sidecar）；命令行透传：
-//    publish-oss.mjs 靠它把升级基址与 HMAC 密钥带进同一次构建，保证「OSS 正文」与「包内基线」逐字节一致。
+//    publish-oss.mjs 靠它把升级基址带进同一次构建，保证「OSS 正文」与「包内基线」逐字节一致（验签公钥来自源码常量，不需注入）。
 runStep('esbuild.config.mjs', ['--release', ...process.argv.slice(2)]);
 
 // 2. 读 sidecar 拿版本号与发布通道（由 esbuild 产出，本脚本消费后删除）

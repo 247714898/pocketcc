@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 globalThis.__PCC_CHANNEL__ = 'snapshot';
 globalThis.__PCC_VERSION__ = '1.0.0';
 globalThis.__OSS_BASE__ = 'https://pcc.example.test/ext/';
-globalThis.__UPDATE_KEY__ = 'k-test';
+globalThis.__UPDATE_PUBKEY__ = 'test-pubkey-for-configured';
 
 const U = await import('../../extension/src/core/update.js');
 
@@ -179,6 +179,7 @@ test('tagsFor：同号多份正文靠 file 定位，标签不会张冠李戴', (
   assert.deepEqual(U.tagsFor(latest, '1.0.0', 'pocketcc-remote-1.0.0-03b39054.js'), {
     sha256: U.shaTag(SHA_A) + SHA_A.slice(8),
     hmac: 'aa',
+    sig: '',
   });
   // 只给版本时命中顶层（=刚发的那一份），与 pickBundle 选目标同口径
   assert.equal(U.tagsFor(latest, '1.0.0').sha256, U.shaTag(SHA_B) + SHA_B.slice(8));

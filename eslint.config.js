@@ -59,7 +59,8 @@ export default [
         __PCC_VERSION__: 'readonly',
         __PCC_CHANNEL__: 'readonly',
         __OSS_BASE__: 'readonly',
-        __UPDATE_KEY__: 'readonly',
+        // 验签公钥覆盖位（core/update-keys.js 读；生产不注入，单测靠它注入临时密钥对）
+        __UPDATE_PUBKEY__: 'readonly',
         // dev 调试探针编译期闸门（remote.entry.js / core/devtools.js 引用，release 构建为 false）
         __DEVTOOLS__: 'readonly',
       },

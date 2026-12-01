@@ -25,6 +25,7 @@ import {
   digestHex,
   fuseState,
   identityOf,
+  isIntegrityReason,
   isRevoked,
   latestUrl,
   parseLatest,
@@ -71,7 +72,7 @@ let checking = null;
 /**
  * 造一个带 reason 分类的错误（日志分级与 UI 文案都按 reason 走，不靠猜 message）
  * @param {string} message 描述
- * @param {string} reason 分类：network|timeout|http|no-manifest|no-tag|sha-mismatch|hmac-mismatch|no-crypto
+ * @param {string} reason 分类：network|timeout|http|no-manifest|no-tag|sha-mismatch|sig-mismatch|no-sig|no-key|no-crypto
  * @returns {Error}
  */
 function fail(message, reason) {
@@ -323,7 +324,7 @@ function roundFail(e) {
   snap.reason = reason;
   snap.lastErr = why(e);
   const fuse = fuseState(snap.failCount);
-  if (reason === 'sha-mismatch' || reason === 'hmac-mismatch' || reason === 'no-tag') {
+  if (isIntegrityReason(reason)) {
     console.warn('[pocketcc bg] update integrity rejected (%s): %s', reason, snap.lastErr);
   } else {
     console.info('[pocketcc bg] update check failed (%s): %s', reason, snap.lastErr);
@@ -335,7 +336,7 @@ function roundFail(e) {
 }
 
 /**
- * 跑一轮检查：清单 → 决策 → 下载 → 双验 → 只写缓存（不碰正在运行的代码）。
+ * 跑一轮检查：清单 → 决策 → 下载 → 验签 → 只写缓存（不碰正在运行的代码）。
  * @param {{force?:boolean}} [opts] force：手动检查/启动补检，绕过熔断与自动开关
  * @returns {Promise<object>} 新快照
  */
@@ -378,9 +379,9 @@ function runCheck(opts) {
         if (!fileUrl) throw fail(`bad bundle path: ${d.file}`, 'bad-path');
         // 快照通道下同一版本号可能挂着好几份正文，故带 file 精确定位标签（按 file 找不着自动回落按版本）
         const tags = tagsFor(latest, d.ver, d.file);
-        if (!tags.sha256 || !tags.hmac) throw fail(`no integrity tag for v${d.ver}`, 'no-tag');
+        if (!tags.sha256 || !tags.sig) throw fail(`no integrity tag for v${d.ver}`, 'no-tag');
         const text = await timedText(fileUrl, BUNDLE_TIMEOUT_MS, 'bundle');
-        const v = await verifyIntegrity(text, tags.sha256, tags.hmac);
+        const v = await verifyIntegrity(text, d.ver, tags);
         if (!v.ok) throw fail(`verify ${v.reason}`, v.reason || 'no-crypto');
         cached = { ver: d.ver, text: text, sha256: v.sha256, ts: Date.now() };
         cacheLoaded = true;
