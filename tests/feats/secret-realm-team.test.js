@@ -39,7 +39,7 @@ const P = Object.freeze({
   march: 9487,
   pushTeam: 21512,
   pushMember: 21513,
-  pushApply: 21514,
+  pushApply: 21511,
 });
 const SELF = '900000000000000001';
 const UID_A = '9223372036854775807';
@@ -91,6 +91,11 @@ function mkRig(over = {}) {
   );
   cfg.uids = sanitizeTeamUids(cfg.uids); // 与 index.js toModuleCfg 的运行时口径一致
   const context = over.context || { ok: true, team: null, selfUid: SELF, leaderUid: '' };
+  /**
+   * 活动快照桩：activitySnapshot 返回归一快照（与 api.parseActivityInfo 同字段口径）；
+   * 9470 回包的 data.info 经 noteActivityInfo 落此。缺省 null ⇒ 引擎退回活动期外的旧节拍（不参与长睡计算）。
+   */
+  const snapshotRef = { value: over.snapshot || null };
   let alive = over.alive !== false;
   const env = {
     alive: () => alive,
@@ -98,6 +103,11 @@ function mkRig(over = {}) {
     secret: {
       teamProtocols: () => over.protocols || P,
       teamContext: () => context,
+      activitySnapshot: () => snapshotRef.value,
+      noteActivityInfo: (info) => {
+        if (info) snapshotRef.value = info;
+        return snapshotRef.value;
+      },
     },
     net: {
       sendGuarded(cmd, body, options) {
@@ -115,6 +125,7 @@ function mkRig(over = {}) {
     sent,
     cfg,
     context,
+    snapshotRef,
     setAlive(value) {
       alive = value;
     },
@@ -364,7 +375,7 @@ test('队长只审批勾选 UID；已加入 applicants 下一轮不再重复审�
   assert.deepEqual(cmds(rig, P.approve)[0].body, { uid: rows[2].uid, op: 1 });
 
   team.member.push({ uid: rows[2].uid, sendTroops: false });
-  await rig.step(4000);
+  await rig.step(60000);
   assert.equal(cmds(rig, P.approve).length, 1, '已加入成员不得重复审批');
   assert.equal(cmds(rig, P.create).length, 0);
   assert.equal(cmds(rig, P.apply).length, 0);
@@ -395,12 +406,12 @@ test('队长审批记账随权威名单收敛：队员离队后重新申请可�
   });
   assert.equal(cmds(rig, P.approve).length, 1);
 
-  rows.length = 0; // 权威名单已无该申请，成员快照也尚未同步：旧审批键应可收敛
-  await rig.step(4000);
+  rows.length = 0; // 权威名单已无该申请，成员快照也尚未同步：旧审批键应收敛
+  await rig.step(60000);
   assert.equal(cmds(rig, P.approve).length, 1);
 
   rows.push({ uid: long(MEMBER) }); // 模拟离队后重新申请
-  await rig.step(4000);
+  await rig.step(60000);
   assert.equal(cmds(rig, P.approve).length, 2, '重新申请不应被上一次审批永久屏蔽');
 });
 
@@ -474,7 +485,7 @@ test('已在队伍不重新 create/apply；队长切队员模式亦不越权申�
     uid: long(UID_B),
     member: [{ uid: long(SELF), sendTroops: false }],
   };
-  await rig.step(4000);
+  await rig.step(60000);
   assert.equal(cmds(rig, P.info).length, 0);
   assert.equal(cmds(rig, P.create).length, 0);
   assert.equal(cmds(rig, P.apply).length, 0);
@@ -553,7 +564,7 @@ test('成功 9487 发三槽纯投影；sendTroops 仍 false 时跨轮与引擎�
   assert.equal(cmds(rig, P.march)[0].options.protocol, 'send');
   assertMarchProjection(cmds(rig, P.march)[0].body);
 
-  await rig.step(4000);
+  await rig.step(60000);
   assert.equal(cmds(rig, P.march).length, 1, '成功闩应挡住 sendTroops 滞留 false 的下一轮');
 
   rig.engine.stop();
@@ -576,7 +587,7 @@ test('9487 超时不盲重发；同一轮次下轮仍 false 也只等推送对�
     handlers: { [P.march]: { ok: false, code: -1, reason: 'timeout' } },
   });
   assert.equal(cmds(rig, P.march).length, 1);
-  await rig.step(4000);
+  await rig.step(60000);
   assert.equal(cmds(rig, P.march).length, 1);
 });
 
@@ -616,15 +627,16 @@ test('pause/stop 后迟到的 info/applyList 结果不再触发 create/approve �
 });
 
 // 真实 teamContext 门控契约：假 PabController 驱动，不经 teamContext stub。
-// 组队协议是 TES/V1 族（9475-9487），仅联盟秘境 type=1 且活动态 1~4 放行；普通秘境 type=0 走 85xx V0，不放行。
-test('teamContext：假 PabController 驱动真实门控，仅 type=1 且 state 1~4 放行', () => {
+// 组队协议是 TES/V1 族（9475-9487），仅联盟秘境 type=1、state 3（组队窗口）、活动未结束（endTime）
+// 且未过 currStageEndTimeMs 才放行；state 1（休赛）/2（匹配中）/4（战斗中）/5（本场结束）与普通秘境 type=0 均不放行。
+test('teamContext：仅 type=1 且 state 3、活动期内且未过阶段边界才放行', () => {
   const realGameGet = game.get;
   const myTeam = { id: long('7001'), uid: long(SELF), member: [] };
   const fake = {
     myTeam,
     getV1RequestReplaceId: (id) => id,
   };
-  let info = { type: 1, state: 3 };
+  let info = null;
   Object.defineProperty(fake, 'baseActivityInfo', { get: () => info });
   game.get = (name) => {
     if (name === 'PabController') return { __esModule: true, default: { getInstance: () => fake } };
@@ -632,18 +644,29 @@ test('teamContext：假 PabController 驱动真实门控，仅 type=1 且 state 
     return realGameGet ? realGameGet(name) : null;
   };
   reprobe('PabController');
+  const now = Date.now();
   try {
     for (const row of [
-      { type: 1, state: 1, ok: true },
-      { type: 1, state: 4, ok: true },
-      { type: 1, state: 0, ok: false },
-      { type: 1, state: 5, ok: false },
-      { type: 0, state: 3, ok: false },
-      { type: 2, state: 2, ok: false },
+      { type: 1, state: 3, end: now + 3600e3, stage: now + 600e3, ok: true },
+      { type: 1, state: 2, end: now + 3600e3, stage: now + 600e3, ok: false, why: '匹配中不放行' },
+      { type: 1, state: 1, end: now + 3600e3, stage: now + 600e3, ok: false },
+      { type: 1, state: 4, end: now + 3600e3, stage: now + 600e3, ok: false },
+      { type: 1, state: 5, end: now + 3600e3, stage: 0, ok: false },
+      { type: 1, state: 3, end: now - 1000, stage: now + 600e3, ok: false, why: '活动已结束' },
+      { type: 1, state: 3, end: now + 3600e3, stage: now - 1000, ok: false, why: '阶段边界已过' },
+      { type: 0, state: 3, end: now + 3600e3, stage: now + 600e3, ok: false },
+      { type: 2, state: 3, end: now + 3600e3, stage: now + 600e3, ok: false },
     ]) {
-      info = { type: row.type, state: row.state };
+      info = {
+        type: row.type,
+        state: row.state,
+        startTimeMs: now - 7200e3,
+        endTime: row.end,
+        currStageEndTimeMs: row.stage,
+        battleTimeMsList: [row.end],
+      };
       const tc = secretRealm.teamContext();
-      assert.equal(tc.ok, row.ok, `type=${row.type} state=${row.state}`);
+      assert.equal(tc.ok, row.ok, `type=${row.type} state=${row.state} ${row.why || ''}`);
       assert.equal(secretRealm.activityState(), row.state, '面板可用性读同一份活动阶段');
       assert.equal(tc.type, row.type);
       assert.equal(tc.state, row.state);
@@ -665,9 +688,122 @@ test('teamContext：假 PabController 驱动真实门控，仅 type=1 且 state 
     assert.equal(none.ok, false);
     assert.equal(none.type, 0);
     assert.equal(none.team, null);
-    assert.equal(secretRealm.activityState(), null, '实例未接管：无从判定，按放行处理');
+    assert.equal(secretRealm.activityState(), null, '实例未接管：无从判定');
   } finally {
     game.get = realGameGet;
     reprobe('PabController');
   }
+});
+
+// 活动期/窗口节拍：与游戏 PabActivityTimeBar 同范式——快照缺失/过期/刚跨边界才补拉 9470，
+// 其余时间睡到 currStageEndTimeMs（封顶 6h），不按 2s 拍空转。
+test('活动快照缺失时按 {uid} 拉 9470，落地后睡到 stageEnd 不再逐拍重拉', async (t) => {
+  const rig = await boot(t, {
+    context: { ok: false, team: null, selfUid: SELF, state: 1 },
+    protocols: { ...P, infoGet: 9470, pushInfo: 21538 },
+    handlers: {
+      [9470]: () => ({
+        ok: true,
+        code: 0,
+        data: {
+          info: {
+            type: 1,
+            state: 1,
+            startMs: Date.now() - 3600e3,
+            endMs: Date.now() + 7200e3,
+            fightMs: 0,
+            stageEndMs: Date.now() + 600e3,
+            battlesMs: [],
+            prepareSec: 1800,
+            fightDurSec: 3300,
+          },
+        },
+      }),
+    },
+  });
+  assert.equal(cmds(rig, 9470).length, 1, '首拍快照缺失应补拉一次');
+  assert.deepEqual(cmds(rig, 9470)[0].body, { uid: SELF });
+  assert.equal(cmds(rig, P.info).length, 0, '窗口外不得发 9475 等组队读包');
+
+  await rig.step(599000);
+  assert.equal(cmds(rig, 9470).length, 1, 'stageEnd 前不重拉');
+  await rig.step(1000);
+  assert.equal(cmds(rig, 9470).length, 2, '到点边界补拉一次，由新 stageEnd 重算长睡');
+  assert.equal(cmds(rig, P.info).length, 0);
+});
+
+test('开战前 5 分钟停写：不再扫列表/申请，睡到窗口边界', async (t) => {
+  const rig = await boot(t, {
+    cfg: { mode: 'member', uids: [{ uid: UID_B, name: 'B', on: true }] },
+    context: { ok: false, team: null, selfUid: SELF },
+  });
+  const now = Date.now();
+  rig.snapshotRef.value = {
+    type: 1,
+    state: 3,
+    startMs: now - 3600e3,
+    endMs: now + 3600e3,
+    fightMs: now + 120e3,
+    stageEndMs: now + 120e3,
+    battlesMs: [now + 120e3],
+    prepareSec: 1800,
+    fightDurSec: 3300,
+  };
+  rig.context.ok = true;
+  await rig.wake();
+  assert.equal(rig.sent.length, 0, '止损窗内不得发 9475/9476/9478');
+});
+
+test('队员 9476 无可加入队伍：主动退避 5s→10s→15s（固定抖动系数）', async (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  const rig = await boot(t, {
+    cfg: { mode: 'member', uids: [{ uid: UID_B, name: 'B', on: true }] },
+    handlers: {
+      [P.info]: { ok: true, code: 0, data: {} },
+      [P.teams]: { ok: true, code: 0, data: { team: [] } },
+    },
+  });
+  assert.deepEqual(
+    rig.sent.map((row) => row.cmd),
+    [P.info, P.teams],
+  );
+  await rig.step(4999);
+  assert.equal(cmds(rig, P.teams).length, 1, '首档退避 5s 内不重扫');
+  await rig.step(1);
+  assert.equal(cmds(rig, P.teams).length, 2);
+  await rig.step(9999);
+  assert.equal(cmds(rig, P.teams).length, 2, '第二档 10s 内不重扫');
+  await rig.step(1);
+  assert.equal(cmds(rig, P.teams).length, 3);
+  await rig.step(14999);
+  assert.equal(cmds(rig, P.teams).length, 3, '第三档 15s 内不重扫');
+  await rig.step(1);
+  assert.equal(cmds(rig, P.teams).length, 4);
+});
+
+test('队长兜底 60s 轮询 + 21511 申请推送即时唤醒', async (t) => {
+  const team = ownTeam('920000000000000112', '180000000000112');
+  const rows = [];
+  const rig = await boot(t, {
+    context: { ok: true, team, selfUid: SELF, leaderUid: SELF },
+    handlers: {
+      [P.applyList]: () => ({ ok: true, code: 0, data: { apply: rows.slice() } }),
+      [P.approve]: OK,
+    },
+  });
+  assert.equal(cmds(rig, P.applyList).length, 1);
+
+  rows.push({ uid: long(MEMBER) });
+  await rig.step(59000);
+  assert.equal(cmds(rig, P.applyList).length, 1, '60s 兜底前不轮询');
+  await rig.step(1000);
+  assert.equal(cmds(rig, P.applyList).length, 2, '60s 到点兜底轮询');
+  assert.equal(cmds(rig, P.approve).length, 1);
+
+  rows.push({ uid: long(UID_B) });
+  rig.cfg.uids.push({ uid: UID_B, name: 'B', on: true });
+  rig.pushes.get(P.pushApply)();
+  await flush();
+  assert.equal(cmds(rig, P.applyList).length, 3, '申请推送应立即唤醒对账');
+  assert.equal(cmds(rig, P.approve).length, 2, '新申请人不需等满 60s');
 });

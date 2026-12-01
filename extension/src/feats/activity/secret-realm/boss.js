@@ -251,7 +251,7 @@ export class BossEngine {
   #tick() {
     const env = this.#env;
     if (!env.alive()) return 0;
-    if (!env.realmActive()) return tuning.bossScanMs;
+    if (!env.realmActive()) return tuning.realmOffMs;
     this.#sleep = 0;
     this.#didSend = false;
     const b = env.cfg().boss;
@@ -1225,6 +1225,7 @@ export class BossEngine {
     }
     this.#cycle = createCycle({
       log: env.log,
+      label: 'boss',
       alive: function () {
         return self.#active && env.alive();
       },

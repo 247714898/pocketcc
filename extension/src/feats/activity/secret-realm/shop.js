@@ -1183,6 +1183,7 @@ export class ShopEngine {
     this.#gates.reset();
     this.#cycle = createCycle({
       log: env.log,
+      label: 'shop',
       alive: function () {
         return self.#active && env.alive();
       },

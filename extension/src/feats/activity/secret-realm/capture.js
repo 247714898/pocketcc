@@ -143,7 +143,7 @@ export class CaptureEngine {
   #tick() {
     const env = this.#env;
     if (!env.alive()) return 0;
-    if (!env.realmActive()) return tuning.feedIdleMs;
+    if (!env.realmActive()) return tuning.realmOffMs;
 
     const pab = env.secret.getPabController();
     if (!pab) return tuning.feedIdleMs;
@@ -581,6 +581,7 @@ export class CaptureEngine {
     }
     this.#cycle = createCycle({
       log: env.log,
+      label: 'capture',
       alive: function () {
         return self.#active && env.alive();
       },

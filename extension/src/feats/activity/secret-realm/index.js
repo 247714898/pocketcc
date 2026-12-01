@@ -111,6 +111,12 @@ var engines = {
  */
 var matchOver = null;
 /**
+ * WORLD_CHANGE 总线退订句柄（run 订阅、pause 退订）：世界态翻转（进图/切图）直接影响
+ *   teamActive()=!realmActive()，须立即唤醒组队引擎复检，不等它从长睡里自然醒。
+ * @type {function():void|null}
+ */
+var offWorld = null;
+/**
  * 面板模块配置（configure 推入，引擎惰性读）：物品拾取/增益井/拍宠物三大能力默认生效、无独立开关，这里只剩可配置的子项——
  *   pickItems=itemlist 状态对象 `{ [idStr]: {on:0|1, shop?:0|1, max:number} }`，idStr 前缀 `item:`（道具维度，含资源点产出）/`pet:`；
  *     on=拾取渠道、shop=商店补货渠道（仅货表在售道具可勾）、max=两渠道共用的目标持有量 T；
@@ -771,11 +777,16 @@ function stopEngines() {
  */
 function pause() {
   stopEngines();
+  if (offWorld) {
+    offWorld();
+    offWorld = null;
+  }
 }
 
 /**
  * 运行（激活）：起七地图引擎与组队引擎。拾取靠事件订阅（退订由 reactor 托管），其余靠 createCycle 电平循环；
- *   各引擎内部复检 realmActive()/teamActive()/alive()，非对应场景或未激活即空转长睡；resume 重跑 run 时 start 幂等。
+ *   各引擎内部复检 realmActive()/teamActive()/alive()：不在对应场景或未激活时睡长拍（组队 60s/地图 60s，
+ *   活动期外组队 10min，阶段边界睡到 currStageEndTimeMs），由推送/切图 kick 早醒；resume 重跑 run 时 start 幂等。
  * @param {object} ctx reactor 上下文
  */
 function run(ctx) {
@@ -818,6 +829,25 @@ function run(ctx) {
   // 组队只在非秘境战场执行；TeamEngine 自复检 teamActive()，七地图引擎仍只认 realmActive()。
   engines.team = new TeamEngine(env);
   engines.team.start(ctx);
+  // 活动信息推送 21538（全量 info）：落快照并唤醒组队引擎——开赛/换挡/关赛即时生效，
+  //   不依赖长睡到点（9470 只在边界补拉，平日靠这条推送与 WORLD_CHANGE 唤醒）。
+  const tp = secretRealm.teamProtocols();
+  if (tp.pushInfo > 0) {
+    ctx.on.push(tp.pushInfo, (ev) => {
+      const body = ev && ev.data ? ev.data.info || ev.data : null;
+      if (body) secretRealm.noteActivityInfo(body);
+      const t = engines.team;
+      if (t && typeof t.kick === 'function') t.kick();
+    });
+  }
+  // 进/出秘境或切图：teamActive() 翻面，立即 kick 一拍让组队引擎按新场景重判
+  //   （否则 60s 场景外长睡要等整个休眠周期）。bus 不经 ctx.on，故 pause 时手动退订。
+  if (!offWorld) {
+    offWorld = bus.on(EVT.WORLD_CHANGE, () => {
+      const t = engines.team;
+      if (t && typeof t.kick === 'function') t.kick();
+    });
+  }
   log.info(
     'started (item overrides=%d, buff classes=%d, boss=%s/%s, stone=%s, shop=%s, drive=%s/stand=%s/petLevel=%d).',
     Object.keys(modCfg.pickItems).length,

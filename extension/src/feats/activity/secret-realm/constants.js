@@ -863,6 +863,12 @@ export const REJ_FIGHT_ENDED = 'cab_ui_info_065';
  * @type {object}
  */
 export const tuning = {
+  /**
+   * 场景外长睡（毫秒）：七地图引擎在 `!realmActive()`（未进/已离开秘境图）时的统一兜底节奏。
+   *   场景外一拍只做复检、不发包；进图由 WORLD_CHANGE/场景推送（21520/21529 等）kick 即时唤醒，
+   *   不得再按 active 档（2~5s）空转——那是日志刷屏与无效 CPU 的主源。
+   */
+  realmOffMs: 60000,
   /** 拍宠物：不在拍（capturingPetPos 未置位 / 已收尾）时的长睡（毫秒） */
   feedIdleMs: 5000,
   /**

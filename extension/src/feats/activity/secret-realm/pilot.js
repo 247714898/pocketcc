@@ -3401,7 +3401,7 @@ export class PilotEngine {
     if (!env.realmActive()) {
       this.#lastBranch = 'realm-off';
       this.#heartbeat(Date.now());
-      return tuning.driveScanMs;
+      return tuning.realmOffMs;
     }
     const now = Date.now();
     // 全局路由锁快照（闸已下移到②回攻之前，见下方注释）：本拍「离店」抬的锁不挡本拍发车，
@@ -4350,6 +4350,7 @@ export class PilotEngine {
     }
     this.#cycle = createCycle({
       log: env.log,
+      label: 'drive',
       alive: function () {
         return self.#active && env.alive();
       },
