@@ -160,6 +160,7 @@ test('地图恢复常驻停止按钮与原 Canvas 网格，不再使用 SVG 图�
   assert.equal(src.includes('每 8 秒刷新'), false);
   assert.match(src, /this\.view\.setAllowedPoints/);
   assert.match(src, /pcg-player-namewrap/);
+  assert.equal(src.includes('pcg-avatar'), false);
   assert.match(src, /role="separator" aria-orientation="horizontal"/);
   assert.match(src, /setPointerCapture/);
 });
@@ -841,7 +842,7 @@ test('扫描只入库玩家城池与夺宝飞船，地图按当前页类型收�
   assert.match(overlay, /this\.view\.setPointTypes\(this\._pointTypesOf\(this\._tab\)\)/);
 });
 
-test('玩家表按昵称/等级/战力/兵力/坐标/联盟/护盾排列，表头带排序标记', () => {
+test('玩家表按昵称/等级/战力/兵力/护盾排列，最右侧为定位动作列', () => {
   const overlay = readFileSync(
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
@@ -855,9 +856,8 @@ test('玩家表按昵称/等级/战力/兵力/坐标/联盟/护盾排列，表�
     '等级',
     '战力',
     '兵力',
-    '坐标',
-    '联盟',
     '护盾时间',
+    '定位',
   ];
   let last = -1;
   for (const label of labels) {
@@ -865,9 +865,14 @@ test('玩家表按昵称/等级/战力/兵力/坐标/联盟/护盾排列，表�
     assert.ok(at > last, `${label} 列缺失或顺序不对`);
     last = at;
   }
-  assert.equal(cols.includes(`label: 'UID'`), false);
+  assert.equal(cols.includes(`label: '坐标'`), false);
+  assert.equal(cols.includes(`label: '联盟'`), false);
   assert.match(overlay, /class="arrow\$\{active \? ' on' : ''\}"/);
   assert.match(overlay, /'⇅'/);
+  assert.match(cols, /key: 'locate'[\s\S]*sortable: false/);
+  assert.match(overlay, /class="pcg-locate"[^>]*data-coord=/);
+  assert.match(overlay, /it\.level == null \|\| it\.level === ''/);
+  assert.doesNotMatch(overlay, /'Lv' \+ esc\(it\.level\)/);
 });
 
 test('最小缩放整图铺满显示区域：横向按视口宽度拉宽，缩放与复位以 MIN_ZOOM 为下限', () => {
@@ -905,6 +910,18 @@ test('工具栏隐藏尺寸/地图操作/已存附注，保留扫描进度与状
   assert.match(overlay, /\.pcg-track\{[^}]*height:9px/);
   // fill 必须 display:block，inline span 上 width/height 不生效会永远空条
   assert.match(overlay, /\.pcg-fill\{display:block;height:100%/);
+  assert.match(overlay, /class="pcg-mapbtn primary act-scan">开始扫描/);
+  assert.match(overlay, /class="pcg-mapbtn warn act-stop" disabled>停止扫描/);
+  assert.match(overlay, /class="pcg-mapbtn act-clear" title="重置本区已扫点位">重置/);
+  assert.match(overlay, /clr\.textContent = '重置'/);
+  assert.match(overlay, /clr\.textContent = '确认重置\?'/);
+  assert.match(overlay, /this\._srvBadge\.textContent = k \+ '区'/);
+  assert.doesNotMatch(
+    overlay,
+    /<div class="pcg-legend">[\s\S]*?玩家目标[\s\S]*?夺宝飞船[\s\S]*?<\/div>/,
+  );
+  assert.doesNotMatch(overlay, /class="pcg-mapbtn act-clear" title="清空本区已扫点位">清空/);
+  assert.doesNotMatch(overlay, /'区 ' \+ k/);
   assert.doesNotMatch(overlay, /pcg-status/);
   assert.doesNotMatch(overlay, /setStatus\(/);
   assert.doesNotMatch(globalMap, /overlay\.setStatus/);
@@ -936,11 +953,7 @@ test('缺少进度条 DOM 时 setProgress 仍刷新扫描状态与开始/停止�
     _btnStop: { disabled: true },
     view: { setScanning: (value) => scanning.push(value) },
   };
-  MapOverlay.prototype.setProgress.call(
-    overlay,
-    { done: 2, total: 5, running: true },
-    '已存 9 点',
-  );
+  MapOverlay.prototype.setProgress.call(overlay, { done: 2, total: 5, running: true }, '已存 9 点');
   assert.equal(overlay._livePill.textContent, '扫描中');
   assert.equal(overlay._btnScan.disabled, true);
   assert.equal(overlay._btnStop.disabled, false);
@@ -954,6 +967,33 @@ test('缺少进度条 DOM 时 setProgress 仍刷新扫描状态与开始/停止�
   assert.equal(overlay._btnScan.disabled, false);
   assert.equal(overlay._btnStop.disabled, true);
   assert.deepEqual(scanning, [true, false]);
+});
+
+test('玩家行等级只显示数字，坐标仅在定位按钮内作为提示', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const html = MapOverlay.prototype._renderRow.call(
+    { _expandedShips: new Set() },
+    {
+      name: '测试玩家',
+      level: 100,
+      basePower: 123456,
+      baseTroops: 1000,
+      shieldEnd: Date.now() + 60000,
+      gx: 814,
+      gy: 402,
+      cx: 407,
+      cy: 402,
+      k: 4340,
+    },
+    0,
+    true,
+  );
+  assert.match(html, /class="pcg-td right pcg-level-numcell">100</);
+  assert.doesNotMatch(html, /pcg-avatar/);
+  assert.doesNotMatch(html, /Lv100/);
+  assert.match(html, /class="pcg-locate"/);
+  assert.match(html, /title="直达 X814 Y402"/);
+  assert.equal((html.match(/class="pcg-td/g) || []).length, 6);
 });
 
 test('列表筛选分组：等级 ≥N 与护盾三态独立生效，落单筛选项移除', () => {

@@ -32,6 +32,10 @@ const ARIA_PRESSED = 'aria-pressed';
 const COORD_ICON =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21s7-6.1 7-12a7 7 0 1 0-14 0c0 5.9 7 12 7 12Z"/><circle cx="12" cy="9" r="2.4"/></svg>';
 
+/** @type {string} 表格行右侧定位动作图标 */
+const COORD_LOCATE_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/></svg>';
+
 /** @type {number} 最小宽/高（px，桌面设计下限；视口更小时按视口收敛，见 minSizeOfViewport） */
 const MIN_W = 820;
 const MIN_H = 680;
@@ -92,9 +96,15 @@ const PLAYER_COLS = [
   { key: 'level', label: '等级', width: 70, type: 'number', align: 'right' },
   { key: 'basePower', label: '战力', width: 130, type: 'number', align: 'right' },
   { key: 'baseTroops', label: '兵力', width: 130, type: 'number', align: 'right' },
-  { key: 'coord', label: '坐标', width: 150, type: 'text', align: 'right' },
-  { key: 'alliance', label: '联盟', width: 120, type: 'text' },
   { key: 'shieldEnd', label: '护盾时间', width: 160, type: 'number', align: 'right' },
+  {
+    key: 'locate',
+    label: '定位',
+    width: 80,
+    type: 'action',
+    align: 'right',
+    sortable: false,
+  },
 ];
 const SHIP_COLS = [
   { key: 'name', label: '飞船名称', width: 390, type: 'text' },
@@ -245,6 +255,8 @@ const CSS = `
   .pcg-thead{position:sticky;top:0;z-index:2;background:rgba(20,26,35,.98);box-shadow:0 1px 0 rgba(255,255,255,.1);}
   .pcg-th{position:relative;display:flex;align-items:center;min-width:0;padding:0 6px;background:rgba(255,255,255,.015);}
   .pcg-th.right{justify-content:flex-end;}
+  .pcg-th-static{display:flex;width:100%;min-width:0;padding:7px 2px;color:#9fb0c4;font-size:11px;white-space:nowrap;}
+  .pcg-th.right .pcg-th-static{justify-content:flex-end;}
   .pcg-sort{display:flex;align-items:center;justify-content:inherit;gap:5px;width:100%;min-width:0;border:none;background:transparent;
     color:#9fb0c4;font:inherit;font-size:11px;padding:7px 2px;cursor:pointer;text-align:inherit;white-space:nowrap;}
   .pcg-sort:hover{color:#e4eefb;}
@@ -390,8 +402,7 @@ const CSS = `
   .pcg-round{color:var(--gold);font-weight:600;font-variant-numeric:tabular-nums;}
   .pcg-round.est{color:var(--text-3);font-weight:400;}
   .pcg-namecell{display:flex;align-items:center;gap:8px;min-width:0;}
-  .pcg-avatar,.pcg-ship-icon{display:grid;width:30px;height:30px;flex:0 0 30px;place-items:center;border-radius:8px;font-size:12px;font-weight:700;}
-  .pcg-avatar{color:var(--blue);background:var(--blue-bg);}
+  .pcg-ship-icon{display:grid;width:30px;height:30px;flex:0 0 30px;place-items:center;border-radius:8px;font-size:12px;font-weight:700;}
   .pcg-ship-icon{color:var(--gold);background:var(--gold-bg);}
   .pcg-namewrap{min-width:0;}
   .pcg-player-namewrap{display:flex;align-items:center;gap:5px;min-width:0;}
@@ -411,6 +422,12 @@ const CSS = `
     color:var(--text);background:var(--panel);font-size:10.5px;text-decoration:none;font-variant-numeric:tabular-nums;}
   .pcg-coord svg{width:11px;height:11px;color:var(--blue);}
   .pcg-coord:hover{border-color:#3d5c84;background:#182a43;}
+  .pcg-level-numcell{color:var(--text);font-weight:600;}
+  .pcg-locate{display:inline-grid;width:30px;height:30px;place-items:center;padding:0;border:1px solid var(--line-soft);border-radius:8px;
+    color:var(--blue);background:var(--panel);cursor:pointer;}
+  .pcg-locate svg{width:16px;height:16px;}
+  .pcg-locate:hover{border-color:#3f6898;background:var(--blue-bg);color:#a8d4ff;}
+  .pcg-locate:focus-visible{outline:2px solid var(--blue);outline-offset:2px;}
   .pcg-lempty{padding:24px 12px;color:var(--text-3);text-align:center;}
   @media (max-width:1050px){.pcg-list{margin:10px;}.pcg-pane{padding:11px;}.pcg-legend{display:none;}}
   @media (max-width:900px){.pcg-mapactions{margin-left:auto;}}
@@ -656,12 +673,10 @@ export class MapOverlay extends OverlayShell {
         `<div class="pcg-toolbar" role="toolbar" aria-label="世界地图工具">` +
         `<span class="pcg-live">已就绪</span>` +
         `<span class="pcg-srvbadge" hidden></span>` +
-        `<div class="pcg-legend"><span><i class="pcg-legend-dot"></i>玩家目标</span><span><i class="pcg-legend-dot gold"></i>夺宝飞船</span></div>` +
         `<span class="pcg-tspacer"></span>` +
         `<div class="pcg-mapactions"><button class="pcg-mapbtn primary act-scan">开始扫描</button>` +
         `<button class="pcg-mapbtn warn act-stop" disabled>停止扫描</button>` +
-        `<button class="pcg-mapbtn act-clear" title="清空本区已扫点位">清空</button></div>` +
-
+        `<button class="pcg-mapbtn act-clear" title="重置本区已扫点位">重置</button></div>` +
         `<span class="pcg-prog"><span class="pcg-text">未扫描</span><span class="pcg-track"><span class="pcg-fill"></span></span></span>` +
         `</div></div>` +
         `<div hidden style="display:none">${legend}${shield}</div>` +
@@ -840,9 +855,9 @@ export class MapOverlay extends OverlayShell {
   }
 
   /**
-   * 更新扫描进度条与状态胶囊，不再展示已存点位附注。
+   * 更新扫描状态，不再展示已存点位附注。
    * @param {{done:number,total:number,running:boolean}} p
-   * @param {string} [note] 兼容旧调用，刻意不呈现
+   * @param {string} [_note] 兼容旧调用，刻意不呈现
    */
   setProgress(p, _note) {
     if (this._fill) {
@@ -909,7 +924,7 @@ export class MapOverlay extends OverlayShell {
       return;
     }
     this._srvBadge.hidden = false;
-    this._srvBadge.textContent = '区 ' + k;
+    this._srvBadge.textContent = k + '区';
   }
 
   /** toast 已上收基类 OverlayShell（this._toast 于 mount 里赋值，时长口径一致）。 */
@@ -1089,11 +1104,15 @@ export class MapOverlay extends OverlayShell {
           const active = idx >= 0;
           const dir = active ? sortKeys[idx].dir : 0;
           const aria = active && idx === 0 ? (dir > 0 ? 'ascending' : 'descending') : 'none';
+          const control =
+            c.sortable === false
+              ? `<span class="pcg-th-static">${esc(c.label)}</span>`
+              : `<button class="pcg-sort" type="button" data-sort="${c.key}" aria-sort="${aria}" title="点击按${c.label}排序 · Shift+点击追加组合排序">` +
+                `<span>${c.label}</span>` +
+                `<span class="arrow${active ? ' on' : ''}" aria-hidden="true">${active ? (sortKeys.length > 1 ? idx + 1 : '') + (dir > 0 ? '▲' : '▼') : '⇅'}</span></button>`;
           return (
             `<div class="pcg-th${c.align === 'right' ? ' right' : ''}">` +
-            `<button class="pcg-sort" type="button" data-sort="${c.key}" aria-sort="${aria}" title="点击按${c.label}排序 · Shift+点击追加组合排序">` +
-            `<span>${c.label}</span>` +
-            `<span class="arrow${active ? ' on' : ''}" aria-hidden="true">${active ? (sortKeys.length > 1 ? idx + 1 : '') + (dir > 0 ? '▲' : '▼') : '⇅'}</span></button>` +
+            control +
             `<span class="pcg-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整${c.label}列宽" data-resize="${c.key}"></span></div>`
           );
         })
@@ -1182,15 +1201,16 @@ export class MapOverlay extends OverlayShell {
         let extra = '';
         if (isPlayer) {
           if (c.key === 'name') {
-            const initial = Array.from(String(it.name || '?'))[0] || '?';
             text =
-              `<span class="pcg-namecell"><span class="pcg-avatar">${esc(initial)}</span>` +
+              `<span class="pcg-namecell">` +
               `<span class="pcg-namewrap pcg-player-namewrap"><span class="pcg-name" title="${esc(it.name || '')}">${esc(it.name || '未知玩家')}</span></span></span>`;
+          } else if (c.key === 'level') {
+            text = it.level == null || it.level === '' ? '-' : esc(it.level);
+            cls += ' pcg-level-numcell';
           } else if (c.key === 'id') {
             text = esc(it.id || '-');
             cls += ' pcg-uid';
-          } else if (c.key === 'level') text = it.level == null ? '-' : 'Lv' + esc(it.level);
-          else if (c.key === 'alliance') text = esc(it.alliance || '无联盟');
+          } else if (c.key === 'alliance') text = esc(it.alliance || '无联盟');
           else if (c.key === 'basePower')
             text = it.basePower == null ? '-' : esc(fmtLargeNum(it.basePower));
           else if (c.key === 'baseTroops')
@@ -1198,6 +1218,11 @@ export class MapOverlay extends OverlayShell {
           else if (c.key === 'shieldEnd') {
             const active = Number(it.shieldEnd) > Date.now();
             text = `<span class="pcg-badge ${active ? 'warning' : 'success'}" data-shield="${Number(it.shieldEnd) || 0}">${esc(shieldBadgeText(it.shieldEnd, Date.now()))}</span>`;
+          } else if (c.key === 'locate') {
+            const coord = coordText(it);
+            text =
+              `<button class="pcg-locate" type="button" data-coord="${index}" title="直达 ${esc(coord)}"` +
+              ` aria-label="定位 ${esc(coord)}">${COORD_LOCATE_ICON}</button>`;
           } else if (c.key === 'coord')
             text = `<button class="pcg-coord" type="button" data-coord="${index}" title="点击定位">${COORD_ICON}${esc(coordText(it))}</button>`;
         } else {
@@ -1345,7 +1370,7 @@ export class MapOverlay extends OverlayShell {
 
   // _applyGeom / _wireBlockGameEvents / _wireHead 已上收基类 OverlayShell（closeSel/barSel 经构造注入）。
 
-  /** 工具栏：扫描/停止/清空（地图复位与缩放控件已隐藏，网格保持默认开启） */
+  /** 工具栏：扫描/停止/重置（地图复位与缩放控件已隐藏，网格保持默认开启） */
   _wireToolbar() {
     const actions = this._win.querySelector('.pcg-mapactions');
     if (actions) actions.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -1353,14 +1378,14 @@ export class MapOverlay extends OverlayShell {
     this._btnStop.addEventListener('click', () => this._notify('onStopScan'));
     // 坐标列表改为常驻（_listOpen 恒 true），无「列表」开关按钮；业务层始终供数。
     // 高度已固定为「近」(viewLevel=1)，不再提供工具栏下拉（旧 .act-level 已移除）。
-    // 清空：两步确认（首次点击变「确认清空?」并高亮，3s 内再点才真正触发），避免误删
+    // 重置：两步确认（首次点击变「确认重置?」并高亮，3s 内再点才真正触发），避免误删
     const clr = this._win.querySelector('.act-clear');
     if (clr) {
       let armed = false,
         timer = null;
       const disarm = () => {
         armed = false;
-        clr.textContent = '清空';
+        clr.textContent = '重置';
         clr.classList.remove('warn');
         if (timer) {
           clearTimeout(timer);
@@ -1370,7 +1395,7 @@ export class MapOverlay extends OverlayShell {
       clr.addEventListener('click', () => {
         if (!armed) {
           armed = true;
-          clr.textContent = '确认清空?';
+          clr.textContent = '确认重置?';
           clr.classList.add('warn');
           timer = setTimeout(disarm, 3000);
           return;
