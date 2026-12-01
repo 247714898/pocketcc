@@ -642,7 +642,7 @@ function pause() {
  */
 reactor.register({
   id: 'bountyQuest',
-  label: '悬赏任务自动领取',
+  label: '悬赏任务领取',
   storageKey: 'pocketcc.feat.bountyQuest',
   symbols: ['dataCenter', 'questNative'],
   offInCombat: false,

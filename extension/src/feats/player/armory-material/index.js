@@ -568,7 +568,7 @@ function run(ctx) {
  */
 reactor.register({
   id: 'armoryMaterial',
-  label: '军火库生产材料',
+  label: '军火库生产',
   storageKey: 'pocketcc.feat.armoryMaterial',
   symbols: ['tableManager', 'tableName', 'dataCenter', 'gameTools', 'armoryNative?'],
   places: ['base', 'world'],

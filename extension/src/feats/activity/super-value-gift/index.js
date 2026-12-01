@@ -761,7 +761,7 @@ function pause() {
 
 reactor.register({
   id: 'superValueGift',
-  label: '超值活动一键领取',
+  label: '超值活动领取',
   storageKey: 'pocketcc.feat.superValueGift',
   symbols: ['dataCenter'],
   offInCombat: false,

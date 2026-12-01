@@ -302,7 +302,7 @@ function run(ctx) {
 
 reactor.register({
   id: 'decorationFreeGift',
-  label: '每周免费套装金币',
+  label: '免费套装金币',
   storageKey: 'pocketcc.feat.decorationFreeGift',
   symbols: ['dataCenter'],
   places: ['base', 'world'],

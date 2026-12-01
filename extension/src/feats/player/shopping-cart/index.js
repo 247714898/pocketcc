@@ -385,7 +385,7 @@ function statusText() {
 
 reactor.register({
   id: 'shoppingCart',
-  label: '购物车每日一键兑换',
+  label: '购物车清空',
   storageKey: 'pocketcc.feat.shoppingCart',
   symbols: ['dataCenter'],
   places: ['base', 'world'],
