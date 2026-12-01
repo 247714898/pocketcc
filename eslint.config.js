@@ -20,6 +20,8 @@ export default [
       'warroom/**',
       '.reviewtmp/**',
       '.replaytmp/**',
+      //   mobile/android/ —— 手机壳的 Gradle 工程与生成资产（assets 由 mobile/scripts/build.mjs 产出）。
+      'mobile/android/**',
     ],
   },
   js.configs.recommended,
@@ -68,9 +70,23 @@ export default [
     },
   },
 
+  // ---- 手机壳：页面世界 bridge shim（浏览器环境 + 构建期 define 注入的通道/版本）----
+  {
+    files: ['mobile/js/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2024,
+      sourceType: 'module',
+      globals: {
+        ...globals.browser,
+        __PCC_CHANNEL__: 'readonly',
+        __PCC_VERSION__: 'readonly',
+      },
+    },
+  },
+
   // ---- Node 侧：dashcam 服务（ESM）与构建脚本 ----
   {
-    files: ['dashcam/**/*.js', 'esbuild.config.mjs', 'scripts/**/*.mjs'],
+    files: ['dashcam/**/*.js', 'esbuild.config.mjs', 'scripts/**/*.mjs', 'mobile/scripts/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',

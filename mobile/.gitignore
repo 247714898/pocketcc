@@ -1,0 +1,17 @@
+# 依赖
+node_modules/
+
+# 注入资产：由 npm run build 从 extension/dist 同步 + shim 打包生成
+android/app/src/main/assets/pcc/*.js
+android/app/src/main/assets/pcc/*.json
+
+# Android 构建产物
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.kotlin/
+.idea/
+*.iml
+*.apk
+*.aab
