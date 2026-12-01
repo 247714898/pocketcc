@@ -172,6 +172,18 @@ function renderGroupCard(node) {
 }
 
 /**
+ * 行内「唤出」按钮 HTML：feature 声明了 panelOpen 才出（聊天窗口/全局地图/镜头跳转）。
+ * 手机无物理键盘，快捷键唤不出浮层——按钮给触屏一条路（点击调 panelOpen，由 feat 开浮层并收起面板）。
+ * @param {object|undefined} f feature descriptor
+ * @param {string} fid 功能 id
+ * @returns {string}
+ */
+function panelOpenBtn(f, fid) {
+  if (!f || typeof f.panelOpen !== 'function') return '';
+  return `<button type="button" class="pc-sec-open" data-fid="${escAttr(fid)}" title="唤出浮层并收起面板（需先启用本功能）">唤出</button>`;
+}
+
+/**
  * 功能卡片：启用 checkbox（pc-en，直驱本功能 enabled）；showFields 时可展开详细字段。
  * @param {object} node menu.js 功能节点
  * @returns {string}
@@ -183,7 +195,7 @@ function renderFeatureCard(node) {
   const expandable = !!node.showFields && !!f;
   const label = node.label || (f && f.label) || fid;
   const chk = `<input type="checkbox" class="pc-en" data-id="${fid}" aria-label="启用 ${escAttr(label)}" ${c.enabled ? 'checked' : ''}>`;
-  const head = cardHead(label, chk, expandable);
+  const head = cardHead(label, chk, expandable, panelOpenBtn(f, fid));
   if (!expandable) return `<div class="pc-sec" data-fid="${fid}">${head}</div>`;
   const fields = buildFieldsHTML(fid, f);
   return (

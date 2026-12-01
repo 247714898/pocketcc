@@ -169,6 +169,20 @@ export function wirePanel(panel) {
     });
   });
 
+  // 行内「唤出」按钮（聊天窗口/全局地图/镜头跳转）：手机无快捷键时点此直接开浮层并收起面板。
+  // 走面板级委派：卡片可能被 rerenderFeatureCard 整卡重建，直接绑在按钮上会随旧 DOM 一起失效。
+  panel.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.pc-sec-open') : null;
+    if (!btn) return;
+    const f = findFeature(btn.dataset.fid);
+    if (!f || typeof f.panelOpen !== 'function') return;
+    try {
+      f.panelOpen();
+    } catch (err) {
+      logCore.warn('panelOpen failed: %s', err && err.message);
+    }
+  });
+
   // 卡内字段控件的逐元素绑定抽成 wireControls：卡片 body 会被 rerenderFeatureCard 整块换掉（联盟集结/自动打野的行集随目录浮动），
   //   换出来的新控件若不重走一遍绑定就一个监听都没有——表现是「照常可点、看着像勾上了，值却不落盘也不生效」（面板级委托只管容器型字段）。
   wireControls(panel);

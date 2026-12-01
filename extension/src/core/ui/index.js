@@ -332,6 +332,8 @@ export async function mountUI() {
       gemTimer = null;
     }
   }
+  // feat 行内「唤出」按钮（聊天/地图/跳转）经 bus 请求收面板（core/ui 不对外导出——ui-only-boot-and-self 红线）
+  bus.on(EVT.PANEL_CLOSE, closePanel);
 
   // Esc 收起面板：监听在 shadow root（图标/面板内的事件都冒到这里）。
   // 下田规则浮层展开时让浏览器先收它（auto popover 的 Esc 是 UA 默认动作，事件仍会冒上来），

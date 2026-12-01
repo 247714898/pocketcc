@@ -176,6 +176,12 @@ export const PANEL_CSS = `
     .pc-modecard:has(input:checked) > .pc-sec-head{background:rgba(255,90,60,.22);}
     .pc-modecard .pc-sec-title{color:#ffd0b8;}
     .pc-en,.pc-gen{width:16px;height:16px;cursor:pointer;flex:0 0 auto;}
+    /* 行内「唤出」按钮（聊天窗口/全局地图/镜头跳转）：手机无快捷键时的浮层开合入口，贴合行高的小号描边按钮 */
+    .pc-sec-open{flex:0 0 auto;height:24px;padding:0 10px;border:1px solid rgba(94,179,232,.45);
+      border-radius:6px;background:rgba(94,179,232,.16);color:#9fc9ef;font:inherit;
+      font-size:var(--pc-fs-s2);line-height:1;cursor:pointer;white-space:nowrap;}
+    .pc-sec-open:hover{background:rgba(94,179,232,.30);color:#dbeaff;}
+    .pc-sec-open:active{transform:scale(.96);}
     /* 当前跑不起来的功能（活动未开 / 场景不适用 / 战斗模式停用）：整卡置灰提示；
        纯视觉，不禁用控件——活动没开也能先启用、先把参数配好，开启后自动生效 */
     .pc-sec.pc-off,.pc-row.pc-off{opacity:.5;}

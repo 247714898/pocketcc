@@ -19,6 +19,7 @@ import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { game } from '../../../core/game.js';
 import { worldMap, gameData } from '../../../core/game-api.js';
+import { bus, EVT } from '../../../core/bus.js';
 import {
   SERVER,
   cellToGame,
@@ -1045,6 +1046,15 @@ reactor.register({
   },
   places: ['world'],
   install: install,
+  // 手机无快捷键：面板行内「唤出」按钮（core/ui 面板级委托调用）——开浮层并像点空白处一样收起面板
+  panelOpen: function () {
+    if (!overlay) {
+      log.debug('panelOpen skipped: overlay not installed (feature disabled?)');
+      return;
+    }
+    overlay.toggle();
+    bus.emit(EVT.PANEL_CLOSE);
+  },
   configure: configure,
   run: run,
   pause: pause,
