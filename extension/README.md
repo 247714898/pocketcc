@@ -48,10 +48,11 @@
 
 ## 架构
 
-Chrome MV3。注入目标 `https://warh5.rivergame.net/*`，清单只声明**壳侧**四条产物（IIFE；dev 构建未压缩 + sourcemap 以保控制台栈可读，release 构建 minify 且去 sourcemap）：
+Chrome MV3。注入目标 `https://warh5.rivergame.net/*`，清单只声明**壳侧**五条产物（IIFE；dev 构建未压缩 + sourcemap 以保控制台栈可读，release 构建 minify 且去 sourcemap）：
 
 | 入口                    | world          | 职责                                                                                           |
 | ----------------------- | -------------- | ---------------------------------------------------------------------------------------------- |
+| `dist/page-boot.js`     | ISOLATED       | `document_start` 引导：把 `anti-throttle.js` / `shell.js` 送回页面世界。兜底不支持 manifest `world:"MAIN"` 的 Chromium 分支（如 Lemur/狐猴）；四级兜底（`<script src>`（WAR）→ SW `scripting.executeScript(world:MAIN)` → fetch 内联 → SW 代读内联），每级用 `data-pcc-at` / `data-pcc-shell` 标记确认已启动；支持 `world` 的浏览器上行为与加兜底前一致 |
 | `dist/anti-throttle.js` | MAIN           | `document_start` 就位：对抗后台标签页的定时器/RAF 节流，必须早于游戏与壳                          |
 | `dist/shell.js`         | MAIN           | **本地壳**（`document_idle`）：向 bridge 取「本地已就绪的最优远程体」并 `new Function` 执行；不等网络，执行报错则当场降级跑包内基线 |
 | `dist/bridge.js`        | ISOLATED       | 唯一持 `chrome.*` 的一侧（`document_idle`）：代理 `chrome.storage` 读写给 MAIN；把报文/日志转发给 background；中继升级命令与状态广播 |
@@ -99,9 +100,10 @@ extension/
 ├─ channel-keys.json         snapshot / release 两档的 manifest.key（仅公钥派生物、不含私钥），打包时按通道注入
 ├─ assets/                   图标 16/48/128 三档 PNG
 ├─ dist/                     esbuild 产物（gitignore，不入库）
-└─ src/                      共 4 个壳侧入口 + 1 个远程体入口 + popup
+└─ src/                      共 5 个壳侧入口 + 1 个远程体入口 + popup
    ├─ shell.js               MAIN 薄壳入口（document_idle）：取本地就绪的远程体 → exec → 报错即降级跑包内基线
    ├─ remote.entry.js        远程体入口（= dist/remote.js）；import 顺序即加载顺序：底座 → feats → boot；末段把 core 工具并入 window.pocketcc
+   ├─ page-boot.js           ISOLATED 引导（document_start）：world:"MAIN" 不被支持时，把反节流与壳以 <script> 注入页面
    ├─ anti-throttle.js       document_start 反节流（MAIN，早于壳与游戏）；挂 window.pocketccAntiThrottle
    ├─ bridge.js              ISOLATED 入口（chrome.storage 代理 + 转发 background + 中继升级状态）
    ├─ background.js          service worker（代发 POST 到 dashcam、升级状态机、读包内基线，均绕开页面 CSP）
@@ -223,7 +225,7 @@ npm run build     # 或 npm run watch（壳侧 + 远程体各入口并行监听�
 
 | 层 | 内容 | 变更频率 | 朋友侧动作 |
 | --- | --- | --- | --- |
-| 本地壳 | `manifest.json` + `dist/{shell,bridge,background,anti-throttle,popup}.js` + `dist/popup.html` + `dist/remote.js`（兼离线基线）+ `assets/` | 季度级重发一次 | 一次性「加载解压缩的扩展」 |
+| 本地壳 | `manifest.json` + `dist/{page-boot,shell,bridge,background,anti-throttle,popup}.js` + `dist/popup.html` + `dist/remote.js`（兼离线基线）+ `assets/` | 季度级重发一次 | 一次性「加载解压缩的扩展」 |
 | OSS 远程体 | `pocketcc-remote-<ver>.js`（快照通道多一段摘要：`pocketcc-remote-<ver>-<sha8>.js`，见「快照通道的发布身份」）+ `latest.json` | 每次发版 | 无，刷新页面即升级 |
 
 ### 版本号规则（三段式 X.Y.Z）
@@ -251,7 +253,7 @@ npm run build     # 或 npm run watch（壳侧 + 远程体各入口并行监听�
 - **出壳**（`pack:release` / `pack:snapshot`）时：壳号 = 远程体号 = 当时的 `version`。
 - 之后**只发远程体**：远程体号随每次发版 `Z++` / `Y++`，壳号停在上次出壳那一刻。所以面板上出现「壳 v1.0.0 · 远程体 v1.0.5」**属正常，不是 bug**。
 - **不变式：壳号永远 ≤ 远程体号**。壳的号只能靠重新出壳前进，而重新出壳用的就是当下的 `version`，没法让壳单独抬号。
-- 只有壳侧文件（`shell.js` / `bridge.js` / `background.js` / `anti-throttle.js` / `popup.js`）真变了才重发壳，那通常是一次 `Y` 或 `X` 级变更；清单里的 `shellMin`（发布时用 `--shell-min=` 设）就是「人手上那批壳的下限」，低于它的壳会被提示重新加载。
+- 只有壳侧文件（`shell.js` / `bridge.js` / `background.js` / `anti-throttle.js` / `page-boot.js` / `popup.js`）真变了才重发壳，那通常是一次 `Y` 或 `X` 级变更；清单里的 `shellMin`（发布时用 `--shell-min=` 设）就是「人手上那批壳的下限」，低于它的壳会被提示重新加载。
 - 每发一版打 git tag `v<version>`；换壳另记一次。
 
 ### 发布通道（dev / snapshot / release）

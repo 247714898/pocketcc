@@ -523,7 +523,39 @@ function wakeCheck(opts) {
     .catch((e) => console.info('[pocketcc bg] wake check skipped:', why(e)));
 }
 
+/** @type {Set<string>} page-boot 可代读/代注入的产物白名单：只放行引导所需的两份，拒绝任意扩展文件访问 */
+const BOOT_READ_ALLOW = new Set(['dist/anti-throttle.js', 'dist/shell.js']);
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg && msg.type === 'pcc-boot-read') {
+    // 部分 Chromium 分支（实测 Lemur/狐猴）在隔离世界 fetch 自身扩展资源会直接 Failed to fetch；
+    // SW 读自己的产物属扩展源内部请求，不受该限制。
+    const path = String(msg.path || '');
+    if (!BOOT_READ_ALLOW.has(path)) {
+      sendResponse({ ok: false, err: 'path not allowed' });
+      return false;
+    }
+    fetch(chrome.runtime.getURL(path))
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`http ${r.status}`))))
+      .then((text) => sendResponse({ ok: true, text: text }))
+      .catch((e) => sendResponse({ ok: false, err: why(e) }));
+    return true;
+  }
+  if (msg && msg.type === 'pcc-boot-exec') {
+    // page-boot 的二级兜底：走 scripting API 把壳侧文件注入页面世界，不经页面脚本元素，
+    // 绕开部分分支对 inline / src 的 CSP 限制。
+    const path = String(msg.path || '');
+    const tabId = _sender && _sender.tab && _sender.tab.id;
+    if (!BOOT_READ_ALLOW.has(path) || typeof tabId !== 'number') {
+      sendResponse({ ok: false, err: 'not allowed' });
+      return false;
+    }
+    chrome.scripting
+      .executeScript({ target: { tabId: tabId }, world: 'MAIN', files: [path] })
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, err: why(e) }));
+    return true;
+  }
   if (msg && (msg.type === 'dashcam-flush' || msg.type === 'dashcam-log-flush')) {
     // 异步回执：return true 保持端口；失败/无接收器回 err 仅供诊断，bridge 侧已忽略、不阻断录制。
     ingest(msg)

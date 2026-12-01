@@ -144,6 +144,11 @@ const shellGroup = [
     entryPoints: ['extension/src/anti-throttle.js'],
     outfile: 'extension/dist/anti-throttle.js',
   },
+  {
+    ...common,
+    entryPoints: ['extension/src/page-boot.js'],
+    outfile: 'extension/dist/page-boot.js',
+  },
   { ...common, entryPoints: ['extension/src/bridge.js'], outfile: 'extension/dist/bridge.js' },
   {
     ...common,

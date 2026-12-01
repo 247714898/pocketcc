@@ -11,6 +11,7 @@
   },
   "permissions": ["storage", "unlimitedStorage", "scripting", "activeTab", "alarms"],
   "host_permissions": [
+    "https://warh5.rivergame.net/*",
     "http://127.0.0.1/*",
     "http://localhost/*",
     "https://pocketcc.oss-cn-beijing.aliyuncs.com/*"
@@ -18,6 +19,11 @@
   "background": { "service_worker": "dist/background.js" },
   "action": { "default_popup": "dist/popup.html", "default_title": "口袋控制中心 · 凭证导入导出" },
   "content_scripts": [
+    {
+      "matches": ["https://warh5.rivergame.net/*"],
+      "js": ["dist/page-boot.js"],
+      "run_at": "document_start"
+    },
     {
       "matches": ["https://warh5.rivergame.net/*"],
       "js": ["dist/anti-throttle.js"],
@@ -35,6 +41,12 @@
       "js": ["dist/bridge.js"],
       "run_at": "document_idle",
       "world": "ISOLATED"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["dist/anti-throttle.js", "dist/shell.js"],
+      "matches": ["https://warh5.rivergame.net/*"]
     }
   ]
 }
