@@ -1,5 +1,6 @@
-// core/ui 共享常量：图标直径（设计上限/按视口收敛）、面板宽度、图标位置存储键。
-// 唯一切分缝之上层——被 panel-css / icon-pos / index 复用，本身无依赖。
+// core/ui 共享常量：图标直径（设计上限/按视口收敛）、面板宽度、图标位置存储键、欢迎页「不再显示」标记键。
+// 唯一切分缝之上层——被 panel-css / icon-pos / welcome / index 复用，本身只依赖通道常量。
+import { STORAGE_ROOT } from '../constants.js';
 
 /** @type {number} 浮动图标直径上限（px，桌面设计尺寸） */
 export const ICON_SIZE = 44;
@@ -20,3 +21,5 @@ export function iconSize() {
 export const PANEL_W = 520;
 /** @type {string} 图标位置存储键（属 UID 命名空间） */
 export const POS_KEY = 'pocketcc.ui.iconPos';
+/** @type {string} 欢迎页「不再显示」标记键：走 raw 通道（不随 UID 隔离）——告知面向使用者本人，换号不该重弹 */
+export const WELCOME_KEY = `${STORAGE_ROOT}.ui.welcomeHidden`;

@@ -366,7 +366,7 @@ release 构建相对开发包的差异：`minify: true` + **关闭 sourcemap** +
 
 - Chrome 会定期弹「请停用开发者扩展」，属正常现象。
 - 不做 CRX 与 `update_url` 自托管更新：普通 Windows 设备上会被标 `[BLOCKED]`、sideload 的 CRX 会被自动禁用，故升级能力全走「壳内远程体」这一条路。
-- 主城就绪后起功能与面板，并顺带弹一个署名欢迎页（非模态告知，不点也不影响使用）。
+- 主城就绪后起功能与面板，并顺带弹一个署名欢迎页（非模态告知，不点也不影响使用；勾选「不再显示」后按浏览器记住，下次进入不再弹）。
 
 ### 发远程体：`npm run publish:release`（快照：`npm run publish:snapshot`）
 
