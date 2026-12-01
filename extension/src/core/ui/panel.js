@@ -192,6 +192,27 @@ function renderFeatureCard(node) {
   );
 }
 
+/** @type {string} 战斗模式总开关挂载的类别 id（全局面板态，不属 feat；作为该类别第一项卡片） */
+const MODE_PANE_ID = 'battle';
+
+/**
+ * 战斗设置首项：战斗模式总开关卡片。
+ * 战斗模式是全局面板态（不属 feat、不落盘、F8 与图标/门控同源同步），故只出一行开关 + 一行说明；
+ * 暖色描边与功能开关区分语义：打开它代表全体玩法暂停，而不是多开一个玩法。
+ * @returns {string}
+ */
+function renderCombatCard() {
+  return (
+    `<div class="pc-sec pc-modecard">` +
+    cardHead(
+      '战斗模式',
+      '<input type="checkbox" id="pc-combat" aria-label="战斗模式（F8）">',
+      false,
+    ) +
+    `<div class="pc-mode-hint">开启后全部玩法暂停执行，图标转红；快捷键 F8。</div></div>`
+  );
+}
+
 /**
  * 只读信息卡「快捷键一览」：渲染 core/hotkeys.js list() 当前全部键位（立体键帽 + 功能名 + 场景胶囊）。
  * 按 list() 的 group 分两段：'global'（展示型全域/浮层开关）与 'game'（注册表分派的游戏内裸键），各带小标题。
@@ -450,15 +471,17 @@ function renderCategoryPane(cat, active) {
           : renderFeatureCard(n),
     )
     .join('');
+  const modeCard = cat.id === MODE_PANE_ID ? renderCombatCard() : '';
   const extra =
     cat.id === LOGOUT_PANE_ID
       ? `${buildUpdateSys(updateSnapshot(), runSource())}${buildSettingsSys()}<button class="pc-btn pc-btn-danger" id="pc-logout">登出 / 换号</button>`
       : '';
-  return `<div class="pc-pane" id="pc-pane-${cat.id}" role="tabpanel" aria-labelledby="pc-tab-${cat.id}" tabindex="0" data-pane="${cat.id}"${active ? '' : ' hidden'}>${cards || '<div class="pc-empty">无内容</div>'}${extra}</div>`;
+  return `<div class="pc-pane" id="pc-pane-${cat.id}" role="tabpanel" aria-labelledby="pc-tab-${cat.id}" tabindex="0" data-pane="${cat.id}"${active ? '' : ' hidden'}>${modeCard}${cards || '<div class="pc-empty">无内容</div>'}${extra}</div>`;
 }
 
 /**
- * 面板主体 HTML：标题行（标题 + 战斗模式胶囊）+ 头部胶囊行（世界态/钻石）+ TAB 条/内容区
+ * 面板主体 HTML：标题 + 头部胶囊行（世界态/钻石）+ TAB 条/内容区
+ * （战斗模式开关不在这里：它是战斗设置 pane 的第一张卡片，标题行不再和它抢宽度）
  * @returns {string}
  */
 export function buildPanelHTML() {
@@ -468,10 +491,7 @@ export function buildPanelHTML() {
   ).join('');
   const panes = MENU.map((c, i) => renderCategoryPane(c, i === 0)).join('');
   return `
-      <div class="pc-titlerow">
-        <h3>口袋控制中心<span class="pc-sub">POCKETCC</span></h3>
-        <label class="pc-modechip" title="战斗模式（F8）"><input type="checkbox" id="pc-combat"><span>战斗模式</span></label>
-      </div>
+      <h3>口袋控制中心<span class="pc-sub">POCKETCC</span></h3>
       <div class="pc-headrow">
         <div class="pc-world" id="pc-world"></div>
         <div class="pc-gem" id="pc-gem"></div>

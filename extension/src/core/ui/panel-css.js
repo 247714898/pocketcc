@@ -58,15 +58,6 @@ export const PANEL_CSS = `
           rgba(255,95,65,0) 0 50%, rgba(255,95,65,.55) 70%,
           rgba(255,130,100,.85) 82%, rgba(255,95,65,0) 100%);}
     }
-    /* 标题行：标题 + 战斗模式胶囊（原为面板里独占一整行，挤在状态胶囊里又太窄，挪到标题右侧省高度） */
-    .pc-titlerow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;}
-    /* 特异度高于后面的 .pc-panel h3，把标题自带的下边距收进外层行，避免标题行多出 8px */
-    .pc-panel .pc-titlerow h3{margin:0;}
-    .pc-modechip{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;
-      border:1px solid rgba(255,120,90,.35);background:rgba(255,90,60,.10);cursor:pointer;
-      font-size:12px;line-height:1.5;color:#ffd0b8;white-space:nowrap;user-select:none;flex:0 0 auto;}
-    .pc-modechip input{width:14px;height:14px;margin:0;cursor:pointer;}
-    .pc-modechip:has(input:checked){border-color:rgba(255,140,100,.8);background:rgba(255,90,60,.30);color:#ffe2d4;}
     /* 头部行：世界态胶囊左 + 钻石胶囊右（钻石纯本地读数，开面板期间 2s 轻刷） */
     .pc-headrow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;}
     /* 钻石胶囊：当前余额 + 背包钻石道具货值，悬停 title 看拆解 */
@@ -146,6 +137,15 @@ export const PANEL_CSS = `
     .pc-chev.invisible{visibility:hidden;}
     .pc-sec.open > .pc-sec-head .pc-chev{transform:rotate(90deg);}
     .pc-sec-title{flex:1;font-weight:600;font-size:13px;}
+    /* 战斗设置首项：战斗模式总开关（全局面板态，不属 feat、不落盘）。暖色描边与功能卡区分语义：
+       打开它代表全体玩法暂停；勾选后底色加深，扫一眼就知道当前处于战斗态。 */
+    .pc-modecard{border-color:rgba(255,120,90,.30);}
+    .pc-modecard > .pc-sec-head{background:rgba(255,90,60,.08);}
+    @media (hover:hover){.pc-modecard > .pc-sec-head:hover{background:rgba(255,90,60,.14);}}
+    .pc-modecard:has(input:checked){border-color:rgba(255,140,100,.60);}
+    .pc-modecard:has(input:checked) > .pc-sec-head{background:rgba(255,90,60,.22);}
+    .pc-modecard .pc-sec-title{color:#ffd0b8;}
+    .pc-mode-hint{padding:0 12px 9px;font-size:11.5px;line-height:1.5;color:#e6b7a6;}
     .pc-en,.pc-gen{width:16px;height:16px;cursor:pointer;flex:0 0 auto;}
     /* 当前跑不起来的功能（活动未开 / 场景不适用 / 战斗模式停用）：整卡置灰提示；
        纯视觉，不禁用控件——活动没开也能先启用、先把参数配好，开启后自动生效 */
