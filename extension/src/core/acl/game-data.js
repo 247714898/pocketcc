@@ -395,36 +395,6 @@ export const gameData = {
     };
   },
   /**
-   * 军级商城 3 级强化箱子只读状态（VIP_SHOP 配置 + UserData 周限镜像）。
-   * 与原生 vipShopCellComponent 同口径：免费、周刷、指定道具、军级达标且 buyTimes<buy_limit。
-   * @param {number} shopId 商城商品 ID
-   * @returns {{shopId:number,eligible:boolean,bought:number,remaining:number,limit:number,resetTs:number}|null}
-   */
-  militaryShopChest(shopId) {
-    var u = userData();
-    var row = l10n.tableRow('VIP_SHOP', shopId);
-    if (!u || !row) return null;
-    var limit = Number(row.buy_limit);
-    var needVip = Number(row.need_vip_level);
-    if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(needVip)) return null;
-    var eligible =
-      Number(row.price_shop) === 0 &&
-      Number(row.refresh_type) === 2 &&
-      Number(row.item_id) === 1700013 &&
-      (Number(u.VipLevel) || 0) >= needVip;
-    var mapping = u.shopBuyLimitMapping;
-    var bought = mapping && mapping[shopId] != null ? Number(mapping[shopId]) : 0;
-    if (!Number.isFinite(bought) || bought < 0) bought = 0;
-    return {
-      shopId: Number(shopId),
-      eligible: eligible,
-      bought: Math.floor(bought),
-      remaining: eligible ? Math.max(0, Math.floor(limit - bought)) : 0,
-      limit: Math.floor(limit),
-      resetTs: Number(u.ShopWeekEndTiem) || 0,
-    };
-  },
-  /**
    * 购物车 4204 应答的只读规划投影（配置/限购/货币均归一为标量）。
    * @param {*} singleShopData pbAck.shoppingCarInfo.singleShopData
    * @returns {{items:Array<object>, skipped:Array<object>}|null}

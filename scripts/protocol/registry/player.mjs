@@ -182,20 +182,6 @@ export default [
     ],
   },
   {
-    cmd: 818,
-    dir: null,
-    note: '',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_GOLD_BUY_ITEM',
-        feat: 'military-shop-gift',
-        file: 'feats/player/military-shop-gift/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 825,
     dir: 'C2S',
     note: '领取每日补给免费计时奖励（V1 send）',
@@ -1515,20 +1501,6 @@ export default [
         name: 'PUSH_TOOL',
         feat: 'auto-farm',
         file: 'feats/player/auto-farm/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 10410,
-    dir: 'S2C',
-    note: '',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'PUSH_SHOP_BUY_LIMIT',
-        feat: 'military-shop-gift',
-        file: 'feats/player/military-shop-gift/constants.js',
       },
     ],
   },

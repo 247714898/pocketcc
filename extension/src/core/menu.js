@@ -73,12 +73,6 @@ export const MENU = [
           { id: 'shoppingCart', kind: 'feature', label: '购物车每日一键兑换', inlineStatus: true },
           { id: 'vipDailyGift', kind: 'feature', label: '军级宝箱', inlineStatus: true },
           {
-            id: 'militaryShopGift',
-            kind: 'feature',
-            label: '军级商城3级强化箱子',
-            inlineStatus: true,
-          },
-          {
             id: 'decorationFreeGift',
             kind: 'feature',
             label: '每周免费套装金币',
