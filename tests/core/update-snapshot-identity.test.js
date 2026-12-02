@@ -133,12 +133,6 @@ test('pickBundle：同号新正文照样下载，摘要相同才算了结', () =
     }).reason,
     'uptodate',
   );
-  // 锁定与「已下载就是最新」两件事仍按老规矩压过摘要判据
-  assert.equal(
-    U.pickBundle({ readyVer: '1.0.0', readySha: SHA_A, latest, shellVer: '1.0.0', locked: true })
-      .reason,
-    'locked',
-  );
 });
 
 test('pickBundle：隔离按身份生效，同号的另一份新正文不会被旧隔离误伤', () => {
@@ -240,4 +234,37 @@ test('提示口径：pendingId 进文案，「稍后」只关掉那一份正文'
     '点过旧正文的「稍后」不该把新正文也闷掉',
   );
   assert.equal(U.shouldBadge({ ...ctx, dismissedId: '1.0.0@aa11bb22' }), true);
+});
+
+test('壳判据走同一套身份策略：同号换了安装包也算新壳，同包才算已最新', () => {
+  const ID_A = '03b39054' + 'a'.repeat(56);
+  const ID_B = 'aa11bb22' + 'b'.repeat(56);
+  const base = {
+    shellVer: '1.0.0',
+    shellId: ID_A,
+    shellFile: 'pocketcc-extension-1.0.0-aa11bb22.zip',
+    shellNotes: '壳：快照重发',
+  };
+  assert.deepEqual(U.shellUpdateView({ ...base, shellLatest: '1.0.0', shellLatestId: ID_B }), {
+    ver: '1.0.0@aa11bb22',
+    file: 'pocketcc-extension-1.0.0-aa11bb22.zip',
+    notes: '壳：快照重发',
+  });
+  assert.equal(
+    U.shellUpdateView({ ...base, shellLatest: '1.0.0', shellLatestId: ID_A }),
+    null,
+    '同一份安装包（摘要相同）不提示',
+  );
+  assert.equal(
+    U.shellUpdateView({ ...base, shellLatest: '1.0.0', shellLatestId: '' }),
+    null,
+    '旧清单没有 id：不猜，退化为只比版本号',
+  );
+  assert.equal(
+    U.shellUpdateView({ ...base, shellId: '', shellLatest: '1.0.0', shellLatestId: ID_B }),
+    null,
+    '旧壳没有 shell-id.json：不猜，退化为只比版本号',
+  );
+  const up = U.shellUpdateView({ ...base, shellLatest: '1.0.2', shellLatestId: ID_B });
+  assert.equal(up.ver, '1.0.2@aa11bb22', '版本更高时身份串同样挂摘要');
 });

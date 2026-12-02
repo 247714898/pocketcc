@@ -29,7 +29,7 @@ const DIGEST_IDENTITY = CHANNEL_NAME !== 'release';
 export const CACHE_KEY = `pccupd${CHAN_SUFFIX}:bundle`;
 /** @type {string} 通道运行快照的持久键（检查时刻/失败计数/服务来源等，冷启动 SW 也要能读出可展示的事实） */
 export const STATE_KEY = `pccupd${CHAN_SUFFIX}:state`;
-/** @type {string} 升级偏好（自动检查开关/锁定版本/被吊销版本）的持久键 */
+/** @type {string} 升级偏好（自动检查开关/被隔离版本）的持久键 */
 export const PREF_KEY = `pccupd${CHAN_SUFFIX}:pref`;
 /** @type {string} 包内基线包路径（相对扩展根，SW 经 chrome.runtime.getURL 读取）：就是远程组产物本身，不设第二份副本 */
 export const BASELINE_URL = 'dist/remote.js';
@@ -47,6 +47,10 @@ export const ASK_TIMEOUT_MS = 4000;
 export const WAKE_MIN_INTERVAL_MS = 60000;
 /** @type {string} latest.json 相对路径 */
 export const LATEST_FILE = 'latest.json';
+/** @type {string} shell.json 相对路径（壳更新提醒清单，与远程体清单各管一份产物、互不引用） */
+export const SHELL_FILE = 'shell.json';
+/** @type {number} 壳清单检查的最小间隔（毫秒）：壳是季度级产物，12 小时足够新鲜；手动检查不受此闸限制 */
+export const SHELL_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 /** @type {number} 清单 versions 保留条数 */
 export const KEEP_VERSIONS = 5;
 
@@ -222,6 +226,37 @@ export function parseLatest(raw) {
 }
 
 /**
+ * 解析壳清单：壳只有「当前最新」一个值，字段缺失即回 null（绝不抛）。
+ * 与 parseLatest 同一纪律：只要求 file 非空，相对路径的合法性由 assertUrl 在拼地址时把关；
+ * 壳清单损坏绝不影响远程体通道——调用方按「没有壳更新信息」静默处理。
+ * @param {string|object|null|undefined} raw 清单原文或已解析对象
+ * @returns {{latest:string,id:string,file:string,sha256:string,size:number,notes:string,publishedAt:string}|null}
+ */
+export function parseShell(raw) {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const latest = str(obj.latest);
+  const file = str(obj.file);
+  if (!latest || !file) return null;
+  return {
+    latest: latest,
+    id: lower(obj.id),
+    file: file,
+    sha256: lower(obj.sha256),
+    size: Number(obj.size) || 0,
+    notes: str(obj.notes),
+    publishedAt: str(obj.publishedAt),
+  };
+}
+
+/**
  * 拼出可下载的正文 URL：清单给的 file 只允许是相对路径，基址永远取自壳内常量。
  * 拒绝协议头、协议相对、绝对路径、上跳、反斜杠、查询串与锚点；任一命中即回空串（调用方按「无目标」处理）。
  * @param {string|null|undefined} file 清单里的相对路径
@@ -239,17 +274,38 @@ export function assertUrl(file, base) {
 }
 
 /**
- * 清单地址：基址永远取自壳内常量，只加一个防缓存查询串（OSS 侧对 latest.json 也配了 no-cache，双重保险）。
+ * 清单地址：基址永远取自壳内常量，只加一个防缓存查询串（OSS 侧对清单也配了 no-cache，双重保险）。
  * ts 由调用方给，本函数因此不取时钟、可离线单测。
+ * @param {string} file 清单相对路径
+ * @param {number|string} [ts] 防缓存时间戳
+ * @param {string} [base] 基址（缺省用构建期内联值）
+ * @returns {string} 未配置基址则空串
+ */
+function stampedUrl(file, ts, base) {
+  const u = assertUrl(file, base === undefined ? OSS_BASE : base);
+  if (!u) return '';
+  const q = ts === undefined || ts === '' ? String(Date.now()) : String(ts);
+  return `${u}?_t=${q}`;
+}
+
+/**
+ * 远程体清单地址（latest.json）。
  * @param {number|string} [ts] 防缓存时间戳
  * @param {string} [base] 基址（缺省用构建期内联值）
  * @returns {string} 未配置基址则空串
  */
 export function latestUrl(ts, base) {
-  const u = assertUrl(LATEST_FILE, base === undefined ? OSS_BASE : base);
-  if (!u) return '';
-  const q = ts === undefined || ts === '' ? String(Date.now()) : String(ts);
-  return `${u}?_t=${q}`;
+  return stampedUrl(LATEST_FILE, ts, base);
+}
+
+/**
+ * 壳清单地址（shell.json）：与 latest.json 同一套基址与防缓存纪律。
+ * @param {number|string} [ts] 防缓存时间戳
+ * @param {string} [base] 基址（缺省用构建期内联值）
+ * @returns {string} 未配置基址则空串
+ */
+export function shellUrl(ts, base) {
+  return stampedUrl(SHELL_FILE, ts, base);
 }
 
 /**
@@ -347,6 +403,78 @@ export function makeLatest({
 }
 
 /**
+ * 生成 shell.json：parseShell 的生产侧对偶，两者同住本模块以守住「清单字段名单一真相」。
+ * 消费方是 scripts/publish-oss.mjs（构建期，带 --shell 时）；客户端不引用它，打包时被 tree-shake 掉。
+ * @param {{latest?:string, id?:string, file?:string, sha256?:string, size?:number, notes?:string, publishedAt?:string}} [p] 本次壳发布的产物信息
+ * @returns {object} 可直接 JSON.stringify 上 OSS 的清单
+ */
+export function makeShell({
+  latest = '',
+  id = '',
+  file = '',
+  sha256 = '',
+  size = 0,
+  notes = '',
+  publishedAt = '',
+} = {}) {
+  return {
+    latest: str(latest),
+    id: lower(id),
+    file: str(file),
+    sha256: lower(sha256),
+    size: Number(size) || 0,
+    notes: str(notes),
+    publishedAt: str(publishedAt),
+  };
+}
+
+/**
+ * 壳更新判据：出场口径与远程体同一套发布身份策略——正式通道只看版本号，
+ * 快照通道看「版本号@壳内容摘要前 8 位」：同版本号换了安装包也算新发布（版本号不必为每次快照递增）。
+ * 本机壳身份来自分发包里的 dist/shell-id.json（运行中的壳自读）；旧壳没有该文件时 id 为空，
+ * 判据退化为只比版本号——宁可不提示，也不猜。
+ * 只回答「有没有新壳」这个事实，下载地址由调用方在点击时 assertUrl(file) 拼——
+ * 渲染层不依赖基址能否解析（dev 包无基址也能显示这条提示，点下去才按无目标处理）。
+ * @param {{shellVer?:string, shellId?:string, shellLatest?:string, shellLatestId?:string, shellFile?:string, shellNotes?:string}} [p] 本机壳事实与壳清单快照
+ * @returns {{ver:string, file:string, notes:string}|null} ver 是发布身份串（正式=版本号，快照=版本号@摘要前8位）
+ */
+export function shellUpdateView({
+  shellVer = '',
+  shellId = '',
+  shellLatest = '',
+  shellLatestId = '',
+  shellFile = '',
+  shellNotes = '',
+} = {}) {
+  if (!shellLatest || !shellFile) return null;
+  const d = cmpVer(shellLatest, shellVer);
+  const sameVerNewPack =
+    d === 0 &&
+    DIGEST_IDENTITY &&
+    !!shellId &&
+    !!shellLatestId &&
+    lower(shellId) !== lower(shellLatestId);
+  if (d <= 0 && !sameVerNewPack) return null;
+  return { ver: identityOf(shellLatest, shellLatestId), file: shellFile, notes: shellNotes };
+}
+
+/**
+ * 1.0.0 壳的内置升级提醒（过渡，只提醒不阻断）：本机壳低于目标版本即提示。
+ * 目标 = 本通道壳安装包（core/shell-remind.js），只比版本号；1.0.1 起壳自带 shell.json 检测，
+ * 由 shellUpdateView 接管，本判据对达标版本恒为 null。
+ * 与 shellUpdateView 同一纪律：地址拼不出来时 url 回空串（点击无目标）；本机壳版本未知时不猜、不提示。
+ * @param {{shellVer?:string, target?:{ver?:string, file?:string, notes?:string}|null, base?:string}} [p]
+ *   shellVer 本机壳版本；target 提醒目标；base 基址覆写（缺省用构建期内联值，测试注入用）
+ * @returns {{ver:string, url:string, notes:string}|null}
+ */
+export function shellRemindView({ shellVer = '', target = null, base } = {}) {
+  const ver = str(shellVer);
+  if (!ver || !target || !target.ver || !target.file) return null;
+  if (cmpVer(target.ver, ver) <= 0) return null;
+  return { ver: str(target.ver), url: assertUrl(target.file, base), notes: str(target.notes) };
+}
+
+/**
  * 挑一个可下载的目标版本：latest 与 versions 里过了 min 闸、版本最高的一个。
  * 没带 file 的 versions 条目只作回滚索引：无地址即不可选（不拿主 file 张冠李戴）。
  * 同版本号的多份（快照通道常态）取先入列的那份 = 顶层 latest，即刚发的那一份正文。
@@ -388,11 +516,11 @@ export function chooseReady({ cached, baseline } = {}) {
 
 /**
  * 下载决策：本次检查要不要拉包、拉哪个版本、还是被版本闸拦下。
- * 判据顺序即优先级：通道未配置 → 壳过旧（刷新无用，必须换壳）→ 清单无可用版本 → 已吊销 → 用户锁定 → 已最新 → 下载。
+ * 判据顺序即优先级：通道未配置 → 壳过旧（刷新无用，必须换壳）→ 清单无可用版本 → 已隔离 → 已最新 → 下载。
  * 「已最新」的判据随通道而变：正式通道只要目标版本不比本地高就算最新；
  * 快照通道同版本号还可以有不同的正文，故「不比本地高」**且**「摘要与本地就绪那份相同」才算了结——
  * 否则同一号下的新快照永不会被下载，而号不膨胀正是快照通道的设计前提。
- * @param {{readyVer?:string, readySha?:string, latest?:ReturnType<parseLatest>, shellVer?:string, locked?:boolean, blockedId?:string}} p 上下文
+ * @param {{readyVer?:string, readySha?:string, latest?:ReturnType<parseLatest>, shellVer?:string, blockedId?:string}} p 上下文
  *   readySha：本地就绪那份正文的摘要（快照通道靠它判断同号下是否已持有同一份）
  *   blockedId：上次执行抛错而被隔离的**发布身份**，不再重复下发（否则刷新即崩循环）
  * @returns {{action:'stay'|'download'|'block-shell'|'block-unsupported', ver:string, file:string, reason:string}}
@@ -402,7 +530,6 @@ export function pickBundle({
   readySha = '',
   latest = null,
   shellVer = '',
-  locked = false,
   blockedId = '',
 } = {}) {
   if (!configured()) return { action: 'stay', ver: readyVer, file: '', reason: 'unconfigured' };
@@ -422,7 +549,6 @@ export function pickBundle({
   if (blockedId && identityOf(target.ver, target.sha256) === blockedId) {
     return { action: 'stay', ver: readyVer, file: '', reason: 'quarantined' };
   }
-  if (locked) return { action: 'stay', ver: readyVer, file: '', reason: 'locked' };
   const d = cmpVer(target.ver, readyVer);
   if (d < 0) return { action: 'stay', ver: readyVer, file: '', reason: 'uptodate' };
   // 目标版本不比本地高：正式通道到此为止；快照通道还要问一句「本地那份就是同一正文吗」
@@ -508,34 +634,29 @@ export function isIntegrityReason(reason) {
 }
 
 /**
- * 是否该提示「已就绪待刷新」：确有另一份发布物已下载，且未被锁定/未被用户「稍后」掉。
+ * 是否该提示「已就绪待刷新」：确有另一份发布物已下载，且未被用户「稍后」掉。
  * 三个入参统一按**发布身份**说话（由 pendingIdentity 得出），本函数不再自己推版本号高低：
  * 正式通道下身份串就是版本号（行为一字不变），快照通道下同号不同摘要也算「有待生效」。
- * @param {{state?:string, pendingId?:string, locked?:boolean, dismissedId?:string}} p 上下文
+ * @param {{state?:string, pendingId?:string, dismissedId?:string}} p 上下文
  * @returns {boolean}
  */
-export function shouldPromptUpdate({
-  state = '',
-  pendingId = '',
-  locked = false,
-  dismissedId = '',
-} = {}) {
+export function shouldPromptUpdate({ state = '', pendingId = '', dismissedId = '' } = {}) {
   if (state === STATE.UNCONFIGURED) return false;
-  if (locked || !pendingId) return false;
+  if (!pendingId) return false;
   if (dismissedId && dismissedId === pendingId) return false;
   return true;
 }
 
 /**
- * 图标角标是否该亮：有已下载的另一份发布物、且未锁定即为真。
+ * 图标角标是否该亮：有已下载的另一份发布物即为真。
  * 与 shouldPromptUpdate 只差「稍后」这一维——横幅是一次性告知，玩家点了稍后就该消失；
  * 小圆点是常驻的低打扰提醒，留着不至于让已下载的新版彻底隐身。
  * @param {Parameters<typeof shouldPromptUpdate>[0]} p 同 shouldPromptUpdate（dismissedId 本判据不看）
  * @returns {boolean}
  */
-export function shouldBadge({ state = '', pendingId = '', locked = false } = {}) {
+export function shouldBadge({ state = '', pendingId = '' } = {}) {
   if (state === STATE.UNCONFIGURED) return false;
-  return !locked && !!pendingId;
+  return !!pendingId;
 }
 
 /**

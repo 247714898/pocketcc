@@ -13,11 +13,20 @@
 //   基址（由 esbuild 的 UPDATE_BASES 按通道取）、待上传目录、分发壳目录；三条线各自一份 latest.json，
 //   所以快照不会推给正式版用户。两条通道的**发布身份**不同：正式按版本号（升不升号由你拿主意，转正就重跑一次 publish:release），
 //   快照按「版本号@摘要前 8 位」：版本号可以长期钉在同一个号上，每次重发都是一份新正文（文件名与清单标签都跟着摘要走）。
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm, mkdtemp } from 'node:fs/promises';
 import { createHash, createHmac, createPublicKey, sign as cryptoSign } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { assertUrl, makeLatest, parseLatest, shaTag } from '../extension/src/core/update.js';
+import { basename, dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  assertUrl,
+  makeLatest,
+  makeShell,
+  parseLatest,
+  parseShell,
+  shaTag,
+} from '../extension/src/core/update.js';
 import { UPDATE_PUBKEY_SPKI, UPDATE_SIG_ALG } from '../extension/src/core/update-keys.js';
 
 /** @type {string} 仓库根目录（正斜杠、带尾斜杠） */
@@ -48,6 +57,8 @@ function die(message) {
 
 /** @type {boolean} 干跑：只算摘要与自检，不落任何待上传件 */
 const dryRun = process.argv.includes('--dry-run');
+/** @type {boolean} 同批发壳：额外产出 zip 安装包与 shell.json 提醒清单（日常只发远程体时不带此旗标，两个壳件一个字不碰） */
+const withShell = process.argv.includes('--shell');
 
 /** @type {'dev'|'snapshot'|'release'} 发布通道：目录与基址全由它派生（--oss-dir / --pkg-dir / --oss-base 可逐项覆写） */
 const channel = String(argVal('channel') ?? 'release').trim();
@@ -273,6 +284,38 @@ try {
 if (baseObj.protocol !== 'https:')
   die(`升级基址必须是 https（当前 ${baseObj.protocol}//）：${base}`);
 
+/**
+ * 用系统压缩后端把分发目录打成 zip：不手写 zip 格式（store-only 不压缩会让包大 4 倍，也没必要自己实现）。
+ * zip 内顶层目录名保持 pocketcc-extension，与 README 的手动安装步骤逐字一致。
+ * @param {string} srcDir 分发目录（绝对路径，叶名为 pocketcc-extension）
+ * @param {string} outZip 目标 zip 绝对路径
+ */
+function zipPackage(srcDir, outZip) {
+  const quoted = (s) => `'${String(s).replace(/'/g, "''")}'`;
+  const r =
+    process.platform === 'win32'
+      ? spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `Compress-Archive -LiteralPath ${quoted(srcDir)} -DestinationPath ${quoted(outZip)} -Force`,
+          ],
+          { encoding: 'utf8' },
+        )
+      : spawnSync('zip', ['-qr', outZip, basename(srcDir)], {
+          cwd: dirname(srcDir),
+          encoding: 'utf8',
+        });
+  if (r.status !== 0) {
+    die(
+      `生成壳安装包失败（${process.platform === 'win32' ? 'Compress-Archive' : 'zip'}）：` +
+        `${(r && (r.stderr || r.error)) || ''}。可人工压缩 ${srcDir}/ 后重跑。`,
+    );
+  }
+}
+
 /** @type {string} 版本单一真相源（根 package.json），远程体与包内基线同批产出，共用它 */
 const version = String(cfg.version || '');
 if (!/^\d+(\.\d+)*$/.test(version)) die(`版本号形态异常：${version}（应为点分数字）`);
@@ -393,6 +436,73 @@ const manifestJson = makeLatest({
   publishedAt: new Date().toISOString(),
 });
 
+// ---- 6b. 壳安装包与提醒清单（--shell）：同批发壳才产出，日常发远程体一个字不碰 ----
+/** @type {string} 壳安装包文件名（本次发布没有壳件时为空串） */
+let shellZipName = '';
+/** @type {ReturnType<typeof makeShell>|null} 壳清单（null = 本批不发壳） */
+let shellJson = null;
+if (withShell) {
+  // 壳内容身份（快照通道的发布身份靠它）：package-release 已按包内容摘要写进 dist/shell-id.json，这里与清单共用同一份
+  let shellId = '';
+  try {
+    shellId = String(JSON.parse(await readFile(`${pkgDir}/dist/shell-id.json`, 'utf8')).id || '')
+      .trim()
+      .toLowerCase();
+  } catch {
+    // 文件缺失/坏 JSON：下面统一按空值中止（提示先跑 package-release）
+  }
+  if (!shellId) die(`分发包缺 dist/shell-id.json（package-release 未写壳身份）：${pkgDir}`);
+  // 壳安装包文件名：正式通道只含版本号（一号一份，重发即误操作）；快照通道带内容摘要前 8 位，
+  // 与远程体正文同一纪律——同号换包落在不同对象名上，immutable 缓存不被违背，客户端也靠它认出「同号换包」。
+  shellZipName =
+    channel === 'release'
+      ? `pocketcc-extension-${version}.zip`
+      : `pocketcc-extension-${version}-${shaTag(shellId)}.zip`;
+  if (!assertUrl(shellZipName, base)) die(`壳安装包文件名被客户端判为非法路径：${shellZipName}`);
+  // 干跑时 zip 落到系统临时目录、算完即删；正式发布直接落到待上传目录
+  const zipRoot = dryRun ? await mkdtemp(join(tmpdir(), 'pcc-shell-')) : ossDir;
+  const zipPath = join(zipRoot, shellZipName);
+  await mkdir(zipRoot, { recursive: true });
+  await rm(zipPath, { force: true });
+  zipPackage(pkgDir, zipPath);
+  const zipBuf = await readFile(zipPath);
+  const zipSha = createHash('sha256').update(zipBuf).digest('hex');
+  const zipSize = zipBuf.length;
+  // 既往壳清单：正式通道按版本号判新旧，同号重发属误操作（且会覆盖 immutable 的同名 zip）；
+  // 快照通道同号换包正是设计本意（身份=版本号@id8），不告警。
+  let prevShell = null;
+  try {
+    prevShell = parseShell(await readFile(`${ossDir}/shell.json`, 'utf8'));
+  } catch {
+    // 首次发壳或清单损坏：按无既往壳清单处理
+  }
+  if (
+    channel === 'release' &&
+    prevShell &&
+    prevShell.latest === version &&
+    prevShell.sha256 &&
+    prevShell.sha256 !== zipSha
+  ) {
+    console.warn(
+      `[publish-oss] 注意：shell.json 里 v${version} 已有一份摘要不同的安装包。` +
+        '正式通道客户端只按版本号高低提醒，同号重发壳不会触发任何提示——发壳请抬版本号（Z++）。',
+    );
+  }
+  shellJson = makeShell({
+    latest: version,
+    id: shellId,
+    file: shellZipName,
+    sha256: zipSha,
+    size: zipSize,
+    notes: String(argVal('shell-notes') ?? notes),
+    publishedAt: new Date().toISOString(),
+  });
+  console.log(
+    `[publish-oss] 壳安装包：${shellZipName}（${(zipSize / 1024 / 1024).toFixed(2)} MiB，id=${shaTag(shellId)}，zip sha256=${zipSha.slice(0, 12)}…）`,
+  );
+  if (dryRun) await rm(zipRoot, { recursive: true, force: true });
+}
+
 // ---- 7. 落待上传件（旧版本正文留在目录里不删，供 versions[] 回滚索引）----
 if (dryRun) {
   console.log(
@@ -401,6 +511,8 @@ if (dryRun) {
 } else {
   await mkdir(ossDir, { recursive: true });
   await writeFile(`${ossDir}/${file}`, text);
+  // zip 已由 6b 直接写进 ossDir；两个清单最后落盘（与上传顺序同纪律）
+  if (shellJson) await writeFile(`${ossDir}/shell.json`, JSON.stringify(shellJson, null, 2) + '\n');
   await writeFile(latestPath, JSON.stringify(manifestJson, null, 2) + '\n');
 }
 
@@ -408,16 +520,36 @@ if (dryRun) {
 const identity = channel === 'release' ? version : `${version}@${shaTag(sha256)}`;
 
 // ---- 8. 打印上传清单与顺序（顺序反了会让客户端指向一个还不存在的文件）----
+/** @type {string[]} 上传行（数据文件在前，清单最后；正文与 zip 走 immutable，两个清单 no-cache） */
+const uploads = [
+  `  1) ${rel(ossDir)}/${file}  →  ${base}${file}`,
+  '     Cache-Control: public, max-age=31536000, immutable',
+];
+if (shellJson) {
+  uploads.push(
+    `  2) ${rel(ossDir)}/${shellZipName}  →  ${base}${shellZipName}`,
+    '     Cache-Control: public, max-age=31536000, immutable',
+  );
+}
+// 清单序号随壳件有无推移：永远是最末尾的一到两个
+const listIdx = shellJson ? 3 : 2;
+uploads.push(
+  `  ${listIdx}) ${rel(ossDir)}/latest.json  →  ${base}latest.json`,
+  '     Cache-Control: no-cache   ← 必设，否则新版被缓存挡住，最长要等一轮 alarms 才看得见',
+);
+if (shellJson) {
+  uploads.push(
+    `  ${listIdx + 1}) ${rel(ossDir)}/shell.json  →  ${base}shell.json`,
+    '     Cache-Control: no-cache',
+  );
+}
 console.log(
   [
     '',
     `[publish-oss] v${version}（通道 ${channel}）待上传件已就绪${dryRun ? '（干跑，未落盘）' : ''}：`,
-    `  1) ${rel(ossDir)}/${file}  →  ${base}${file}`,
-    `     Cache-Control: public, max-age=31536000, immutable`,
-    `  2) ${rel(ossDir)}/latest.json  →  ${base}latest.json`,
-    `     Cache-Control: no-cache   ← 必设，否则新版被缓存挡住，最长要等一轮 alarms 才看得见`,
+    ...uploads,
     '',
-    '  先传正文并确认能 GET 到，再传清单。',
+    '  先传数据文件并确认能 GET 到，再传清单。',
     `  发布身份：v${identity}` +
       (channel === 'release'
         ? ''
@@ -425,6 +557,11 @@ console.log(
     `  正文 sha256=${sha256.slice(0, 12)}… hmac=${hmac.slice(0, 12)}…（仅旧壳） size=${size}B`,
     `  签名 sig=${sig.slice(0, 16)}… sigAlg=${UPDATE_SIG_ALG} 公钥指纹=${createHash('sha256').update(UPDATE_PUBKEY_SPKI).digest('hex').slice(0, 16)}`,
     `  清单 min=${min || '(不限)'} shellMin=${shellMin || '(不限)'} versions=[${manifestJson.versions.map((v) => v.ver).join(', ')}]`,
+    ...(shellJson
+      ? [
+          `  壳提醒 shell.json：latest=${version}${channel === 'release' ? '' : `@${shaTag(shellJson.id)}`} file=${shellZipName}（装了旧壳的机器拉到此清单才看得到提示；旧壳不拉）`,
+        ]
+      : []),
     '',
     `  本批基址：${base}`,
     channel === 'release'

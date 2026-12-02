@@ -13,6 +13,8 @@
     "pack:snapshot": "node scripts/package-release.mjs --channel=snapshot",
     "publish:release": "node scripts/publish-oss.mjs --channel=release",
     "publish:snapshot": "node scripts/publish-oss.mjs --channel=snapshot",
+    "publish:release:shell": "node scripts/publish-oss.mjs --channel=release --shell",
+    "publish:snapshot:shell": "node scripts/publish-oss.mjs --channel=snapshot --shell",
     "watch": "node esbuild.config.mjs --watch",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

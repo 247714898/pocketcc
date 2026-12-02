@@ -237,6 +237,7 @@ npm run ui-audit      # 窄屏布局：生成审计页并在 http://127.0.0.1:81
 | --- | --- | --- | --- |
 | 本地壳 | `manifest.json` + `dist/{page-boot,shell,bridge,background,anti-throttle,popup}.js` + `dist/popup.html` + `dist/remote.js`（兼离线基线）+ `assets/` | 季度级重发一次 | 一次性「加载解压缩的扩展」 |
 | OSS 远程体 | `pocketcc-remote-<ver>.js`（快照通道多一段摘要：`pocketcc-remote-<ver>-<sha8>.js`，见「快照通道的发布身份」）+ `latest.json` | 每次发版 | 无，刷新页面即升级 |
+| OSS 壳安装包 | `pocketcc-extension-<ver>.zip`（快照通道带内容摘要：`pocketcc-extension-<ver>-<id8>.zip`）+ `shell.json`（壳更新提醒清单，见「发壳」） | 与壳同批（季度级） | 下载 zip → 解压覆盖原目录 → 扩展页重新加载 |
 
 ### 版本号规则（三段式 X.Y.Z）
 
@@ -356,7 +357,7 @@ npm run publish:release -- --notes="修了自动下田卡格"
 
 ```
 extension/out/release/pocketcc-extension/
-├─ dist/          各入口产物（仅 *.js 与 popup.html，无 .map）；remote.js 既是被 exec 的正文也是包内基线
+├─ dist/          各入口产物（仅 *.js 与 popup.html，无 .map）；remote.js 既是被 exec 的正文也是包内基线；shell-id.json 是壳内容身份（见「发壳」）
 ├─ manifest.json  version 覆写为当前构建版本
 └─ assets/        图标
 ```
@@ -445,6 +446,30 @@ npm run publish:release -- --notes="修了自动下田卡格"
 
 其余旋钮：`--channel=` 是主旋钮（一次定下基址、待上传目录与分发目录，见上节与「发布通道」）；`--min=<ver>` / `--shell-min=<ver>` 是人工吊销位（低于它的版本不再供下载，客户端横幅改口为「此版本已停止支持，请重新加载扩展」且不给刷新按钮），缺省从上一份清单继承、**脚本绝不自动上抬**；`--oss-base=` 临时覆写（试跑 `--oss-base=` 会把该域名追加进 `extension/manifest.json`，不想入库就记得删；同 origin 不重复追加）；`--sign-key=<path>` 临时点名签名私钥（缺省 `PCC_SIGN_KEY_FILE` → `.update-sign-key.pem`；只影响本次签名，不进任何产物）；`--oss-dir=` / `--pkg-dir=` 单独点名目录（只在绕开通道缺省时用）；`--dry-run` 只算摘要与自检、待上传件不落盘，且**分发包只构建到 `.reviewtmp/dryrun-pkg-<通道>/`、绝不碰真实壳目录**（壳里只嵌入基址与公开公钥，任何私钥都不会进产物，试跑一把错钥也作废不了任何存量壳）。但**仍会跑一次 release 构建**，`extension/dist` 会变成发布形态，跑完记得 `npm run build` 回 dev。
 
+### 发壳：`npm run publish:release:shell`（快照：`npm run publish:snapshot:shell`）
+
+Chrome 的已解压扩展**不能自更新**（不走 CRX/update_url，见「出壳」），所以壳只能提醒、不能代装：客户端拉 `shell.json`，比对发布身份与本机壳身份，有新版就在面板出横幅和下载按钮；用户下载 zip → 解压覆盖原目录 → 扩展页点重新加载。发壳命令就是在日常发布上多带一个 `--shell`：
+
+```bash
+npm run publish:release:shell -- --notes="壳：修任务栏图标对齐"
+# 壳说明想与远程体说明分开写时：--shell-notes="..."（缺省复用 --notes）
+```
+
+带 `--shell` 时脚本多出两件产物，与正文/清单同批落盘：
+
+1. `extension/out/release/oss/pocketcc-extension-<ver>.zip`（快照通道带摘要：`pocketcc-extension-<ver>-<id8>.zip`）——把本次构建的分发目录整包压缩，zip 内顶层就是 `pocketcc-extension/`（与手动安装步骤一致）；压缩走系统后端（Windows 用 PowerShell `Compress-Archive`，其他平台用 `zip`），失败即中止，可人工压缩后重跑。
+2. `extension/out/release/oss/shell.json`——六键清单：`latest` / `id` / `file` / `sha256`（zip 文件的）/ `size` / `notes` + `publishedAt`。`id` 是壳安装包的**内容身份**（与包内 `dist/shell-id.json` 同一个值），`sha256` 是 zip 文件本身的摘要（手工核对下载件用）。无 `versions` 历史：旧的 zip 留在 OSS 供回滚，清单只指「当前最新」一份。`file` 只认相对路径，客户端用壳内基址拼地址（与 `latest.json` 同一套 `assertUrl` 纪律）。
+
+**壳的发布身份与远程体同一套策略**：正式通道身份 = 版本号（发壳必须抬 `Z++`，同号重发谁都不会收到提醒，脚本当场告警）；快照通道身份 = `版本号@壳内容摘要前 8 位`，版本号可以钉住不动、**同号换包也算新发布**（zip 名带 `-<id8>`，不会覆盖 immutable 的旧对象）。壳身份来自包内 `dist/shell-id.json`：打包脚本对分发目录全部文件（除该文件自身）按路径序算 sha256 写进去，运行中的壳用 `chrome.runtime.getURL` 读它，与 `shell.json.id` 比对。所以快照通道日常重发壳不必抬号；但**第一个携带 `shell-id.json` 的壳仍需一次抬号送达**——更旧的壳没有这个文件，判据退化为只比版本号，摘要能力从装上它之后的下一次发壳开始生效。
+
+日常只发远程体时**不要**带 `--shell`，zip 与 `shell.json` 一个字不碰。
+
+`shell.json` 与 `latest.json` 的分工：`latest.json` 的 `shellMin` 是**硬闸**（壳低于它直接断远程体，刷新无用）；`shell.json` 的 `latest` 是**软提醒**（提示可以去下载新壳，不拦当前使用）。另外提醒能力只能在「已经装了带此逻辑的壳」之后生效——旧壳压根不拉 `shell.json`，所以第一次真正弹出提醒，是在下一个壳版本发布之后（本版 `latest` 与本机壳号相等时不提示，属预期）。唯一的例外是 1.0.0 壳：它这一跳由正文内置提醒补上（见下段）。
+
+**过渡：1.0.0 壳的提醒只能烧在正文里**。1.0.0 壳的 SW 不拉 `shell.json`、清单新字段也进不了它的快照，所以给这批用户的提醒以常量随远程体下发：`core/shell-remind.js` 只存目标版本与安装包相对路径（按本通道基址拼地址），判据 `shellRemindView` 是纯版本号比较（低于目标才提示，只提醒不阻断，`shellMin` 保持为空）。面板出同款横幅 +「下载」（这批提醒刻意不设「稍后」：升级前横幅常驻，但仍不阻断正文加载），系统 tab 的「可升 vX」读数与下载按钮常驻。内置提醒**只对浏览器扩展宿主生效**（`core/host.js`：安卓 App 由 MainActivity 注入 `__pccNative`，有它即安卓）：安卓的壳随 APK 冻结、更新走 APK，弹「解压替换扩展目录」是错误指引。同时系统 tab 多一行「运行环境」，安卓侧的壳号标注「（安卓）」——两条壳线同号不同物，报障时一眼分清。1.0.1 起壳自带 `shell.json` 检测，内置提醒对达标版本恒为 `null`；1.0.0 壳清零后删掉该常量与面板分支，长期只留 `shell.json` 一条提醒源。重发壳必须抬号并同步改常量里的文件名，再重发一版正文。
+
+客户端侧：`background.js` 的 `runShellCheck()` 每 12h 最多拉一次（面板「检查更新」强制拉），失败完全静默——不写 `lastErr`、不计熔断、不改远程体状态，`shell.json` 缺失/损坏绝不能连累远程体升级；快照多五个字段 `shellLatest / shellLatestId / shellFile / shellNotes / shellCheckedAt`（本机身份 `shellId` 随快照输出）。「稍后」按发布身份记在 `shellDismissedId`（快照通道下同号换包会再次提醒），与远程体的 `dismissedId` 互不静默。
+
 ### 快照通道：先自己吃这一天构建
 
 两档发布**不能共用一份 `latest.json`**——基址烧在壳里、客户端只认自己那一份清单，共用就等于把没验过的包推给所有人。一个 `--channel=snapshot` 旋钮一次定下三件事：基址（`/extension/snapshot/`）、待上传目录（`extension/out/snapshot/oss/`）、分发目录（`extension/out/snapshot/pocketcc-extension/`）。命令见上文「三档构建速查」，与正式发版只差一个 `snapshot`。
@@ -463,6 +488,8 @@ dev 通道刻意没发布命令：`publish-oss.mjs --channel=dev` 会直接中�
 2. 浏览器直接打开该 URL，**能看到一大段 JS 文本才继续**。这一步没过就传清单，客户端会指向一个还不存在的文件，连续失败三次即熔断。
 3. 传 `extension/out/release/oss/latest.json`，HTTP 头填 `Cache-Control: no-cache` —— 不设，新版会被缓存挡住，最长要等一轮 alarms（4h）才看得见。以后每次发版：正文是**新增**，清单是**覆盖**。
 4. 传完别在控制台编辑这两个文件：字节一改摘要/签名就对不上。`Content-Type` 不用管（客户端只按文本读）；清单里的 `size` 仅展示，真校验认 `sha256` + `sig`（1.0.0 旧壳认 `hmac`，故两个字段都得在）。
+
+发壳那批（`--shell`）多两项，顺序同样「数据文件在前、清单最后」：先传 `pocketcc-extension-<ver>.zip`（同样 `immutable`，文件名带版本号），再传 `shell.json`（`no-cache`）。漏传 `shell.json` 只是没人收到壳提醒（静默降级），不会影响远程体升级。
 
 发快照时上面四步一字不改，只把本地待上传目录 `extension/out/release/oss/` 换成 `extension/out/snapshot/oss/`、OSS 上的目标前缀换成 `/extension/snapshot/`（正文文件名多了一段摘要，不影响步骤）。**两个通道的文件绝不互抄**：清单里的 `hmac`/`sig` 虽同钥可算，但 `versions[]` 回滚史各自一份。
 
@@ -500,7 +527,7 @@ dev 通道刻意没发布命令：`publish-oss.mjs --channel=dev` 会直接中�
 | 层 | 出现条件 | 内容与动作 |
 | --- | --- | --- |
 | 浮动图标角标 | 有已下载待生效的新版 | 右上角小圆点，`title`「新版本已就绪」；点「稍后」不熄它（常驻低打扰提醒） |
-| 面板横幅 | 同上 | 「新版 v1.4.0 已下载完成，刷新页面即生效」（快照通道写成发布身份 `v1.0.0@aa11bb22`）+「立即刷新 / 稍后 / 锁定此版本」 |
+| 面板横幅 | 同上 | 「新版 v1.4.0 已下载完成，刷新页面即生效」（快照通道写成发布身份 `v1.0.0@aa11bb22`）+「立即刷新 / 稍后」 |
 | 欢迎页脚 | 同上 | `pocketcc v1.3.0 · 新版 v1.4.0 已就绪，刷新页面即生效`，纯告知不拦人；快照通道另在号后挂摘要与通道名 |
 | 「系统」tab | 常驻只读 | 正在运行的版本与来源（已下载的新版 / 包内基线）、已就绪版本、待生效、就绪包摘要（sha256 前 12 位）、最近检查时刻、「检查更新」、自动升级开关、「清除已下载包」；快照通道三行读数都挂摘要 |
 

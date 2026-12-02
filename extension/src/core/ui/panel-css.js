@@ -732,11 +732,12 @@ export const PANEL_CSS = `
     .pc-badge{position:absolute;top:1px;right:1px;width:11px;height:11px;box-sizing:border-box;
       border-radius:50%;background:#3ddc84;border:2px solid rgba(12,16,22,.85);
       pointer-events:none;z-index:2;}
-    /* 面板顶部横幅：tone=ready 绿（已就绪待刷新），tone=warn 黄（需人工介入：校验未过 / 版本已停用）*/
-    .pc-upd{display:flex;align-items:center;gap:10px;margin:0 0 8px;padding:8px 10px;border-radius:8px;
+    /* 面板顶部横幅：tone=ready 绿（已就绪待刷新），tone=warn 黄（需人工介入：校验未过 / 版本已停用 / 壳有新版）
+       窄面板下文字与按钮横排会互相挤压（文字被按钮挤成多行碎字），故固定两行：文字独占整行，按钮下一行靠右。 */
+    .pc-upd{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:0 0 8px;padding:8px 10px;border-radius:8px;
       font-size:var(--pc-fs-s1);line-height:1.5;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);}
-    .pc-upd-msg{flex:1;min-width:0;}
-    .pc-upd-acts{display:flex;gap:6px;flex:0 0 auto;}
+    .pc-upd-msg{flex:1 1 100%;min-width:0;}
+    .pc-upd-acts{display:flex;flex-wrap:wrap;gap:6px;flex:0 0 auto;margin-left:auto;}
     .pc-upd-acts .pc-btn{margin-top:0;width:auto;padding:4px 10px;font-size:var(--pc-fs-s1);}
     .pc-upd[data-tone="ready"]{border-color:rgba(80,220,140,.45);background:rgba(60,200,120,.12);color:#c8f5da;}
     .pc-upd[data-tone="warn"]{border-color:rgba(255,170,80,.45);background:rgba(255,150,60,.13);color:#ffe1bd;}
@@ -745,8 +746,13 @@ export const PANEL_CSS = `
     .pc-ulab{flex:0 0 84px;font-size:var(--pc-fs-s1);opacity:.65;}
     .pc-uv{flex:1;min-width:0;font-size:var(--pc-fs-s1);font-variant-numeric:tabular-nums;
       overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-    .pc-upd-btns{display:flex;gap:8px;}
+    /* 更新说明：notes 是一整句话（可含换行），与只读值行的单行省略相反，这里允许换行展开 */
+    .pc-unote{flex:1;min-width:0;font-size:var(--pc-fs-s1);line-height:1.5;opacity:.85;
+      white-space:pre-wrap;word-break:break-word;}
+    .pc-upd-btns{display:flex;gap:8px;flex-wrap:wrap;}
     .pc-upd-btns .pc-btn{margin-top:10px;width:auto;flex:1;padding:6px 0;}
+        /* 壳更新是主操作：独占一整行置顶，检查/清除两个次要按钮留在下一行平分宽度 */
+    .pc-upd-btns .pc-upd-shell{flex:1 1 100%;}
     /* 设置备份卡（沿用 .pc-upd-btns 的并排按钮）：说明行弱一点，状态行回显文件名与项数；
        文件名一串不短，word-break 保证窄面板里也能看完；失败态转红（与 .pc-btn-danger 同族色）*/
     .pc-cfg-hint{font-size:var(--pc-fs-s1);line-height:1.5;opacity:.65;}

@@ -4,8 +4,17 @@ import { configs, findFeature } from '../registry.js';
 import { MENU } from '../menu.js';
 import { list as hotkeyList } from '../hotkeys.js';
 import { gameData } from '../game-api.js';
-import { identityOf, isIntegrityReason, revision, shouldPromptUpdate } from '../update.js';
+import {
+  identityOf,
+  isIntegrityReason,
+  revision,
+  shellRemindView,
+  shellUpdateView,
+  shouldPromptUpdate,
+} from '../update.js';
 import { CHANNEL_NAME } from '../constants.js';
+import { SHELL_REMIND } from '../shell-remind.js';
+import { hostKind } from '../host.js';
 import { runSource, updateSnapshot } from '../update-client.js';
 import { escAttr, findFieldDescriptor } from './dom.js';
 import { cardHead, buildFieldsHTML, refreshFieldBox } from './fields.js';
@@ -285,10 +294,12 @@ export function fmtCheckedAt(ts) {
 
 /**
  * 面板横幅要说什么（纯判据，不碰 DOM）：无话可说回 null。
- * 三类可见提示互斥，优先级：已停止支持（必须换壳）> 验签未通过（被篡改的唯一信号）> 新版已就绪待刷新。
+ * 互斥提示的优先级：已停止支持（必须换壳）> 验签未通过（被篡改的唯一信号）> 新版已就绪待刷新
+ *   > 壳有新版本（shell.json）> 1.0.0 壳内置提醒。
+ * 壳提示排在「待刷新」之后：刷新是马上能生效的动作，先让它走；壳要用户手动下载替换，晚一步不丢。
  * @param {object|null} snap 后台升级快照
  * @param {{note?:string}} [cfg] cfg.note：调用方附加口径（如降级跑基线那句）
- * @returns {{tone:'warn'|'ready', text:string, canReload:boolean, dismissId:string}|null}
+ * @returns {{tone:'warn'|'ready', text:string, canReload:boolean, dismissId:string, shell?:{ver:string,file:string,notes:string}, remind?:{ver:string,url:string,notes:string}}|null}
  */
 export function updateBannerView(snap, cfg) {
   const extra = (cfg && cfg.note) || '';
@@ -318,7 +329,6 @@ export function updateBannerView(snap, cfg) {
     shouldPromptUpdate({
       state: snap.state,
       pendingId: snap.pendingId,
-      locked: snap.locked,
       dismissedId: snap.dismissedId,
     })
   ) {
@@ -327,6 +337,40 @@ export function updateBannerView(snap, cfg) {
       text: `新版 v${snap.pendingId} 已下载完成，刷新页面即生效${extra}`,
       canReload: true,
       dismissId: String(snap.pendingId || ''),
+    };
+  }
+  const shellUpd = shellUpdateView({
+    shellVer: snap.shellVer,
+    shellId: snap.shellId,
+    shellLatest: snap.shellLatest,
+    shellLatestId: snap.shellLatestId,
+    shellFile: snap.shellFile,
+    shellNotes: snap.shellNotes,
+  });
+  // 「稍后」按发布身份记账（独立于远程体的发布身份）：同一份壳不再弹，换包（含快照同号换包）自然会再提
+  if (shellUpd && String(snap.shellDismissedId || '') !== shellUpd.ver) {
+    return {
+      tone: 'warn',
+      text: `扩展壳 v${shellUpd.ver} 可更新：下载解压替换原目录后，到扩展页重新加载`,
+      canReload: false,
+      dismissId: '',
+      shell: shellUpd,
+    };
+  }
+  // 1.0.0 壳的内置提醒：它的 SW 不拉 shell.json，壳版事实只能随正文常量化下发；
+  // 1.0.1 起壳自带检测（上面的 shellUpd 分支），本分支对达标版本恒为 null。刻意不设「稍后」：升级前横幅常驻。
+  // 只对浏览器扩展宿主生效：安卓 App 的壳随 APK 冻结，更新走 APK，弹「解压替换扩展目录」是错误指引。
+  const remind =
+    hostKind() === 'ext'
+      ? shellRemindView({ shellVer: snap.shellVer, target: SHELL_REMIND })
+      : null;
+  if (remind) {
+    return {
+      tone: 'warn',
+      text: `扩展壳 v${remind.ver} 可更新：下载解压替换原目录后，到扩展页重新加载${extra}`,
+      canReload: false,
+      dismissId: '',
+      remind,
     };
   }
   if (extra)
@@ -346,8 +390,18 @@ export function buildUpdateBanner(snap, cfg) {
   const acts = [];
   if (v.canReload) acts.push('<button class="pc-btn pc-upd-go" type="button">立即刷新</button>');
   if (v.dismissId) acts.push('<button class="pc-btn pc-upd-later" type="button">稍后</button>');
-  if (v.tone === 'ready')
-    acts.push('<button class="pc-btn pc-upd-lock" type="button">锁定此版本</button>');
+  if (v.shell) {
+    acts.push(
+      `<button class="pc-btn pc-upd-shell" type="button">下载 v${escAttr(v.shell.ver)}</button>`,
+    );
+    acts.push('<button class="pc-btn pc-upd-later-shell" type="button">稍后</button>');
+  }
+  // 1.0.0 壳的内置提醒：只给下载、不设「稍后」（这批提醒要强硬，升级前横幅常驻）
+  if (v.remind) {
+    acts.push(
+      `<button class="pc-btn pc-upd-remind" type="button"${v.remind.url ? ` data-url="${escAttr(v.remind.url)}"` : ''}>下载 v${escAttr(v.remind.ver)}</button>`,
+    );
+  }
   return (
     `<div class="pc-upd" data-tone="${v.tone}" role="${v.tone === 'warn' ? 'alert' : 'status'}">` +
     `<div class="pc-upd-msg">${escAttr(v.text)}</div>` +
@@ -366,8 +420,27 @@ function updateSysBody(s, r) {
   const row = (label, value, title) =>
     `<div class="pc-urow">${'<span class="pc-ulab">' + escAttr(label) + '</span>'}` +
     `<span class="pc-uv"${title ? ` title="${escAttr(title)}"` : ''}>${escAttr(value)}</span></div>`;
+  // 更新说明：notes 是发布者写给用户的整句话，允许换行展开（与只读值行的单行省略区分）；空值不出行
+  const noteRow = (label, text) =>
+    `<div class="pc-urow"><span class="pc-ulab">${escAttr(label)}</span>` +
+    `<span class="pc-unote">${escAttr(text)}</span></div>`;
   const fromZh = SOURCE_ZH[r.from] || r.from || SOURCE_ZH.none;
-  const shell = s.shellVer ? `v${s.shellVer}` : '—';
+  // 安卓 App 的壳随 APK 冻结：版本号加标注，报障时「壳 v1.0.1」不再和扩展的同号壳混淆
+  const nativeHost = hostKind() === 'android';
+  const shell = s.shellVer ? `v${s.shellVer}${nativeHost ? '（安卓）' : ''}` : '—';
+  const shellUpd = shellUpdateView({
+    shellVer: s.shellVer,
+    shellId: s.shellId,
+    shellLatest: s.shellLatest,
+    shellLatestId: s.shellLatestId,
+    shellFile: s.shellFile,
+    shellNotes: s.shellNotes,
+  });
+  // 1.0.0 壳的内置提醒（与 shellUpd 互斥：那是装了 1.0.1 起的新壳才有的清单事实）；
+  // 安卓壳的更新走 APK（原生自更新），不弹扩展换壳这条
+  const remind = nativeHost
+    ? null
+    : shellRemindView({ shellVer: s.shellVer, target: SHELL_REMIND });
   // 三个版本读数统一走 identityOf：正式通道就是版本号（一字不变），快照通道挂上摘要前 8 位，
   // 于是「1.0.0」不再等于「说不清是哪一份」，报障时念得出正文、也对得上 OSS 上的文件名。
   const running = r.ver
@@ -381,9 +454,25 @@ function updateSysBody(s, r) {
     CHANNEL_NAME === 'release'
       ? ''
       : row('发布通道', CHANNEL_NAME, '非正式构建，数据与正式版互不相通');
+  // 两边的「壳」语义不同：安卓是 APK 冻结的一份、扩展是可单独替换的一份；写明环境，报障一眼可辨
+  const hostRow = row(
+    '运行环境',
+    nativeHost ? '安卓 App' : '浏览器扩展',
+    nativeHost
+      ? '壳随 APK 打包冻结，换壳须换 APK（应用内更新）；远程体照常热更'
+      : '壳与远程体各自热更：壳走 shell.json / 内置提醒，远程体自动跟随',
+  );
+  // 版本串在窄屏会被单行省略：title 放同一份全文，悬停可找回被截掉的尾部（说明文字另有独立行，不再占用 title）
+  const verLine = `壳 ${shell}${
+    shellUpd ? ` · 最新 v${shellUpd.ver}` : remind ? ` · 可升 v${remind.ver}` : ''
+  } · 远程体 v${revision()}`;
   return (
-    row('版本', `壳 ${shell} · 远程体 v${revision()}`, '壳与远程体各自版本，不同属正常') +
+    row('版本', verLine, verLine) +
+    (shellUpd && shellUpd.notes ? noteRow('壳更新说明', shellUpd.notes) : '') +
+    (remind && remind.notes ? noteRow('壳更新说明', remind.notes) : '') +
+    (s.pendingId && s.notes ? noteRow('远程体说明', s.notes) : '') +
     chan +
+    hostRow +
     row('正在运行', running, '本次页面执行的远程体来源；快照通道另挂正文摘要前 8 位') +
     row(
       '本地已就绪',
@@ -405,6 +494,11 @@ function updateSysBody(s, r) {
       s.autoCheck === false ? '' : ' checked'
     }></label>` +
     '<div class="pc-upd-btns">' +
+    (shellUpd
+      ? `<button class="pc-btn pc-upd-shell" type="button">下载新壳 v${escAttr(shellUpd.ver)}</button>`
+      : remind
+        ? `<button class="pc-btn pc-upd-remind" type="button"${remind.url ? ` data-url="${escAttr(remind.url)}"` : ''}>下载新壳 v${escAttr(remind.ver)}</button>`
+        : '') +
     '<button class="pc-btn" id="pc-upd-check" type="button">检查更新</button>' +
     '<button class="pc-btn" id="pc-upd-clear" type="button">清除已下载包</button>' +
     '</div>'

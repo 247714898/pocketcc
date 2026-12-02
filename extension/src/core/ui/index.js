@@ -67,7 +67,6 @@ export async function mountUI() {
     return shouldBadge({
       state: s.state,
       pendingId: s.pendingId,
-      locked: s.locked,
     });
   }
 

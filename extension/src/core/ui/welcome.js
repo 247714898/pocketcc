@@ -82,7 +82,6 @@ function readyNote(snap) {
   return pendingNote({
     state: snap.state,
     pendingId: snap.pendingId,
-    locked: snap.locked,
     dismissedId: snap.dismissedId,
   });
 }

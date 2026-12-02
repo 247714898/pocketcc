@@ -9,6 +9,7 @@ import { readFile, writeFile, mkdir, cp, rm, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 /** @type {string} 仓库根目录（正斜杠、带尾斜杠） */
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -124,4 +125,38 @@ if (channel !== 'dev') {
 }
 await writeFile(`${outDir}/manifest.json`, JSON.stringify(manifest, null, 2) + '\n');
 
-console.log(`[package-release] 已生成 ${outDir}（v${builtVersion} · 通道 ${channel}）`);
+/**
+ * 壳安装包内容身份：对分发目录内全部文件按相对路径序依次喂入「路径\0内容\0」，算 sha256。
+ * 排除 dist/shell-id.json 自身（本文件在算完之后才写入，永不自指，重跑得到同一个 id）。
+ * @param {string} dir 分发目录绝对路径
+ * @returns {Promise<string>} 小写十六进制摘要
+ */
+async function hashPackage(dir) {
+  const hash = createHash('sha256');
+  const walk = async (rel) => {
+    const ents = await readdir(rel ? `${dir}/${rel}` : dir, { withFileTypes: true });
+    ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of ents) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (r === 'dist/shell-id.json') continue;
+      if (e.isDirectory()) {
+        await walk(r);
+      } else {
+        hash.update(`${r}\0`);
+        hash.update(await readFile(`${dir}/${r}`));
+        hash.update('\0');
+      }
+    }
+  };
+  await walk('');
+  return hash.digest('hex');
+}
+
+// 6. 壳内容身份随包分发：运行中的壳用 chrome.runtime.getURL('dist/shell-id.json') 读它，
+//    与 shell.json 的 id 比对，回答「我装的到底是哪一份壳」——快照通道同号换包靠它识别。
+const shellId = await hashPackage(outDir);
+await writeFile(`${outDir}/dist/shell-id.json`, JSON.stringify({ id: shellId }, null, 2) + '\n');
+
+console.log(
+  `[package-release] 已生成 ${outDir}（v${builtVersion} · 通道 ${channel} · 壳身份 ${shellId.slice(0, 8)}）`,
+);

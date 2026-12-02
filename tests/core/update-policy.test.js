@@ -124,7 +124,7 @@ test('chooseReady：缓存与基线取版本高者，都为空回 none', () => {
   });
 });
 
-test('pickBundle：有更高版本才下载，已最新/锁定/无清单都保持不动', () => {
+test('pickBundle：有更高版本才下载，已最新/无清单都保持不动', () => {
   const latest = manifest();
   assert.deepEqual(U.pickBundle({ readyVer: '1.4.0', latest, shellVer: '1.0.0' }), {
     action: 'download',
@@ -136,11 +136,6 @@ test('pickBundle：有更高版本才下载，已最新/锁定/无清单都保�
   assert.equal(U.pickBundle({ readyVer: '1.5.0', latest, shellVer: '1.0.0' }).reason, 'uptodate');
   assert.equal(U.pickBundle({ readyVer: '1.6.0', latest, shellVer: '1.0.0' }).reason, 'uptodate');
   assert.equal(U.pickBundle({ readyVer: '1.4.0', latest: null }).reason, 'no-manifest');
-  // 用户锁定版本：清单再新也不动
-  assert.equal(
-    U.pickBundle({ readyVer: '1.4.0', latest, shellVer: '1.0.0', locked: true }).reason,
-    'locked',
-  );
 });
 
 test('pickBundle：shellMin 命中即判「必须换壳」，刷新无用故不给下载地址', () => {
@@ -381,18 +376,15 @@ test('shouldPromptUpdate/pendingNote：只在确有另一份发布物待刷新�
   assert.equal(U.pendingNote(ctx), '新版 v1.5.0 已就绪，刷新页面即生效');
 
   assert.equal(U.shouldPromptUpdate({ ...ctx, pendingId: '' }), false);
-  assert.equal(U.shouldPromptUpdate({ ...ctx, locked: true }), false);
   assert.equal(U.shouldPromptUpdate({ ...ctx, dismissedId: '1.5.0' }), false);
   assert.equal(U.shouldPromptUpdate({ ...ctx, dismissedId: '1.4.9' }), true);
   assert.equal(U.shouldPromptUpdate({ ...ctx, state: U.STATE.UNCONFIGURED }), false);
-  assert.equal(U.pendingNote({ ...ctx, locked: true }), '');
 });
 
 test('shouldBadge：与小圆点同判据，但不看「稍后」（横幅可关，角标常驻）', () => {
   const ctx = { state: U.STATE.READY, pendingId: '1.5.0' };
   assert.equal(U.shouldBadge(ctx), true);
   assert.equal(U.shouldBadge({ ...ctx, dismissedId: '1.5.0' }), true, '点了「稍后」只是关掉横幅');
-  assert.equal(U.shouldBadge({ ...ctx, locked: true }), false);
   assert.equal(U.shouldBadge({ ...ctx, pendingId: '' }), false);
   assert.equal(U.shouldBadge({ ...ctx, state: U.STATE.UNCONFIGURED }), false);
 });

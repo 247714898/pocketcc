@@ -13,7 +13,7 @@ import {
 } from '../registry.js';
 import { storage } from '../storage.js';
 import { getUid } from '../player.js';
-import { revision } from '../update.js';
+import { assertUrl, identityOf, revision } from '../update.js';
 import { CHANNEL_NAME } from '../constants.js';
 import { buildEnvelope, exportFileName, parseSettings } from '../settings-io.js';
 import { collectFeatureIds } from '../menu.js';
@@ -203,21 +203,41 @@ function wireUpdate(panel) {
   const pick = (e, sel) => (e.target && e.target.closest ? e.target.closest(sel) : null);
 
   panel.addEventListener('click', (e) => {
-    const el = pick(e, '.pc-upd-go,.pc-upd-later,.pc-upd-lock,#pc-upd-check,#pc-upd-clear');
+    const el = pick(
+      e,
+      '.pc-upd-go,.pc-upd-later,.pc-upd-shell,.pc-upd-later-shell,.pc-upd-remind,#pc-upd-check,#pc-upd-clear',
+    );
     if (!el) return;
     // 立即刷新：运行期永不热替换远程体（会打断在途行军与 reactor 态），刷新是唯一生效途径
     if (el.classList.contains('pc-upd-go')) {
       window.location.reload();
       return;
     }
-    // 稍后 = 本会话不再弹横幅（不清包、不锁定）；记的是发布身份，故下轮检到同号码的新正文仍会再提
+    // 稍后 = 本会话不再弹远程体横幅（不清包）；记的是发布身份，故下轮检到同号码的新正文仍会再提
     if (el.classList.contains('pc-upd-later')) {
       const s = updateSnapshot() || {};
       updateCmd('dismiss', { ver: String(s.pendingId || '') });
       return;
     }
-    if (el.classList.contains('pc-upd-lock')) {
-      updateCmd('lock');
+    // 壳提醒的下载：直接开新标签页到 OSS 上的 zip（包由用户手动解压替换，壳无自更新能力）
+    if (el.classList.contains('pc-upd-shell')) {
+      const s = updateSnapshot() || {};
+      const url = assertUrl(String(s.shellFile || ''));
+      if (url) window.open(url, '_blank', 'noopener');
+      return;
+    }
+    // 壳提醒的「稍后」：按发布身份记账（快照通道=版本号@摘要前8位，同号换包会再提醒），独立于远程体的 dismissedId
+    if (el.classList.contains('pc-upd-later-shell')) {
+      const s = updateSnapshot() || {};
+      updateCmd('dismiss-shell', {
+        ver: identityOf(String(s.shellLatest || ''), String(s.shellLatestId || '')),
+      });
+      return;
+    }
+    // 1.0.0 壳的内置提醒：下载地址随正文常量化（旧壳 SW 拼不出地址），点了才开；不设「稍后」
+    if (el.classList.contains('pc-upd-remind')) {
+      const url = String(el.dataset.url || '');
+      if (url) window.open(url, '_blank', 'noopener');
       return;
     }
     if (el.id === 'pc-upd-check') {
