@@ -5,7 +5,8 @@
 // 视口 >=1712 时同屏占率系数封顶 1 —— 即「不放大」的极限是 PC 尺寸×SHRINK。
 // 面板用 transform: scale 整体等比（内部布局/字号/行高与 PC 完全一致，只是变小），
 // transform-origin: top right 让视觉右缘仍贴图标右缘（placePanel 按布局宽定位）。
-// 图标是 panel 外的独立 fixed 元素，用宿主变量 --pc-icon-size 单独缩。
+// 图标是 panel 外的独立 fixed 元素，用宿主变量 --pc-icon-size 单独缩；这个变量任何档位都不能删
+// （core/ui 已按视口短边写好手机尺寸，删掉会回退桌面 44px，真机反馈过大、误触频发）。
 // 只看宽度：<900（竖屏手机/平板）不注入，交面板自带响应式（原生 1x，与竖屏下巴的游戏 UI 同尺度）；
 // 大屏横屏（≥900）才按 PC 屏占率·SHRINK 缩。
 // 原生 <select> 弹窗是 Android 系统控件：字体/字号/配色/缩放都不受页面 CSS 控制，与面板格格不入；
@@ -58,6 +59,18 @@
   }
 
   /**
+   * 图标直径：手机（短边 <550）比 core 的短边 8% 再收紧一档（360→24、430→29），
+   * 真机反馈 44px 在游戏 HUD 上过大、误触频发；平板/桌面沿用 core 口径（26~44）。
+   * @returns {number} 图标直径（px，整数）
+   */
+  function iconPx() {
+    const short = Math.min(window.innerWidth, window.innerHeight);
+    const phone = short < 550;
+    const base = Math.round(short * (phone ? 0.068 : 0.08));
+    return Math.max(phone ? 24 : 26, Math.min(BASE.icon, base));
+  }
+
+  /**
    * 应用一档缩放（幂等）。
    * @param {HTMLElement} host #pocketcc-host
    * @returns {void}
@@ -73,7 +86,10 @@
     const style = root.querySelector(`style[${STYLE_FLAG}]`);
     if (scale >= 0.999) {
       if (style) style.remove();
-      host.style.removeProperty('--pc-icon-size');
+      // 1x 档不能 removeProperty：core/ui 写入的是按短边收敛的手机尺寸（29~34px），
+      // 删掉后 CSS 回退桌面 44px（真机「图标过大、易误触」的根因）。这里显式收紧并加 important，
+      // 同时压住 core 在 resize 时重写的非 important 值。
+      host.style.setProperty('--pc-icon-size', `${iconPx()}px`, 'important');
       return;
     }
     let el = style;
