@@ -463,11 +463,14 @@ function bumpDailyCount(key) {
 
 /**
  * 面板「已打」列取值：本地当日派发计数（未读到显 '-'）。
+ * 读前踢一跳日归零：归零只挂在派发主干（体力/名额闸之后）时，夜间停手不派发→0 点后
+ * 无人 roll，面板会整夜显示昨天的旧账；读路径补踢一次日期比较（零 I/O），打开面板即收敛。
  * @param {string} key 怪物行 key
  * @returns {string}
  */
 function todayText(key) {
   if (!dailyStateLoaded) return '-';
+  rollDateIfNeeded();
   return String(dailyState.counts[key] | 0);
 }
 
