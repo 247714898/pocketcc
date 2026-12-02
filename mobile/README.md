@@ -129,7 +129,7 @@ adb install -r mobile/out/pocketcc-mobile-snapshot-1.0.1.apk
 
 **没有 Android 桌面的环境（纯血鸿蒙 + 卓易通等安卓兼容层）**：静态快捷方式由 launcher 渲染，宿主的鸿蒙桌面不展示 Android 快捷方式，长按应用图标不会出现菜单。兜底入口：
 
-- **登录页中央「口袋控制中心」按钮**（首选入口）：浮层只在主城挂载，登录页里用户没有图标可点。`mobile-ui.js` 每 1.5s 探一次 cocos 场景名（`Launch` 算登录页），变化时经 `bridge.notifyLoginPage(onLogin)` 上报；宿主随即在屏幕正中显示/收起一个原生胶囊按钮（`MainActivity.showCredentialFab`），点一下弹与长按同源的动作菜单——不再依赖隐晦的长按手势。清除登录/页面重载回到登录页后会自动重新出现。
+- **登录页中央「口袋控制中心」按钮**（首选入口）：浮层只在主城挂载，登录页里用户没有图标可点。`mobile-ui.js` 每 1.5s 探一次：登录首页账号面板 `LoginWebAccountPanel`（手机/QQ/微信登录按钮，游戏加载完预制体后挂到场景根节点）已出现 **且登录弹层未打开**（手机号 `webPhoneLoginPanel`、微信 `#wxLoginDiv` 非空）才算登录页，经 `bridge.notifyLoginPage(onLogin)` 上报；宿主随即在屏幕正中显示/收起一个原生按钮（`MainActivity.showCredentialFab`：齿轮图标 + 主副标题 + 蓝色渐变 + 涟漪 + 阴影，点一下弹与长按同源的动作菜单）。启动加载页（`Launch` 场景：Logo + 进度条）没有该面板，不会出现按钮；一旦用户开始操作（点手机/QQ/微信登录、协议或空白处），宿主在 `dispatchTouchEvent` 里按触点是否落在按钮外立即收起，不等 1.5s 轮询；QQ 登录走外部窗口，只能靠这道触摸兜底。取消登录（弹层关闭）、清除登录/页面重载回到登录页后会自动重新出现。
 - **长按游戏内浮层图标 550ms**（位移 ≤8px，超过算拖拽）弹出同一组原生动作菜单（`bridge.openAppMenu()` → `MainActivity.showAppMenu()`），四项与 shortcuts.xml 同源；长按已触发时会吞掉这次抬起/click，面板不会跟着开合（监听在 shadowRoot 捕获阶段、先于 core/ui 的 pointerup）。
 - **长按屏幕任意处 700ms**（单指、位移 ≤16dp）兜底（`MainActivity.dispatchTouchEvent`）：浮层未就绪时生效（登录页/加载中/远程体未起来），`mobile-ui.js` 找到 `#pocketcc-host` 后经 `bridge.notifyUiReady(true)` 上报关闭，避免与游戏内长按操作打架；页面重载/清除登录后由 `onPageStarted` 把状态重置回 false（否则旧页面的 true 会残留，长按失效）。
 
@@ -148,17 +148,17 @@ adb install -r mobile/out/pocketcc-mobile-snapshot-1.0.1.apk
 
 页面世界通过 `window.__pccNative`（`@JavascriptInterface` 注入）访问原生能力，只暴露以下九个方法：
 
-| 方法                                | 说明                                                                                                                                                                 |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `getAsset(path): string`            | 读 `assets/pcc/<path>`；用于壳产物与 `build-info.json`（**不存在远程体基线**）                                                                                       |
-| `appendRecord(payload): boolean`    | dashcam 批次落盘：`{kind:'rec'\|'log', session\|run, uid, ndjson}` → `files/dashcam/<kind>/<name>-u<uid>.ndjson`（追加；超过 8 MiB 轮转为 `.1`，只留一份旧档）       |
-| `getVersion(): string`              | App 版本号（壳/远程体版本口径以 `build-info.json` 为准）                                                                                                             |
-| `saveTextFile(name, text): boolean` | 设置备份落盘（面板「导出设置」）：Android 10+ 写系统 `下载/PocketCC/`，旧系统写应用外部下载目录；只接受 `.json`，上限 2 MiB                                          |
-| `toast(message)`                    | 原生提示（调试用；远程体未就绪时会提示重开应用）                                                                                                                     |
-| `httpGet(url, id, timeoutMs)`       | 升级通道专用异步 HTTPS GET（后台线程；完成回调 `window.__pccHttpDone(id, ok, text)`；只认 https + OSS 桶 host（非 443 端口拒绝），响应体上限 8 MiB）                 |
-| `openAppMenu(): boolean`            | 长按浮层图标弹原生动作菜单（凭证 / 清除登录 / 导出排障 / 检查更新）；无 Android 桌面（纯血鸿蒙 + 卓易通）时替代长按桌面图标快捷方式                                  |
-| `notifyUiReady(ready)`              | 浮层挂载状态上报（`mobile-ui.js` 在找到/失去 `#pocketcc-host` 时调用）：true 后宿主关闭「长按屏幕任意处」兜底，避免与游戏内长按打架；页面重载由 `onPageStarted` 重置 |
-| `notifyLoginPage(onLogin)`          | 登录页探针上报（`mobile-ui.js` 每 1.5s 探一次 cocos 场景，`Launch` 算登录页）：宿主据此在屏幕正中显示/收起「口袋控制中心」按钮（点开动作菜单），进主城后自动隐藏     |
+| 方法                                | 说明                                                                                                                                                                                                                     |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `getAsset(path): string`            | 读 `assets/pcc/<path>`；用于壳产物与 `build-info.json`（**不存在远程体基线**）                                                                                                                                           |
+| `appendRecord(payload): boolean`    | dashcam 批次落盘：`{kind:'rec'\|'log', session\|run, uid, ndjson}` → `files/dashcam/<kind>/<name>-u<uid>.ndjson`（追加；超过 8 MiB 轮转为 `.1`，只留一份旧档）                                                           |
+| `getVersion(): string`              | App 版本号（壳/远程体版本口径以 `build-info.json` 为准）                                                                                                                                                                 |
+| `saveTextFile(name, text): boolean` | 设置备份落盘（面板「导出设置」）：Android 10+ 写系统 `下载/PocketCC/`，旧系统写应用外部下载目录；只接受 `.json`，上限 2 MiB                                                                                              |
+| `toast(message)`                    | 原生提示（调试用；远程体未就绪时会提示重开应用）                                                                                                                                                                         |
+| `httpGet(url, id, timeoutMs)`       | 升级通道专用异步 HTTPS GET（后台线程；完成回调 `window.__pccHttpDone(id, ok, text)`；只认 https + OSS 桶 host（非 443 端口拒绝），响应体上限 8 MiB）                                                                     |
+| `openAppMenu(): boolean`            | 长按浮层图标弹原生动作菜单（凭证 / 清除登录 / 导出排障 / 检查更新）；无 Android 桌面（纯血鸿蒙 + 卓易通）时替代长按桌面图标快捷方式                                                                                      |
+| `notifyUiReady(ready)`              | 浮层挂载状态上报（`mobile-ui.js` 在找到/失去 `#pocketcc-host` 时调用）：true 后宿主关闭「长按屏幕任意处」兜底，避免与游戏内长按打架；页面重载由 `onPageStarted` 重置                                                     |
+| `notifyLoginPage(onLogin)`          | 登录页探针上报（`mobile-ui.js` 每 1.5s 探一次：账号面板 `LoginWebAccountPanel` 已出现且登录弹层未打开才算登录页）：宿主据此在屏幕正中显示/收起「口袋控制中心」按钮（点开动作菜单），启动加载页/开始登录/进主城后自动隐藏 |
 
 `bridge-mobile.js` 的 `update-bundle` 返回 `{ver, from, text}`：有缓存直接给（`from:'cache'`，此前已验签）；**没有缓存就等启动预取的结果**（在途则复用同一 Promise，刚失败过 20s 内不重复下载正文），下不到或验签不过就抛错——`prefer:'baseline'` 在移动端恒失败（无包内本体），壳打印 `features did not start`，下次启动重试。`quarantine`（远程体执行抛错）清缓存并记隔离身份，阻止下次再下同一份。
 

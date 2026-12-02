@@ -439,11 +439,17 @@
   }
 
   // ── 登录页探针 ───────────────────────────────────────────────
-  // 浮层只在主城挂载，登录页（Launch 场景）里用户没有图标可点；长按手势太隐蔽，
+  // 浮层只在主城挂载，登录页里用户没有图标可点；长按手势太隐蔽，
   // 宿主需要在屏幕中央放一个显式入口。cocos 场景切换不发 DOM 事件，
-  // 这里 1.5s 轮询一次场景名（只读字段，开销可忽略），变化时上报。
-  /** 登录页场景名（与 boot.js 的 READY_SCENES 互补：Launch 以外还有选服等子流程，都算登录阶段） */
-  const LOGIN_SCENE = 'Launch';
+  // 这里 1.5s 轮询一次（只读字段，开销可忽略），变化时上报。
+  // 启动加载页是 Launch 场景（Logo + 进度条，没有登录按钮），不能出按钮（真机反馈）。
+  // 登录首页的「手机/QQ/微信登录」按钮来自 PlatformWebgame 加载的 LoginWebAccountPanel
+  // 预制体（加载完成后直接 addChild 到当前场景根节点），用该节点作按钮同源信号；
+  // 手机号/微信登录是在登录场景内再开弹层，弹层打开后按钮应收起，关掉后随下一轮轮询回来。
+  /** 登录首页账号面板的节点/组件名（PlatformWebgame 在登录流程里挂到场景根节点，换主城随场景销毁） */
+  const LOGIN_PANEL = 'LoginWebAccountPanel';
+  /** 手机号登录面板的 UI 名（UIManager.DataPool 的键；打开后场景仍是登录场景） */
+  const PHONE_LOGIN_PANEL = 'webPhoneLoginPanel';
   /** 上一次上报的登录页状态；初值 null 保证首次必过桥（页面重载后宿主要重新判断） */
   let loginPageSent = null;
 
@@ -457,8 +463,70 @@
   }
 
   /**
+   * 登录首页是否已经出现：账号面板（手机/QQ/微信登录按钮）由游戏在登录流程里
+   * 加载 prefab 后挂到场景根节点；启动加载页阶段没有该节点。
+   * @returns {boolean} true=登录按钮已就绪
+   */
+  function loginPanelReady() {
+    const sc = window.cc && window.cc.director && window.cc.director.getScene();
+    const kids = (sc && sc.children) || [];
+    for (let i = 0; i < kids.length; i++) {
+      const n = kids[i];
+      // activeInHierarchy：游戏收起登录页时若只是把节点置灰，按钮不可见，入口也要一起收
+      if (!n || n.activeInHierarchy === false) continue;
+      if (n.name === LOGIN_PANEL) return true;
+      try {
+        // 游戏自己也是按类名字符串取组件；类名未注册等异常按未就绪处理
+        if (typeof n.getComponent === 'function' && n.getComponent(LOGIN_PANEL)) return true;
+      } catch (e) {
+        /* 按未就绪处理 */
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 游戏 UIManager 实例（面板开关与弹窗栈的唯一入口）。
+   * @returns {*} UIManager 实例；游戏未加载/模块名漂移时为 null
+   */
+  function uiManager() {
+    try {
+      const um = typeof __require === 'function' ? __require('UIManager') : null;
+      return um && um.default && typeof um.default.Instance === 'function'
+        ? um.default.Instance()
+        : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * 登录弹层是否已打开：手机号登录（cocos 面板 webPhoneLoginPanel）与微信登录（#wxLoginDiv 二维码）。
+   * QQ 登录走外部窗口，由宿主的触摸兜底收起按钮。
+   * @returns {boolean} true=已进入登录流程，中央按钮应收起
+   */
+  function loginOverlayOpen() {
+    try {
+      // 微信登录：游戏把二维码 iframe 塞进这个 div；index.html 里它常驻为空
+      const wx = document.getElementById('wxLoginDiv');
+      if (wx && String(wx.innerHTML || '').trim() !== '') return true;
+    } catch (e) {
+      /* DOM 异常按未打开处理 */
+    }
+    try {
+      // DataPool 只存已 OpenUI 的节点，Close 后置 null；模块名/接口漂移时按未打开处理
+      const inst = uiManager();
+      const ui =
+        inst && typeof inst.getUIByName === 'function' ? inst.getUIByName(PHONE_LOGIN_PANEL) : null;
+      return !!(ui && ui.activeInHierarchy !== false);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
    * 向宿主上报是否在登录页（幂等；旧壳没这个方法就静默跳过）。
-   * @param {boolean} onLogin 是否在登录页（Launch 场景）
+   * @param {boolean} onLogin 是否在登录页（账号面板已就绪且登录弹层未打开）
    * @returns {void}
    */
   function reportLoginPage(onLogin) {
@@ -475,9 +543,8 @@
 
   /** 登录页探针：引擎未就绪时场景名为空串，不上报（等下一轮轮询）。 */
   function probeLoginPage() {
-    const name = sceneName();
-    if (!name) return;
-    reportLoginPage(name === LOGIN_SCENE);
+    if (!sceneName()) return;
+    reportLoginPage(loginPanelReady() && !loginOverlayOpen());
   }
 
   /** 宿主由远程体动态挂到 body：找到就应用并上报就绪，未挂上则等 MutationObserver */

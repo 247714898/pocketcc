@@ -7,9 +7,13 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -29,6 +33,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -535,24 +540,84 @@ class MainActivity : Activity() {
     /**
      * 登录页中央入口：浮层只在主城挂载，登录页里用户没有图标可点，
      * 只靠长按手势太隐蔽；mobile-ui.js 的登录页探针上报进入/离开时，
-     * 在这里显示/收起一个显式胶囊按钮，点开与长按同一组原生动作菜单。
+     * 在这里显示/收起一个显式按钮，点开与长按同一组原生动作菜单。
+     *
+     * 视觉按原生按钮做：齿轮图标 + 主副标题 + 蓝色渐变 + 白色描边 + 涟漪反馈 + 阴影。
+     * 旧的深色胶囊只有一行字，看起来像标签而不是可点的入口。
      */
     private fun showCredentialFab() {
         if (credentialFab != null || isFinishing || isDestroyed || errorView != null) return
         val d = resources.displayMetrics.density
-        val btn = TextView(this).apply {
-            text = "口袋控制中心"
+        /** dp 转 px（只在本入口内使用） */
+        fun dp(v: Int): Int = (v * d).toInt()
+
+        val icon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_pcc_gear)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        val title = TextView(this).apply {
+            text = getString(R.string.app_name)
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            gravity = Gravity.CENTER
-            setPadding((22 * d).toInt(), (12 * d).toInt(), (22 * d).toInt(), (12 * d).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 24 * d
-                setColor(Color.argb(226, 24, 36, 56))
-                setStroke(d.toInt().coerceAtLeast(1), Color.argb(120, 150, 190, 240))
-            }
-            elevation = 6 * d
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val subtitle = TextView(this).apply {
+            text = getString(R.string.credential_fab_subtitle)
+            setTextColor(Color.argb(210, 214, 233, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                title,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                subtitle,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        // 底色渐变 + 白色描边：与「文字标签」拉开视觉差
+        val shape = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(Color.rgb(58, 139, 253), Color.rgb(26, 90, 214)),
+        ).apply {
+            cornerRadius = 26 * d
+            setStroke(dp(1).coerceAtLeast(1), Color.argb(90, 255, 255, 255))
+        }
+        // 涟漪盖在渐变之上做按压反馈（个别 ROM 关动画时仍有 elevation 阴影）
+        val ripple = RippleDrawable(
+            ColorStateList.valueOf(Color.argb(80, 255, 255, 255)),
+            shape,
+            null,
+        )
+        val btn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(9), dp(18), dp(9))
+            background = ripple
+            elevation = 8 * d
+            isClickable = true
+            isFocusable = true
+            contentDescription = getString(R.string.credential_fab_desc)
             setOnClickListener { showAppMenu() }
+            addView(
+                icon,
+                LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(10) },
+            )
+            addView(
+                texts,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
         }
         root.addView(
             btn,
@@ -572,8 +637,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * PccBridge.notifyLoginPage 的宿主回调：登录页（Launch 场景）显示中央按钮，
-     * 进入主城/切其他场景后收起（游戏内用图标长按入口）。
+     * PccBridge.notifyLoginPage 的宿主回调：登录页（账号面板 LoginWebAccountPanel 已出现
+     * 且登录弹层未打开）显示中央按钮，开始登录/进入主城/切其他场景后收起（游戏内用图标长按入口）。
      * @param onLogin 是否在登录页
      */
     fun onLoginPageChanged(onLogin: Boolean) {
@@ -598,7 +663,12 @@ class MainActivity : Activity() {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (!::bridge.isInitialized) return super.dispatchTouchEvent(ev)
         when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> armFallbackLongPress(ev)
+            MotionEvent.ACTION_DOWN -> {
+                // 登录页中央按钮只属于登录首页：用户一旦开始操作（点手机/QQ/微信登录、
+                // 协议链接甚至空白处）立即收起，不等 1.5s 的场景轮询；
+                // QQ 登录走外部窗口，页面内探针探测不到，必须靠这道触摸兜底。
+                if (!hideFabOnOutsideTouch(ev)) armFallbackLongPress(ev)
+            }
             // 第二根手指落下 = 缩放/拖动地图，不接管
             MotionEvent.ACTION_POINTER_DOWN -> cancelFallbackLongPress()
             MotionEvent.ACTION_MOVE -> {
@@ -620,6 +690,11 @@ class MainActivity : Activity() {
     private fun armFallbackLongPress(ev: MotionEvent) {
         cancelFallbackLongPress()
         if (bridge.uiReady) return
+        // 按在中央按钮上交给按钮自己的点击/涟漪，不再叠一层长按弹菜单
+        credentialFab?.let { fab ->
+            val rect = Rect()
+            if (fab.getGlobalVisibleRect(rect) && rect.contains(ev.x.toInt(), ev.y.toInt())) return
+        }
         lpArmed = true
         lpDownX = ev.x
         lpDownY = ev.y
@@ -629,6 +704,21 @@ class MainActivity : Activity() {
             lpArmed = false
             showAppMenu()
         }, FALLBACK_LONG_PRESS_MS)
+    }
+
+    /**
+     * 触摸兜底：中央按钮只在登录首页展示，触点落在按钮外（开始选登录方式、点协议等）
+     * 就立即收起；触点落在按钮内则保留（点它要弹菜单）。
+     * @param ev 按下事件
+     * @return true=本次已收起按钮（调用方跳过这一 gesture 的长按兜底）
+     */
+    private fun hideFabOnOutsideTouch(ev: MotionEvent): Boolean {
+        val fab = credentialFab ?: return false
+        val rect = Rect()
+        if (!fab.getGlobalVisibleRect(rect)) return false
+        if (rect.contains(ev.x.toInt(), ev.y.toInt())) return false
+        hideCredentialFab()
+        return true
     }
 
     /** 取消长按兜底（自增代次让已排队的定时器作废）。 */

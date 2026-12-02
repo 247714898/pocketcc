@@ -81,7 +81,8 @@ class PccBridge(private val context: Context, private val webView: WebView) {
     }
 
     /**
-     * mobile-ui.js 的登录页探针上报是否在登录页（Launch 场景）。
+     * mobile-ui.js 的登录页探针上报是否在登录页（登录首页账号面板 LoginWebAccountPanel 已出现
+     * 且手机号/微信登录弹层未打开；启动加载页没有该面板）。
      * 浮层只在主城挂载，登录页里用户没有图标可点；宿主据此在屏幕中央
      * 显示/收起「口袋控制中心」按钮，点开原生动作菜单（凭证导入等）。
      * @param onLogin 是否在登录页

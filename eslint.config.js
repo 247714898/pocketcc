@@ -72,6 +72,7 @@ export default [
   },
 
   // ---- 手机壳：页面世界 bridge shim（浏览器环境 + 构建期 define 注入的通道/版本）----
+  // __require 是游戏 bundle 注入 MAIN world 的全局符号（mobile-ui.js 用它探 UIManager 登录面板）
   {
     files: ['mobile/js/**/*.js'],
     languageOptions: {
@@ -81,6 +82,7 @@ export default [
         ...globals.browser,
         __PCC_CHANNEL__: 'readonly',
         __PCC_VERSION__: 'readonly',
+        __require: 'readonly',
       },
     },
   },
