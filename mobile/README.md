@@ -172,6 +172,7 @@ adb install -r mobile/out/pocketcc-mobile-snapshot-1.0.1.apk
 ## 已知边界
 
 - **远程升级（通道绑定构建时定死）**：`apk:dev` / `apk:snapshot` / `apk:release` 分别对应「自带本体、不启用远程 / 快照通道远程 / 正式通道远程」。正式包（`snapshot`/`release`）**不带任何本体**：启动即从对应 OSS 拉 `latest.json` 与正文，SHA-256 + ECDSA 验签通过才写缓存并执行；下载失败或验签失败时本页无玩法（`toast` 提示重开），下次启动重试——这是有意的取舍：过期/未验证的本体比暂时没功能更危险。首次启动需联网；之后每次启动直接读已验签缓存。桌面版扩展与手机 App 共用同一份 `latest.json` 与正文。切通道后 NS 随之变化（`pocketcc.dev` / `pocketcc.snapshot` / `pocketcc`），面板配置由 bridge 首次启动时从旧命名空间（`pocketcc.dev.mobile` / `pocketcc.mobile`）一次性迁移（升级缓存不搬）。
+- **dashcam 默认关闭**：`netRecord`（报文录制）与 `logRecord`（日志上送）在 `extension/src/core/registry.js` 的默认值均为 `enabled:false`，只有面板「系统设置 → 报文录制 / 日志上送」手动勾选才会开始录制；App 侧没有 dashcam 后台进程或 Service，`PccBridge.appendRecord` 只在扩展发来批次时被动追加落盘，「导出排障记录」也只是把已有 ndjson 打包，不含任何录制逻辑。
 - **长挂机保活**：`MainActivity` 开 `FLAG_KEEP_SCREEN_ON`（挂机时屏幕不熄），`KeepAliveService` 持 `PARTIAL_WAKE_LOCK` 并按 8 小时续期（单次上限 10 小时，避免系统到期释放）；Android 13+ 首次启动会请求通知权限，通知栏点击可回到游戏页。首次启动另弹一次系统「忽略电池优化」对话框（每台设备只问一次，拒绝后不再打扰），规避部分 ROM 深度休眠冻结后台进程；前台服务 + WakeLock 只能维持进程，切后台后 WebView 定时器仍可能被系统降频，长挂机建议保持前台。
 - **返回键防误退**：游戏是单页 H5，无页面历史时按返回键不再直接退出，改为 2 秒内双击才退出（第一按 toast「再次按返回键退出应用」），避免挂机中误触杀会话；有页面历史时仍先 `webView.goBack()`。退出时 `onDestroy` 会停掉前台服务并清通知。
 - **系统对话框 / 文件选择**：`PccWebChromeClient` 接管 `alert/confirm/prompt` 与 `<input type=file>`，面板的登出/换号、清缓存、设置备份导入因此可用；「导出设置」与凭证/排障记录导出走 `PccStorage`，Android 10+ 落到系统 `下载/PocketCC/`，旧系统落到应用外部下载目录（无需存储权限）。旧 APK 没有 `saveTextFile` 时导出会明确报失败，需更新 APK。
