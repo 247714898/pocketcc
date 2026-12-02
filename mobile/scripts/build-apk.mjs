@@ -1,7 +1,7 @@
 // 手机 APK 一键出包：① 按通道构建资产（内部驱动 scripts/build.mjs，含扩展重建）；② gradle assemble<variant>；
-// ③ 把 APK 复制到 mobile/out/ 并按通道命名，打印大小与 sha256。
+// ③ 归档到 mobile/out/android/<channel>/pocketcc.apk；正式通道再出 oss/（apk + apk.json）待手动上传。
 //
-// 用法：node scripts/build-apk.mjs --channel=<dev|snapshot|release> [--variant=debug|release] [--gradle=<path>]
+// 用法：node scripts/build-apk.mjs --channel=<dev|snapshot|release> [--variant=debug|release] [--gradle=<path>] [--notes=<更新说明>]
 //   dev      ：不启用远程升级（壳由本地构建，改代码就重装）；日常调试用。
 //   snapshot ：连 snapshot OSS 通道，APK 不带本体，启动时从 OSS 拉取并验签；验证/自用用。
 //   release  ：连 release OSS 通道，同上；**发布前先 npm run publish:release**，否则 first-launch 下载失败。
@@ -18,6 +18,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -215,7 +216,8 @@ const built = spawnSync(`${gradle.cmd} ${gradleTask} --console=plain`, {
 });
 if (built.status !== 0) process.exit(built.status || 1);
 
-// ③ 产物归档：按通道命名，附 sha256 方便对账（out/ 已在 .gitignore）
+// ③ 产物归档：mobile/out/android/<channel>/pocketcc.apk（安装/调试用），附 sha256 方便对账。
+// 平台层（android）在通道层之上：将来 ios 出包走 out/ios/<channel>/，两平台互不覆盖。
 const version = JSON.parse(readFileSync(resolve(mobileRoot, '..', 'package.json'), 'utf8')).version;
 const apkDir = resolve(androidDir, 'app', 'build', 'outputs', 'apk', variant);
 const apk = resolve(apkDir, variant === 'release' ? 'app-release.apk' : 'app-debug.apk');
@@ -228,37 +230,70 @@ if (!existsSync(apk)) {
   }
   process.exit(1);
 }
-const outDir = resolve(mobileRoot, 'out');
+const outDir = resolve(mobileRoot, 'out', 'android', channel);
 mkdirSync(outDir, { recursive: true });
-const dest = resolve(outDir, `pocketcc-mobile-${channel}-${version}.apk`);
+const dest = resolve(outDir, 'pocketcc.apk');
 copyFileSync(apk, dest);
 const sha = await sha256File(dest);
 const mb = (statSync(dest).size / 1024 / 1024).toFixed(2);
 console.log(`[apk] ${dest}`);
 console.log(`[apk] ${mb} MB · sha256 ${sha}`);
 
-// ④ 自更新发布件：latest.json + 同签名 APK，手动上传到 OSS 的 mobile/<channel>/
+// ④ 自更新发布件：apk + apk.json（清单与对象名强绑定），手动上传到 OSS 的 mobile/<channel>/
 if (channel !== 'dev') {
-  const ossOut = resolve(outDir, 'oss', channel);
+  const ossOut = resolve(outDir, 'oss');
   mkdirSync(ossOut, { recursive: true });
-  const apkName = `pocketcc-mobile-${channel}-${version}.apk`;
-  const released = resolve(ossOut, apkName);
-  copyFileSync(dest, released);
   const [major = 0, minor = 0, patch = 0] = version
     .split('.')
     .map((n) => Number.parseInt(n, 10) || 0);
+  const versionCode = major * 10000 + minor * 100 + patch;
+  const shaTag = sha.slice(0, 8);
+  // 发布件后缀用 .apk.bin：阿里云 OSS 默认域名禁发 .apk/.ipa（ApkDownloadForbidden），内容仍是 APK。
+  const apkName =
+    channel === 'release' ? `pocketcc-${version}.apk.bin` : `pocketcc-${version}-${shaTag}.apk.bin`;
+  const manifestFile = resolve(ossOut, 'apk.json');
+
+  // release 只认版本号：同号换包永远送不到客户端，必须在出包阶段拦住。
+  if (channel === 'release' && existsSync(manifestFile)) {
+    let prev = null;
+    try {
+      prev = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    } catch (e) {
+      console.warn(`[apk] 旧 apk.json 无法解析，跳过同号检查：${e.message}`);
+    }
+    if (prev && prev.version === version && prev.sha256 && prev.sha256 !== sha) {
+      console.error(
+        `[apk] release 同号换包不会送达（${version} 已发布过不同内容）：` +
+          '客户端只认版本号，请抬版本号后重发。',
+      );
+      process.exit(1);
+    }
+  }
+
+  // oss/ 是待上传目录：每次出包只留本次发布件，避免旧件被误传（apk.json 随后覆盖）。
+  for (const name of readdirSync(ossOut)) {
+    if (name.startsWith('pocketcc-') && name !== apkName) rmSync(resolve(ossOut, name));
+  }
+
+  const released = resolve(ossOut, apkName);
+  copyFileSync(dest, released);
+  const notes = argVal('notes').trim();
   const manifest = {
+    channel,
     version,
-    versionCode: major * 10000 + minor * 100 + patch,
+    versionCode,
     apk: apkName,
     sha256: sha,
     size: statSync(released).size,
-    channel,
+    ...(notes ? { notes } : {}),
     publishedAt: new Date().toISOString(),
   };
-  writeFileSync(resolve(ossOut, 'latest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  console.log(`[apk] 自更新发布件 → ${ossOut}`);
-  console.log(`[apk] 上传顺序：${apkName} → latest.json（OSS 目录 mobile/${channel}/）`);
+  writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+  const identity = channel === 'release' ? version : `${version}@${shaTag}`;
+  console.log(`[apk] 发布件 → ${ossOut}`);
+  console.log(
+    `[apk] 身份 ${identity} · 上传顺序 ${apkName} → apk.json（OSS 目录 mobile/android/${channel}/）`,
+  );
 }
 
 if (channel === 'release') {

@@ -180,7 +180,7 @@ writeFileSync(
       version: pkg.version,
       channel: channel,
       ossBase: ossBase,
-      apkBase: ossBase ? ossBase.replace('/extension/', '/mobile/') : '',
+      apkBase: ossBase ? ossBase.replace('/extension/', '/mobile/android/') : '',
       pubkeyConfigured: !!UPDATE_PUBKEY_SPKI,
       builtAt: new Date().toISOString(),
     },

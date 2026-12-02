@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 自动更新要判断当前网络是否计费（isMetered）；缺失时 ConnectivityManager 直接抛 SecurityException -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -43,7 +45,7 @@
                 android:value="game-session-keepalive" />
         </service>
 
-        <!-- 自更新安装包只暴露 cache/update.apk 一个文件，不开目录 -->
+        <!-- 自更新安装包只向安装器暴露 cache/upd/ 子目录（与 file_paths.xml 一致） -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
