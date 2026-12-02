@@ -183,7 +183,10 @@ function cloneColRatios(ratios) {
   for (const orientation of [ORIENTATION_LANDSCAPE, ORIENTATION_PORTRAIT]) {
     out[orientation] = {};
     for (const tab of ['player', 'ship']) {
-      out[orientation][tab] = Object.assign({}, (ratios && ratios[orientation] && ratios[orientation][tab]) || {});
+      out[orientation][tab] = Object.assign(
+        {},
+        (ratios && ratios[orientation] && ratios[orientation][tab]) || {},
+      );
     }
   }
   return out;
@@ -649,7 +652,9 @@ function autoColumnSample(tab, c, it, now) {
       return total > 0 ? formatTroops(total) : '—';
     }
     if (c.key === 'members') {
-      return (it.membersKnown === false ? '—' : String(it.members)) + ' / ' + String(it.maxMembers || 5);
+      return (
+        (it.membersKnown === false ? '—' : String(it.members)) + ' / ' + String(it.maxMembers || 5)
+      );
     }
     if (c.key === 'round') {
       const ests = estimateShipRounds(
@@ -1219,13 +1224,17 @@ export class MapOverlay extends OverlayShell {
 
   /**
    * 当前表格可用宽度：与模板写入口径一致，预留 2px 边框。
+   * 可见时按真实宽度收口（竖屏手机可用宽常低于 320px，若保留大下限，
+   * 固定 px 列宽模板会超出容器被 .pcg-list 裁掉，右列溢出）；隐藏/未布局（宽度 0）时用设计宽兜底。
    * @param {string} tab
    * @param {HTMLElement} [table]
    * @returns {number}
    */
   _availableTableWidth(tab, table) {
-    const node = table || (this._win && this._win.querySelector('.pcg-table[data-table="' + tab + '"]'));
-    return Math.max(320, ((node && node.clientWidth) || 720) - 2);
+    const node =
+      table || (this._win && this._win.querySelector('.pcg-table[data-table="' + tab + '"]'));
+    const width = (node && node.clientWidth) || 0;
+    return width > 0 ? Math.max(80, width - 2) : 718;
   }
 
   /**
@@ -1299,7 +1308,8 @@ export class MapOverlay extends OverlayShell {
     if (!this._effectiveWidths || !this._effectiveWidths[tab]) return;
     const available = this._availableTableWidth(tab);
     const ratios = {};
-    for (const c of COLS[tab]) ratios[c.key] = Number(this._effectiveWidths[tab][c.key]) / available;
+    for (const c of COLS[tab])
+      ratios[c.key] = Number(this._effectiveWidths[tab][c.key]) / available;
     if (!this._colRatios) this._colRatios = createDefaultColRatios();
     if (!this._orientation) this._orientation = viewportOrientation();
     this._colRatios[this._orientation][tab] = normalizeColRatios(
@@ -1362,7 +1372,10 @@ export class MapOverlay extends OverlayShell {
     if (ratioWidths) {
       nameWidth = Math.round(ratioWidths.name);
     } else {
-      const nameMin = Math.max(120, Math.round(manual.name || (ratioWidths && ratioWidths.name) || 160));
+      const nameMin = Math.max(
+        120,
+        Math.round(manual.name || (ratioWidths && ratioWidths.name) || 160),
+      );
       const compactMax = Math.max(0, available - nameMin);
       const sum = () => fixed.reduce((acc, c) => acc + c.width, 0);
       if (sum() > compactMax) {
@@ -1382,10 +1395,7 @@ export class MapOverlay extends OverlayShell {
     const effective = { name: nameWidth };
     for (const c of fixed) effective[c.key] = c.width;
     this._effectiveWidths[tab] = effective;
-    const template = [
-      nameWidth + 'px',
-      ...fixed.map((c) => c.width + 'px'),
-    ].join(' ');
+    const template = [nameWidth + 'px', ...fixed.map((c) => c.width + 'px')].join(' ');
     this._gridTemplates[tab] = template;
     if (table.style.gridTemplateColumns !== template) table.style.gridTemplateColumns = template;
     table.querySelectorAll('.pcg-tr').forEach((row) => {
