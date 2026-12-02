@@ -1,6 +1,7 @@
 package com.pocketcc.mobile
 
 import android.content.Context
+import android.os.SystemClock
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
@@ -25,8 +26,13 @@ class PccBridge(private val context: Context, private val webView: WebView) {
      */
     @JavascriptInterface
     fun getAsset(path: String): String = try {
-        context.assets.open("pcc/$path").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val t0 = SystemClock.elapsedRealtime()
+        val text = context.assets.open("pcc/$path").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        // 启动基线（dev 包 remote.js ~3MB）走一次 JNI 全量拷贝，耗时直接可观测
+        PccPerf.mark("asset:$path:chars=${text.length}:cost=${SystemClock.elapsedRealtime() - t0}ms")
+        text
     } catch (e: Exception) {
+        PccPerf.mark("asset:$path:failed=${e.javaClass.simpleName}")
         ""
     }
 
@@ -58,6 +64,15 @@ class PccBridge(private val context: Context, private val webView: WebView) {
     /** App 版本号（壳/远程体版本口径以 build-info.json 为准，这里仅作兜底） */
     @JavascriptInterface
     fun getVersion(): String = BuildConfig.VERSION_NAME
+
+    /**
+     * 页面侧启动时序埋点（bridge-mobile.js 的 perf()）：只写 logcat，供 adb 取基线。
+     * @param event 事件名（如 shell:ask / bundle:served:cache:1234567 / shell:cmd:check）
+     */
+    @JavascriptInterface
+    fun perfMark(event: String) {
+        PccPerf.mark("js:$event")
+    }
 
     /**
      * 游戏内浮层（mobile-ui.js 找到 #pocketcc-host）是否已挂载。

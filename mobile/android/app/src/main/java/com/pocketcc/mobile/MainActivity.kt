@@ -68,8 +68,8 @@ class MainActivity : Activity() {
     /** 老 WebView 不支持 document_start API 时的退化脚本，改在 onPageStarted 注入。 */
     private val documentStartFallback = mutableListOf<String>()
 
-    /** 最近一次「按返回键待确认退出」的时间戳（双击退出窗口判定）。 */
-    private var lastBackPressedAt = 0L
+    /** 复用预热实例后待清的历史：游戏页首次提交时清掉预热空页，防返回键回退到 file://。 */
+    private var warmHistoryPending = false
 
     /** 返回键收窗请求的代次：超时兜底与迟到的回执据此作废，避免同一次按键被处理两遍。 */
     private var backGen = 0
@@ -85,6 +85,12 @@ class MainActivity : Activity() {
 
     /** 当前打开的原生动作菜单；重复触发（图标长按与宿主兜底同时命中）时先关旧的再弹。 */
     private var appMenu: AlertDialog? = null
+    
+    /** 返回键走到退出分支时的确认对话框；进程退出/取消后置空。 */
+    private var exitDialog: AlertDialog? = null
+
+    /** 「仅停挂机」后置位：回前台时恢复前台服务，避免下次退后台失去保活。 */
+    private var keepAliveSuspended = false
 
     /** 长按兜底：本次按压是否还在等待（抬起/拖动/多指即取消）。 */
     private var lpArmed = false
@@ -105,6 +111,7 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PccPerf.mark("onCreate")
 
         // 长挂机场景：前台可见时阻止系统熄屏；退到后台后由前台服务与 WakeLock 接管。
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -123,6 +130,7 @@ class MainActivity : Activity() {
         antiThrottleText = readAsset("pcc/anti-throttle.js")
         bridgeText = readAsset("pcc/bridge-mobile.js")
         mobileUiText = readAsset("pcc/mobile-ui.js")
+        PccPerf.mark("assets:loaded")
 
         createWebView()
         requestNotificationPermissionIfNeeded()
@@ -133,14 +141,29 @@ class MainActivity : Activity() {
         KeepAliveService.start(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) PccPerf.mark("resume:progress=${webView.progress}")
+        // 「仅停挂机」停过服务：回前台继续玩时恢复，否则下次退后台就没有保活（服务只在 onCreate 启动）
+        if (keepAliveSuspended) {
+            keepAliveSuspended = false
+            KeepAliveService.start(this)
+        }
+        // 页面已就绪时回前台补一次自动检查；首次启动由 onPageFinished 触发，节流在 PccUpdater 内部。
+        if (::webView.isInitialized && webView.progress >= 100) PccUpdater.autoCheck(this)
+    }
+
     /**
      * 建立 WebView 与四份注入脚本。渲染进程崩溃恢复也走这里，
      * 因此所有一次性状态（fallback 列表、凭证对话框）都在这里重置。
      */
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebView() {
-        val wv = WebView(this)
+        // 冷启动优先领取 Application 阶段预热好的实例；渲染进程崩溃重建时池子已空，正常 new
+        val warmView = PccWarmup.take(this)
+        val wv = warmView ?: WebView(this)
         webView = wv
+        PccPerf.mark(if (warmView != null) "warm:hit" else "warm:miss")
         bridge = PccBridge(this, wv)
         chromeClient = PccWebChromeClient(this)
         wv.webChromeClient = chromeClient
@@ -162,17 +185,28 @@ class MainActivity : Activity() {
         }
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         wv.webViewClient = createWebViewClient()
+        // 挂机场景：渲染进程保持「重要」优先级，降低后台被 LMK 回收的概率（恢复一次要整页重载）；
+        // waivedWhenNotVisible=false 表示不可见时也不降级——后台仍需 anti-throttle 喂帧。
+        wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
 
         documentStartFallback.clear()
         injectAtDocumentStart(wv, antiThrottleText)
         injectAtDocumentStart(wv, bridgeText)
         injectAtDocumentStart(wv, mobileUiText)
+        WebViewCompat.getCurrentWebViewPackage(this)?.let {
+            PccPerf.mark("webview:${it.packageName}@${it.versionName}")
+        }
+        PccPerf.mark("webview:created")
         wv.loadUrl(GAME_URL)
+        // 历史里还挂着预热空页：等游戏页真正提交后再清（由 onPageFinished 消费）
+        warmHistoryPending = warmView != null
+        PccPerf.mark("load:start")
     }
 
     /** @return 当前 WebView 的客户端；拆成方法便于渲染进程重建时复用同一套错误/跳转策略 */
     private fun createWebViewClient(): WebViewClient = object : WebViewClient() {
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            PccPerf.mark("page:started:$url")
             removeErrorView()
             // 新文档开始：浮层随旧页面卸载，先解除长按兜底的抑制；
             // 新页面 mobile-ui.js 找到 host 后会重新上报 true。
@@ -186,10 +220,20 @@ class MainActivity : Activity() {
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            // 预热实例的历史清理：只在游戏页提交后做一次（此刻预热空页条目可安全丢弃，
+            // 否则返回键的 goBack 会从游戏页回退到 file:// 空页）
+            if (warmHistoryPending && url.startsWith(GAME_ORIGIN)) {
+                warmHistoryPending = false
+                view.clearHistory()
+            }
+            PccPerf.mark("page:finished:progress=${view.progress}")
             // 错误页期间不注入壳，避免远程体在错误上下文里挂载 UI。
             if (errorView == null && url.startsWith(GAME_ORIGIN)) {
                 view.evaluateJavascript(shellText, null)
+                PccPerf.mark("shell:injected")
                 maybeRunPendingShortcut()
+                // 页面就绪后再做 APK 自动检查，避免启动瞬间弹窗打断登录。
+                PccUpdater.autoCheck(this@MainActivity)
             }
         }
 
@@ -303,11 +347,19 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 网络/HTTP 错误时显示原生重试页。只在主框架错误时调用，避免子资源失败也糊住游戏。
+     * 网络/HTTP 错误时显示原生错误页。只在主框架错误时调用，避免子资源失败也糊住游戏。
      * @param title 标题
      * @param message 明细
+     * @param actionText 按钮文案（默认为重试）
+     * @param onAction 按钮动作（默认为重新加载当前页）
      */
-    private fun showError(title: String, message: String) {
+    private fun showError(
+        title: String,
+        message: String,
+        actionText: String = "重试",
+        onAction: () -> Unit = { retryGamePage() },
+    ) {
+        PccPerf.mark("error:show:$title")
         removeErrorView()
         hideCredentialFab()
         val density = resources.displayMetrics.density
@@ -341,15 +393,16 @@ class MainActivity : Activity() {
         )
         box.addView(
             Button(this).apply {
-                text = "重试"
-                setOnClickListener { retryGamePage() }
+                text = actionText
+                setOnClickListener { onAction() }
             },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = (24 * density).toInt() },
         )
-        webView.visibility = View.INVISIBLE
+        // 恢复次数超限时 WebView 已销毁，visibility 操作按 no-op 处理
+        if (::webView.isInitialized) runCatching { webView.visibility = View.INVISIBLE }
         root.addView(box)
         errorView = box
     }
@@ -358,7 +411,7 @@ class MainActivity : Activity() {
     private fun removeErrorView() {
         errorView?.let { root.removeView(it) }
         errorView = null
-        if (::webView.isInitialized) webView.visibility = View.VISIBLE
+        if (::webView.isInitialized) runCatching { webView.visibility = View.VISIBLE }
     }
 
     /** 原生短提示；错误页/快捷菜单共用。 */
@@ -375,10 +428,12 @@ class MainActivity : Activity() {
 
     /**
      * 渲染进程崩溃/被系统回收：旧 WebView 已不可用，必须移出视图树并重建。
+     * 重建受 [PccPerf.allowRendererRecovery] 限流：10 分钟内最多 3 次自动恢复，
+     * 超限转错误页引导用户重启，避免崩溃循环持续烧电/烧流量。
      * 重建后 pendingShortcutAction 仍保留，页面加载完成即可继续执行长按菜单动作。
      */
     private fun recoverFromRenderer(view: WebView, detail: RenderProcessGoneDetail) {
-        toast(if (detail.didCrash()) "页面渲染进程崩溃，正在恢复" else "页面渲染进程被回收，正在恢复")
+        PccPerf.mark("renderer:recovered:crash=${detail.didCrash()}")
         credentials?.dispose()
         credentials = null
         removeErrorView()
@@ -386,7 +441,30 @@ class MainActivity : Activity() {
         view.destroy()
         chromeClient.dispose()
         documentStartFallback.clear()
+        if (!PccPerf.allowRendererRecovery()) {
+            PccPerf.mark("renderer:recovery:blocked")
+            showError(
+                "页面渲染进程反复异常",
+                "10 分钟内已自动恢复 3 次，为防止崩溃循环已停止自动恢复。\n请点击下方按钮重启应用。",
+                actionText = "重启应用",
+            ) { restartApp() }
+            return
+        }
+        toast(if (detail.didCrash()) "页面渲染进程崩溃，正在恢复" else "页面渲染进程被回收，正在恢复")
         createWebView()
+    }
+
+    /**
+     * 超限错误页的「重启应用」：前台直接提交全新启动（CLEAR_TASK），随后结束当前进程，
+     * AMS 发现进程已死后会以全新进程完成启动。
+     * 不能用「先杀进程、再由 AlarmManager 的 PendingIntent 拉起 Activity」：
+     * Android 10+ 的后台启动 Activity 限制（BAL）会直接 abort 闹钟发起的 launch（实测 API 35 复现）。
+     */
+    private fun restartApp() {
+        val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        startActivity(intent)
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     /**
@@ -645,6 +723,7 @@ class MainActivity : Activity() {
      * @param onLogin 是否在登录页
      */
     fun onLoginPageChanged(onLogin: Boolean) {
+        PccPerf.mark("login:$onLogin")
         if (onLogin) showCredentialFab() else hideCredentialFab()
     }
 
@@ -654,6 +733,7 @@ class MainActivity : Activity() {
      * @param ready 浮层是否已挂载
      */
     fun onUiReadyChanged(ready: Boolean) {
+        PccPerf.mark("ui:ready=$ready")
         if (ready) hideCredentialFab()
     }
 
@@ -748,6 +828,8 @@ class MainActivity : Activity() {
         credentials = null
         appMenu?.dismiss()
         appMenu = null
+        exitDialog?.dismiss()
+        exitDialog = null
         hideCredentialFab()
         chromeClient.dispose()
         if (::webView.isInitialized) {
@@ -822,12 +904,8 @@ class MainActivity : Activity() {
         webView.evaluateJavascript(BACK_JS) { result ->
             if (gen != backGen || answered) return@evaluateJavascript
             answered = true
-            if (result == "true") {
-                // 已关掉一层窗口：下一次返回键重新从「确认退出」开始
-                lastBackPressedAt = 0
-            } else {
-                fallbackBack()
-            }
+            // 页面没窗可收时才走退出确认；收掉一层窗后继续留在游戏里
+            if (result != "true") fallbackBack()
         }
         // 回调丢失兜底（页面卡死/渲染进程异常）：超时按「没得收」处理，返回键不至于失灵
         webView.postDelayed(
@@ -842,8 +920,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 返回键兜底：先按 WebView 历史回退，无历史时 2 秒内双击才退出。
-     * 游戏是单页 H5，无历史时返回键即退出 App；挂机误触一次就杀会话太伤，故要求二次确认。
+     * 返回键兜底：先按 WebView 历史回退，无历史时直接弹退出确认对话框。
+     * 游戏是单页 H5，无历史时返回键即退出 App；防误触由对话框本身承担，无需多按一次。
      */
     @Suppress("DEPRECATION")
     private fun fallbackBack() {
@@ -852,19 +930,45 @@ class MainActivity : Activity() {
             webView.goBack()
             return
         }
-        val now = System.currentTimeMillis()
-        if (now - lastBackPressedAt < BACK_EXIT_WINDOW_MS) {
-            super.onBackPressed()
-            return
-        }
-        lastBackPressedAt = now
-        Toast.makeText(this, "再次按返回键退出应用", Toast.LENGTH_SHORT).show()
+        confirmExit()
+    }
+
+    /**
+     * 退出确认：返回键无窗可收时弹出，三选一：
+     *   「仅停挂机」停掉前台服务并退到桌面，进程与 WebView（内存/纹理缓存）原样保留，再点图标秒回；
+     *   「退出进程」停服务、结束任务栈并杀进程，下次启动需完整重载；
+     *   「取消」留在游戏。
+     */
+    private fun confirmExit() {
+        if (exitDialog?.isShowing == true) return
+        exitDialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("退出应用")
+            .setMessage("「仅停挂机」会保留游戏进程，下次打开秒回；「退出进程」彻底关闭，下次需要重新加载。")
+            .setPositiveButton("仅停挂机") { _, _ -> suspendToBackground() }
+            .setNeutralButton("退出进程") { _, _ -> quitProcess() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener { exitDialog = null }
+            .show()
+    }
+
+    /**
+     * 仅停挂机：停前台服务（挂机随之中止）并退到桌面，不结束进程——
+     * WebView 与游戏内存缓存（已解码图集/场景）保留，下次打开秒回。回前台时由 onResume 恢复服务。
+     */
+    private fun suspendToBackground() {
+        keepAliveSuspended = true
+        KeepAliveService.stop(this)
+        moveTaskToBack(true)
+    }
+
+    /** 退出进程：先显式停前台服务（START_STICKY 的服务未 stop 就被杀会被系统重新拉起空进程），再结束任务栈并杀进程。 */
+    private fun quitProcess() {
+        KeepAliveService.stop(this)
+        finishAffinity()
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     companion object {
-        /** 返回键双击退出的确认窗口（两次按键间隔上限） */
-        private const val BACK_EXIT_WINDOW_MS = 2_000L
-
         /** 返回键收窗回执上限：超时按「没得收」兜底，页面卡死也不让返回键失灵 */
         private const val BACK_JS_TIMEOUT_MS = 1_000L
 

@@ -39,11 +39,24 @@ import {
   if (window.__pocketccBridgeInited) return;
   window.__pocketccBridgeInited = true;
 
-  /** @type {{getAsset?:Function, appendRecord?:Function, getVersion?:Function, saveTextFile?:Function, toast?:Function, httpGet?:Function}|undefined} 原生桥（Android @JavascriptInterface 注入） */
+  /** @type {{getAsset?:Function, appendRecord?:Function, getVersion?:Function, saveTextFile?:Function, toast?:Function, httpGet?:Function, perfMark?:Function}|undefined} 原生桥（Android @JavascriptInterface 注入） */
   const native = window.__pccNative;
 
-  /** @type {{autoCheck:boolean, locked:boolean, dismissedId:string, blockedId:string}} 升级偏好（全局，冷启动也要读得到） */
-  let pref = { autoCheck: true, locked: false, dismissedId: '', blockedId: '' };
+  /**
+   * 启动时序埋点：低频事件直写原生 logcat（TAG PccPerf），缺失 perfMark 时静默跳过。
+   * @param {string} event 事件名（如 shell:ask / bundle:served:cache:1234567）
+   */
+  function perf(event) {
+    try {
+      if (native && typeof native.perfMark === 'function') native.perfMark(String(event));
+    } catch (e) {
+      /* 埋点失败不影响业务流程 */
+    }
+  }
+  perf('bridge:init');
+
+  /** @type {{autoCheck:boolean, dismissedId:string, blockedId:string}} 升级偏好（全局，冷启动也要读得到） */
+  let pref = { autoCheck: true, dismissedId: '', blockedId: '' };
 
   /** @type {object} 对外快照（面板/角标/欢迎页共用；字段口径与桌面 background.snapshot() 一致） */
   let snap = {
@@ -429,6 +442,7 @@ import {
   async function readCached() {
     if (cacheLoaded) return cached;
     cacheLoaded = true;
+    const t0 = Date.now();
     try {
       const rec = await kvGet(CACHE_KEY);
       cached =
@@ -440,6 +454,7 @@ import {
               ts: Number(rec.ts) || 0,
             }
           : null;
+      perf(`cache:load:${Date.now() - t0}ms:chars=${cached ? cached.text.length : 0}`);
     } catch (e) {
       console.warn('[pocketcc mobile bridge] bundle cache read failed', e);
       cached = null;
@@ -472,7 +487,6 @@ import {
       if (p && typeof p === 'object') {
         pref = {
           autoCheck: p.autoCheck !== false,
-          locked: !!p.locked,
           dismissedId: String(p.dismissedId || p.dismissedVer || ''),
           blockedId: String(p.blockedId || p.blockedVer || ''),
         };
@@ -505,7 +519,6 @@ import {
     return Object.assign({}, snap, {
       shellVer: shellVer(),
       autoCheck: pref.autoCheck,
-      locked: pref.locked,
       dismissedId: pref.dismissedId,
       blockedId: pref.blockedId,
       fuseTripped: fuseState(snap.failCount).tripped,
@@ -591,7 +604,10 @@ import {
     let rec = await readCached();
     if (!rec || !rec.text) {
       const b = baselineOrNull();
-      if (b) return handOffBaseline(b); // dev 调试包：包内基线直接可用
+      if (b) {
+        perf(`bundle:served:baseline:${b.text.length}`);
+        return handOffBaseline(b); // dev 调试包：包内基线直接可用
+      }
       // 预取在途就等它；预取刚刚失败过就不在启动路径重复下一份正文（壳 4s 超时，重试也救不回本页）
       if (checking) await checking.catch(() => {});
       else if (Date.now() - lastFailAt > FAIL_REUSE_MS) {
@@ -606,6 +622,7 @@ import {
     // 刚把某份交出去执行，它就不再是「待生效」
     snap.pendingId = '';
     publish();
+    perf(`bundle:served:cache:${rec.text.length}`);
     return { ver: rec.ver, from: 'cache', text: rec.text };
   }
 
@@ -701,7 +718,6 @@ import {
           readySha: snap.readySha,
           latest: latest,
           shellVer: shellVer(),
-          locked: pref.locked,
           blockedId: pref.blockedId,
         });
         if (d.action === 'download') {
@@ -769,11 +785,6 @@ import {
       snap.state = configured() ? STATE.IDLE : STATE.UNCONFIGURED;
       snap.reason = 'cleared';
       snap.pendingId = '';
-      return publish();
-    }
-    if (cmd === 'lock' || cmd === 'unlock') {
-      pref.locked = cmd === 'lock';
-      await savePref();
       return publish();
     }
     if (cmd === 'auto') {
@@ -869,6 +880,9 @@ import {
 
     // 升级通道：壳取待执行正文 / 面板发命令，都要回执（壳拿不到文本就无法启动）。
     if (msg.op === 'update-bundle' || msg.op === 'update-cmd') {
+      perf(
+        msg.op === 'update-bundle' ? `shell:ask:${msg.prefer || ''}` : `shell:cmd:${msg.cmd || ''}`,
+      );
       try {
         const data =
           msg.op === 'update-bundle' ? await serveBundle(msg.prefer) : await runCmd(msg.cmd, msg);
@@ -905,7 +919,11 @@ import {
   // 请求之前把缓存备好（壳那边 4s 就超时，预取把等待时间藏进页面加载里）。
   // 失败不重试：serveBundle 复用同一轮结果（FAIL_REUSE_MS 内不重复下一份正文），4h 轮询兜长尾。
   loadOnce()
-    .then(() => (configured() ? runCheck({ force: true }) : null))
+    .then(() => {
+      perf('prefetch:start');
+      return configured() ? runCheck({ force: true }) : null;
+    })
+    .then(() => perf('prefetch:done'))
     .catch((e) => console.info(`[pocketcc mobile bridge] prefetch skipped: ${why(e)}`));
 
   // 页面常驻轮转：桌面靠 chrome.alarms（SW 会被回收），WebView 页面在就一直走 setInterval。

@@ -55,24 +55,28 @@ mobile/
 ├─ js/bridge-mobile.js        页面世界协议 shim（跨工程依赖：core/constants.js 的 NS + core/update.js 的全部升级判据）
 ├─ js/mobile-ui.js            移动端 UI 缩放（主面板 transform + 图标）+ 原生 select 弹窗替换为面板同款自绘下拉
 ├─ scripts/build.mjs          按目标通道重建 extension/dist → 打包 shim → 同步壳产物到 assets（不含远程体）
-├─ scripts/build-apk.mjs      一键出包：资产 → gradle assemble<variant> → out/ 归档；正式通道另出 out/oss/<通道>/{apk,latest.json}
+├─ scripts/build-apk.mjs      一键出包：资产 → gradle assemble<variant> → out/android/<通道>/{pocketcc.apk, oss/{apk,apk.json}}
 ├─ scripts/init-release-key.mjs 生成本机正式签名（keystore/ + keystore.properties，均 gitignore）
 └─ android/                   Gradle 工程（rootProject: pocketcc-mobile）
    └─ app/src/main/
-      ├─ assets/pcc/          生成物：anti-throttle.js / shell.js / bridge-mobile.js / mobile-ui.js / build-info.json
+      ├─ assets/pcc/          anti-throttle.js / shell.js / bridge-mobile.js / mobile-ui.js / build-info.json 为生成物（不入库）；warmup.html 手放，冷启动预热空页
       ├─ java/com/pocketcc/mobile/
-      │  ├─ MainActivity.kt   WebView 宿主、注入时序、断网/渲染崩溃恢复、外链分流、快捷方式动作
+      │  ├─ PccApp.kt          Application 入口 + WebView 预热池（60s 无人领取回收）
+      │  ├─ PccPerf.kt         启动链路埋点（TAG PccPerf）+ 渲染进程恢复限流
+      │  ├─ MainActivity.kt   WebView 宿主、注入时序、断网/渲染崩溃恢复、外链分 流、快捷方式动作
       │  ├─ PccWebChromeClient.kt  原生对话框 + 文件选择（confirm/alert/prompt、<input type=file>）
       │  ├─ PccBridge.kt      window.__pccNative（getAsset / appendRecord / getVersion / saveTextFile / toast / httpGet）
       │  ├─ PccCredentials.kt 长按菜单：凭证导出 / 导入 / 清除登录
       │  ├─ PccCredentialParser.kt 凭证解析（纯 JVM，单测覆盖键优先级与 Base64 形态）
       │  ├─ PccStorage.kt     下载目录落盘（MediaStore 优先，应用下载目录兜底）
       │  ├─ PccDashcamExporter.kt dashcam ndjson 打包导出（限 50 个文件 / 32 MiB）
-      │  ├─ PccUpdater.kt     APK 检查更新 / 下载 / sha256 校验 / 系统安装器
-      │  ├─ PccHttps.kt       白名单 + 限长 HTTPS GET（原生更新器专用）
+      │  ├─ ApkManifest.kt     APK 更新清单解析与严格校验（纯 JVM）
+      │  ├─ ApkUpdatePolicy.kt APK 判据：release=版本号 / snapshot=版本号@sha8（纯 JVM）
+      │  ├─ PccUpdater.kt      APK 自动检查 / 下载 / 校验 / 系统安装器
+      │  ├─ PccHttps.kt       白名单 + 限长 HTTPS GET / 流式下载（原生更新器专用）
       │  └─ KeepAliveService.kt 前台服务 + PARTIAL_WAKE_LOCK（8 小时续期）
       ├─ res/xml/shortcuts.xml 长按桌面图标：凭证 / 清除登录 / 导出排障记录 / 检查更新
-      ├─ res/xml/file_paths.xml 自更新只暴露 cache/update.apk
+      ├─ res/xml/file_paths.xml 自更新只暴露 cache/upd/
       ├─ res/mipmap-*/ic_launcher.png 桌面图标（士兵头像 + 橙色弧线 + 右下 cc 徽章；mobile/icon.png 为 256px 源图）
       └─ AndroidManifest.xml  锁竖屏（screenOrientation=portrait）、权限/前台服务声明
 ```
@@ -82,21 +86,21 @@ mobile/
 前置：Node ≥ 18、JDK 17+、Android SDK 35（`platforms;android-35` + `build-tools;35.0.0`）、Gradle 8.9+。**Android Studio 不是必需**。
 
 ```bash
-# 一键出包（推荐）：资产 → gradle assemble<variant> → mobile/out/ 归档，出包完直接 adb install
+# 一键出包（推荐）：资产 → gradle assemble<variant> → mobile/out/android/<通道>/pocketcc.apk
 cd mobile
 npm install                       # 首次；若根 node_modules 已有 esbuild 可跳过
 npm run key:init                  # 首次：生成正式签名材料（keystore/ + keystore.properties，均已 gitignore）
 npm run apk:dev                   # debug 签名，自带本体、不启用远程升级（改代码需重装，离线可跑）
-npm run apk:snapshot              # 默认 release variant + snapshot 通道；另出 out/oss/snapshot/
-npm run apk:release               # 默认 release variant + release 通道；另出 out/oss/release/
-# 指定 variant / gradle（正式签名缺失时 snapshot/release 自动回退 debug 签名并告警）：
-# node scripts/build-apk.mjs --channel=snapshot --variant=release --gradle=<path>
+npm run apk:snapshot              # 默认 release variant + snapshot 通道；另出 out/android/snapshot/oss/{apk,apk.json}
+npm run apk:release               # 默认 release variant + release 通道；另出 out/android/release/oss/
+# 指定 variant / gradle / 更新说明（snapshot/release 会进清单 notes）：
+# node scripts/build-apk.mjs --channel=snapshot --variant=release --gradle=<path> --notes="修了 xxx"
 
 # 只要资产（不出 APK）：
 npm run build                     # dev 通道
 node scripts/build.mjs --channel=snapshot   # 启用远程升级（零密钥：验签公钥已内置，见下）
 
-# Android 单元测试（纯 JVM；凭证解析 7 个用例）：
+# Android 单元测试（纯 JVM；凭证解析 + APK 清单/判据）：
 cd android && gradle testDebugUnitTest
 
 # 手工出包（等价于 build-apk 的 ②③ 两步）：
@@ -109,7 +113,7 @@ cd android && gradle testDebugUnitTest
 安装与真机调试：
 
 ```bash
-adb install -r mobile/out/pocketcc-mobile-snapshot-1.0.1.apk
+adb install -r mobile/out/android/snapshot/pocketcc.apk
 # WebView 调试：桌面 Chrome 打开 chrome://inspect（adb 在线后自动列出游戏页）
 ```
 
@@ -140,7 +144,7 @@ adb install -r mobile/out/pocketcc-mobile-snapshot-1.0.1.apk
 | 凭证导入导出 | 导出全部 `topwar_*_serverToken`（剥掉 localStorage 的 JSON 壳）到 `下载/PocketCC/pocketcc-credentials-*.json`；导入接受扁平 JSON，统一归一为 `topwar_app_serverToken`，写入后刷新页面由 `installAutoLogin` 重放 |
 | 清除账号登录 | 只清 `topwar_*_serverToken` 与登录流程键（`loginFlowArgs` / `gameServer` / `code` / `webgameqqCode`），不动 PocketCC 配置与 IndexedDB                                                                           |
 | 导出排障记录 | 把 `files/dashcam/{rec,log}` 的 ndjson 打包成 zip 写下载目录；取最近 50 个文件、原始总量 ≤32 MiB，包含轮转出的 `.1` 旧档                                                                                        |
-| 检查更新     | 仅 `snapshot`/`release` 包：拉 `mobile/<通道>/latest.json`，版本更高则下载 APK、校验 sha256、拉起系统安装器；首次需在系统设置里允许「安装未知应用」                                                             |
+| 检查更新     | 仅 `snapshot`/`release` 包：自动（12h 节流）或手动拉 `mobile/<通道>/apk.json`，判新后下载 APK、校验 sha256/包名/签名，拉起系统安装器；首次需在系统设置里允许「安装未知应用」 |
 
 凭证只在本机读写游戏页 localStorage，零网络外发；导出文件等同账号登录权限，确认框会提示不要转发。导入会校验 Base64 形态（解得 UTF-8 且逗号字段 ≥2），不合法直接拒绝。
 
@@ -169,12 +173,37 @@ adb install -r mobile/out/pocketcc-mobile-snapshot-1.0.1.apk
 3. 壳 exec 成功后发 `update-cmd: check`（受 60s 最小间隔、自动检查开关与熔断约束）；新包**重启 App 生效**（运行期不热替换）；
 4. 页面常驻每 4 小时轮询一次；面板「立即检查」走 `refresh`（force，绕过熔断与最小间隔）；连续 3 次失败熔断，`refresh` 可复活。
 
+## APK 在线更新
+
+APK 与远程体各走一份清单，判据同源（同一套发布身份策略，`snapshot` 同号换包也算新发布）：
+
+```
+mobile/android/<channel>/apk.json                        # 清单
+mobile/android/<channel>/pocketcc-<ver>.apk.bin          # release 发布件
+mobile/android/<channel>/pocketcc-<ver>-<sha8>.apk.bin   # snapshot 发布件（sha8 = sha256 前 8 位）
+```
+
+发布件后缀用 `.apk.bin` 而非 `.apk`：阿里云 OSS 默认域名禁止匿名分发 `.apk`/`.ipa` 对象（`ApkDownloadForbidden`，2023-08-15 后创建的 bucket），内容仍是 APK；客户端校验 sha256 后落盘为 `cache/upd/update.apk`，安装链路不受影响。
+
+清单字段：`channel` / `version` / `versionCode` / `apk` / `sha256` / `size` / `notes`（可选）/ `publishedAt`。客户端严格校验：通道与构建一致、`versionCode == MAJOR*10000+MINOR*100+PATCH`、发布件名与摘要强绑定；任一条不符则整份清单拒收。
+
+| | release | snapshot |
+|---|---|---|
+| 发布身份 | 版本号 | `版本号@sha8` |
+| 判新 | `versionCode` 更大 | 更大，或同号但 sha 不同 |
+| 同号重发 | 不送达（出包脚本直接拦） | 正常送达 |
+
+客户端（`PccUpdater`）：冷启动/回前台 12h 节流自动检查，「检查更新」手动直达；Wi-Fi 静默下载、移动网络先确认；流式下载边下边算 sha256，再校验**包名 + 签名证书**与本机一致，最后拉起系统安装器（用户点一次「安装」，无 root 无法静默安装）。「稍后」按发布身份记账，同身份不再自动打扰。
+
+发布纪律：`npm run apk:snapshot|apk:release` 生成 `mobile/out/android/<通道>/oss/`，先传发布件、后传 `apk.json`（清单必须 `no-cache`，发布件可长缓存）；release 同号换包会在出包阶段报错，必须抬版本号。系统禁止降级，回滚只能发更高 `versionCode` 的修复版。
+
 ## 已知边界
 
 - **远程升级（通道绑定构建时定死）**：`apk:dev` / `apk:snapshot` / `apk:release` 分别对应「自带本体、不启用远程 / 快照通道远程 / 正式通道远程」。正式包（`snapshot`/`release`）**不带任何本体**：启动即从对应 OSS 拉 `latest.json` 与正文，SHA-256 + ECDSA 验签通过才写缓存并执行；下载失败或验签失败时本页无玩法（`toast` 提示重开），下次启动重试——这是有意的取舍：过期/未验证的本体比暂时没功能更危险。首次启动需联网；之后每次启动直接读已验签缓存。桌面版扩展与手机 App 共用同一份 `latest.json` 与正文。切通道后 NS 随之变化（`pocketcc.dev` / `pocketcc.snapshot` / `pocketcc`），面板配置由 bridge 首次启动时从旧命名空间（`pocketcc.dev.mobile` / `pocketcc.mobile`）一次性迁移（升级缓存不搬）。
 - **dashcam 默认关闭**：`netRecord`（报文录制）与 `logRecord`（日志上送）在 `extension/src/core/registry.js` 的默认值均为 `enabled:false`，只有面板「系统设置 → 报文录制 / 日志上送」手动勾选才会开始录制；App 侧没有 dashcam 后台进程或 Service，`PccBridge.appendRecord` 只在扩展发来批次时被动追加落盘，「导出排障记录」也只是把已有 ndjson 打包，不含任何录制逻辑。
 - **长挂机保活**：`MainActivity` 开 `FLAG_KEEP_SCREEN_ON`（挂机时屏幕不熄），`KeepAliveService` 持 `PARTIAL_WAKE_LOCK` 并按 8 小时续期（单次上限 10 小时，避免系统到期释放）；Android 13+ 首次启动会请求通知权限，通知栏点击可回到游戏页。首次启动另弹一次系统「忽略电池优化」对话框（每台设备只问一次，拒绝后不再打扰），规避部分 ROM 深度休眠冻结后台进程；前台服务 + WakeLock 只能维持进程，切后台后 WebView 定时器仍可能被系统降频，长挂机建议保持前台。
-- **返回键 = PC 端 Esc**：`onBackPressed` 先把返回键交给页面入口 `window.__pccMobileBack()`（`mobile-ui.js` 暴露），按层收窗口：自绘下拉 → 设置浮层（`bus` 的 `panel.close`，同步 `aria-expanded`）→ 游戏原生弹窗（远程体 `ui.closeTop()`，与 PC 端 Esc 同一实现且同一场景门控：基地/大世界可用，另放行登录场景以收手机号登录层；邮件等「回退型」面板走组件 `close()` 回退链）。战斗/转场/球体等场景不碰（战斗场景的 `CurrentUIDataInfo` 可能是战斗主 HUD `NBattleMain`，误收等于关掉战斗界面）。回执 `true` 即消费本次返回键并重置退出计时；回执 `false` 或 1 秒内无回执才走兜底：有页面历史先 `webView.goBack()`，无历史改为 2 秒内双击才退出（第一按 toast「再次按返回键退出应用」），避免挂机中误触杀会话。退出时 `onDestroy` 会停掉前台服务并清通知。
+- **冷启动与渲染进程恢复**：`PccApp.onCreate` 先在 assets 空页（`pcc/warmup.html`）上预热一个 WebView，`MainActivity` 领取并换成 Activity 上下文复用，60 秒无人领取自动销毁（进程只被前台服务拉起时不白占渲染进程）。全链路埋点走 `PccPerf`（TAG `PccPerf`，每条带距进程启动毫秒数）：`adb logcat -s PccPerf` 可看「冷启动 → 页面加载 → 壳注入 → 远程体执行 → 面板挂载」各段，页面侧经 `PccBridge.perfMark` 写同一 TAG。渲染进程崩溃/被回收自动重建，但 10 分钟内最多 3 次；超限转错误页引导手动重启（前台提交全新启动再杀进程，后台 BAL 限制下闹钟拉起会失败）。
+- **返回键 = PC 端 Esc**：`onBackPressed` 先把返回键交给页面入口 `window.__pccMobileBack()`（`mobile-ui.js` 暴露），按层收窗口：自绘下拉 → 设置浮层（`bus` 的 `panel.close`，同步 `aria-expanded`）→ 游戏原生弹窗（远程体 `ui.closeTop()`，与 PC 端 Esc 同一实现且同一场景门控：基地/大世界可用，另放行登录场景以收手机号登录层；邮件等「回退型」面板走组件 `close()` 回退链）。战斗/转场/球体等场景不碰（战斗场景的 `CurrentUIDataInfo` 可能是战斗主 HUD `NBattleMain`，误收等于关掉战斗界面）。回执 `true` 即消费本次返回键；回执 `false` 或 1 秒内无回执才走兜底：有页面历史先 `webView.goBack()`，无历史弹退出确认对话框（「仅停挂机」停前台服务退桌面、保进程秒回；「退出进程」停服务后彻底关闭；「取消」留在游戏），避免挂机中误触杀会话。退出时 `onDestroy` 会停掉前台服务并清通知。
 - **系统对话框 / 文件选择**：`PccWebChromeClient` 接管 `alert/confirm/prompt` 与 `<input type=file>`，面板的登出/换号、清缓存、设置备份导入因此可用；「导出设置」与凭证/排障记录导出走 `PccStorage`，Android 10+ 落到系统 `下载/PocketCC/`，旧系统落到应用外部下载目录（无需存储权限）。旧 APK 没有 `saveTextFile` 时导出会明确报失败，需更新 APK。
 - **入口 URL**：游戏入口必须是 `https://warh5.rivergame.net/webgame/index.html`；根路径 `/` 在 COS 上没有对象，会返回 S3 `AccessDenied`。
 - **模拟器滚轮**：MuMu 把普通滚轮转成**无按键的单指触摸滑动**（实测 DOWN→UP 一次甩出一屏，与鼠标左键拖拽的触摸流完全同形态、src 均为 `0x1002`、`buttonState=0`），游戏因此把滚轮当拖拽平移；App/JS 任意层都无法区分滚轮与拖拽而不伤及地图拖动。缩放走 MuMu 官方映射：**Ctrl+鼠标滚轮**（实测可缩放，模拟双指捻合）或在键位设置里加「地图缩放」键位。App 侧对 `ACTION_SCROLL` 已做合成 `WheelEvent` 转发（真鼠标设备/其它模拟器直接可用，MuMu 不发该事件）。
@@ -183,7 +212,7 @@ adb install -r mobile/out/pocketcc-mobile-snapshot-1.0.1.apk
 - **外链 / 登录唤起**：`shouldOverrideUrlLoading` 只放行 `warh5.rivergame.net`；其它 `http/https`、`intent://`、`weixin://`、`qq://` 等一律转 `Intent.ACTION_VIEW`（`intent://` 解析失败时读 `browser_fallback_url`），由系统 App 接管；`file:` 直接拒绝并提示。
 - **UA 未覆写（有意）**：当前用 WebView 默认 UA（含 `; wv`）。游戏目前不按 UA 分流；没有证据前不改 UA，避免触发未验证的桌面/移动分支。若日后需要，在 `MainActivity` 里改 `settings.userAgentString`。
 - **凭证导入导出**：已从 popup 移植为原生长按菜单（见 [长按桌面图标](#长按桌面图标app-shortcuts)）；导入只认扁平 JSON，不解析浏览器扩展的完整配置备份。
-- **APK 自更新**：`snapshot`/`release` 包的长按菜单「检查更新」会拉 `mobile/<通道>/latest.json`，下载 APK 后校验 sha256 并拉起系统安装器；清单无签名，但 APK 覆盖安装受 Android 签名校验保护（签名不一致会被系统拒绝）。发布件由 `build-apk` 生成在 `mobile/out/oss/<通道>/`，需手动先传 APK、再传 `latest.json` 到对应 OSS 目录；`dev` 包不检查更新。
+- **APK 自更新**：见 [APK 在线更新](#apk-在线更新)。`dev` 包不检查更新；`snapshot`/`release` 的判据、清单与发布纪律与远程体同源，但清单独立（`mobile/android/<通道>/apk.json`）。
 - **正式签名**：`npm run key:init` 生成的 `android/keystore/` 与 `android/keystore.properties` 只在本机，已 gitignore；丢失后无法覆盖安装旧包，务必离线备份。Gradle 从根 `package.json` 取 `version/versionCode`，`snapshot`/`release` 默认 `assembleRelease`。
 
 ## 许可证
