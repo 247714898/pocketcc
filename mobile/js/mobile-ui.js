@@ -339,6 +339,73 @@
     window.addEventListener('resize', closeMenu);
   }
 
+  // ── 返回键 → 关窗/回退（对齐 PC 端 Esc） ──────────────────────────
+  // 宿主在 onBackPressed 里同步调 window.__pccMobileBack()：true=已收掉一层窗口（本次返回键
+  // 消费掉）；false=没有可收的窗口，交宿主走「再按一次退出」兜底。
+  // 游戏弹窗复用远程体的 ui.closeTop（core/acl/ui.js，与 PC 端 Esc 同一实现），
+  // 不在壳里再抄一份关窗链路：面板语义漂移时只修一处，邮件等回退型面板也能走组件 close。
+
+  /**
+   * 设置浮层（#pocketcc-host 内 .pc-panel）当前是否展开。
+   * @returns {boolean} true=面板可见
+   */
+  function panelOpen() {
+    const host = document.getElementById(HOST_ID);
+    const panel = host && host.shadowRoot && host.shadowRoot.querySelector('.pc-panel');
+    return !!(panel && !panel.hidden);
+  }
+
+  /**
+   * 收起设置浮层：优先走远程体的 panel.close 总线（同步 aria-expanded、清宝石轮询定时器）；
+   * 远程体未就绪/接口漂移时退化为直接置 hidden。
+   * @returns {void}
+   */
+  function closeShellPanel() {
+    const bus = window.pocketcc && window.pocketcc.bus;
+    try {
+      if (bus && typeof bus.emit === 'function') bus.emit('panel.close');
+    } catch (e) {
+      /* 远程体未就绪：走下面的直接收起 */
+    }
+    if (!panelOpen()) return;
+    const host = document.getElementById(HOST_ID);
+    const panel = host && host.shadowRoot && host.shadowRoot.querySelector('.pc-panel');
+    if (panel) panel.hidden = true;
+  }
+
+  /**
+   * 返回键入口（宿主经 evaluateJavascript 调用）：
+   * 依次收自绘下拉 → 设置浮层 → 游戏原生弹窗/面板回退，收掉一层即返回 true。
+   * @returns {boolean} true=本次返回键已消费；false=没有可收的窗口
+   */
+  function mobileBack() {
+    // 1) 自绘下拉：盖在最上层，最先收
+    if (menuCtx) {
+      closeMenu();
+      return true;
+    }
+    // 2) 设置浮层
+    if (panelOpen()) {
+      closeShellPanel();
+      return true;
+    }
+    // 3) 游戏原生弹窗：与 PC 端 Esc 同一实现（closeTop 内还有「<」回退链）
+    const api = window.pocketcc && window.pocketcc.gameApi;
+    const ui = api && api.ui;
+    if (!ui || typeof ui.closeTop !== 'function') return false;
+    // 与 PC 端 Esc 同场景门控：基地/大世界里的面板都是弹窗；
+    // 登录场景放行是为了让手机号登录层能被返回键收掉。
+    // 战斗场景的 CurrentUIDataInfo 可能是 NBattleMain（战斗主 HUD，游戏自身的
+    // KEY.back 处理里可见），误收等于把战斗界面关掉；转场/球体同理不碰。
+    const sc = sceneName();
+    if (sc !== 'Home' && sc !== 'NWorldMap' && sc !== 'Login') return false;
+    try {
+      return !!ui.closeTop().ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
   // ── 长按浮层图标 → 原生动作菜单 ──────────────────────────────────────
   // 纯血鸿蒙 + 卓易通没有 Android 桌面，res/xml/shortcuts.xml 的静态快捷方式（凭证/
   // 清除登录/导出排障/检查更新）不会出现在任何 launcher 里；用游戏内浮层图标的长按手势
@@ -590,6 +657,8 @@
     bind();
   }
 
+  // 宿主返回键入口（MainActivity.requestPageBack）：旧壳不调，纯附加
+  window.__pccMobileBack = mobileBack;
   watchMenuDismiss();
   watch();
   setInterval(probeLoginPage, 1500);

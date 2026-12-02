@@ -71,6 +71,9 @@ class MainActivity : Activity() {
     /** 最近一次「按返回键待确认退出」的时间戳（双击退出窗口判定）。 */
     private var lastBackPressedAt = 0L
 
+    /** 返回键收窗请求的代次：超时兜底与迟到的回执据此作废，避免同一次按键被处理两遍。 */
+    private var backGen = 0
+
     /** 网络/HTTP 错误时盖在 WebView 上的原生重试页；null 表示正常游戏页。 */
     private var errorView: View? = null
 
@@ -792,13 +795,63 @@ class MainActivity : Activity() {
         webView.evaluateJavascript(js, null)
     }
 
+    /**
+     * 返回键：像 PC 端 Esc 一样先收掉栈顶窗口（自绘下拉、设置浮层、背包/邮件/详情弹窗），
+     * 页面没有可收的窗口时才走「历史回退 → 双击退出」兜底。
+     * 页面侧入口是 mobile-ui.js 暴露的 window.__pccMobileBack()，结果经 evaluateJavascript 异步回执。
+     */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (webView.canGoBack()) {
+        if (requestPageBack()) return
+        fallbackBack()
+    }
+
+    /**
+     * 请页面收掉一层窗口（mobile-ui.js 的 window.__pccMobileBack）。
+     * 回执 true=已消费（关掉了某个窗口，重置退出计时）；false=没得收，走 [fallbackBack]。
+     * 页面未加载/渲染进程重建中时同步返回 false，返回键行为与旧版一致。
+     * @return true=已发起请求（结果异步决定）；false=页面不可用，调用方直接兜底
+     */
+    private fun requestPageBack(): Boolean {
+        if (!::webView.isInitialized) return false
+        val url = webView.url ?: return false
+        // 页面尚未导航（about:blank 等）时没有壳脚本，不浪费一次异步往返
+        if (!url.startsWith("http")) return false
+        val gen = ++backGen
+        var answered = false
+        webView.evaluateJavascript(BACK_JS) { result ->
+            if (gen != backGen || answered) return@evaluateJavascript
+            answered = true
+            if (result == "true") {
+                // 已关掉一层窗口：下一次返回键重新从「确认退出」开始
+                lastBackPressedAt = 0
+            } else {
+                fallbackBack()
+            }
+        }
+        // 回调丢失兜底（页面卡死/渲染进程异常）：超时按「没得收」处理，返回键不至于失灵
+        webView.postDelayed(
+            {
+                if (gen != backGen || answered) return@postDelayed
+                answered = true
+                fallbackBack()
+            },
+            BACK_JS_TIMEOUT_MS,
+        )
+        return true
+    }
+
+    /**
+     * 返回键兜底：先按 WebView 历史回退，无历史时 2 秒内双击才退出。
+     * 游戏是单页 H5，无历史时返回键即退出 App；挂机误触一次就杀会话太伤，故要求二次确认。
+     */
+    @Suppress("DEPRECATION")
+    private fun fallbackBack() {
+        if (isFinishing || isDestroyed) return
+        if (::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
             return
         }
-        // 游戏是单页 H5，无历史时返回键即退出 App；挂机误触一次就杀会话太伤，改为 2 秒内双击才退出。
         val now = System.currentTimeMillis()
         if (now - lastBackPressedAt < BACK_EXIT_WINDOW_MS) {
             super.onBackPressed()
@@ -811,6 +864,13 @@ class MainActivity : Activity() {
     companion object {
         /** 返回键双击退出的确认窗口（两次按键间隔上限） */
         private const val BACK_EXIT_WINDOW_MS = 2_000L
+
+        /** 返回键收窗回执上限：超时按「没得收」兜底，页面卡死也不让返回键失灵 */
+        private const val BACK_JS_TIMEOUT_MS = 1_000L
+
+        /** 页面侧返回键入口（mobile-ui.js；旧页面没有该函数时按「没得收」处理） */
+        private const val BACK_JS =
+            "(function(){try{return !!(window.__pccMobileBack&&window.__pccMobileBack())}catch(e){return false}})()"
 
         /** 长按兜底（浮层未就绪时）的判定时长：略长于图标长按，给游戏内长按留出余量 */
         private const val FALLBACK_LONG_PRESS_MS = 700L
