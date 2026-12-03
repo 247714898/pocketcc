@@ -9,7 +9,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 ![Platform](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Chrome%20%7C%20Edge-4c8bf5)
 ![Price](https://img.shields.io/badge/%E4%BB%B7%E6%A0%BC-%E6%B0%B8%E4%B9%85%E5%85%8D%E8%B4%B9-brightgreen)
-[![Download](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E5%BF%AB%E7%85%A7%E5%AE%89%E8%A3%85%E5%8C%85-orange)](https://pocketcc.oss-cn-beijing.aliyuncs.com/extension/snapshot/pocketcc-extension-1.0.0.zip)
+[![Download](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E5%BF%AB%E7%85%A7%E5%AE%89%E8%A3%85%E5%8C%85-orange)](https://pocketcc.oss-cn-beijing.aliyuncs.com/extension/snapshot/pocketcc-extension-1.0.1-e61e2d96.zip)
 
 </div>
 
@@ -83,7 +83,7 @@
 
 **安装**（三步）：
 
-1. [下载安装包](https://pocketcc.oss-cn-beijing.aliyuncs.com/extension/snapshot/pocketcc-extension-1.0.0.zip)并解压，得到 `pocketcc-extension/` 目录（正式版安装包敬请期待，当前提供的是快照版）；
+1. [下载安装包](https://pocketcc.oss-cn-beijing.aliyuncs.com/extension/snapshot/pocketcc-extension-1.0.1-e61e2d96.zip)并解压，得到 `pocketcc-extension/` 目录（正式版安装包敬请期待，当前提供的是快照版）；
 2. 地址栏进入 `edge://extensions`（或 `chrome://extensions`），打开「开发人员模式」，点「加载解压缩的扩展」，选择**上述那一层目录**（误选压缩包外层目录会报清单缺失）；
 3. 打开游戏页登录，主城就绪后右下角出现浮动图标。
 
