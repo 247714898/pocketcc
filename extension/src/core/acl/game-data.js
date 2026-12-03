@@ -20,6 +20,8 @@ const TASK_RELAX_ADVENTURE_CFG = 79092;
 const TASK_RELAX_ADVENTURE_GROUP = 3800;
 /** @type {number} 金币收割机建筑 type（getBuildingByType(6)） */
 const TASK_RELAX_HARVESTER_TYPE = 6;
+/** @type {number} DataConfig 5085：金币收割机每日免费「立即收取」次数基础值（CollectionMachine.cpnEnable 实证） */
+const COIN_MACHINE_FREE_CFG = 5085;
 /** @type {Object<string,number>} TaskRelaxType 枚举值（源码实证：11/21/22/31/41/42），仅记成员名→数值，游戏漂移时改此处 */
 const TASK_RELAX_TYPE = {
   ISLE: 11,
@@ -393,6 +395,31 @@ export const gameData = {
       level: Number(u.VipLevel) || 0,
       cooldownTs: Number(u.VipRewardCdTime) || 0,
     };
+  },
+  /**
+   * 金币收割机每日免费「立即收取」次数上限（只读）：DATACONFIG 5085 + BuffType.CoinMachineAddFreeTimes 加成
+   * （源码 CollectionMachine.cpnEnable：`Number(getDataConfigData(5085)) + UserData.Buff.getBuffAddValue(...)`）。
+   * 这是判断 1802 是否花钻石的唯一依据：已用免费次数 < 本上限才 0 钻石。
+   * @returns {number} 上限；任一环读不到返回 -1（调用方 fail-closed，绝不发 1802）
+   */
+  coinMachineFreeMax() {
+    var raw = gameConf.dataConfig(COIN_MACHINE_FREE_CFG);
+    if (String(raw) === '') return -1;
+    var base = Number(raw);
+    if (!Number.isFinite(base)) return -1;
+    var gd = probe(SYM.modules.gameDefine, () => ns(game.get(SYM.modules.gameDefine)));
+    var bt = gd && gd.BuffType && gd.BuffType.CoinMachineAddFreeTimes;
+    if (bt == null) return -1;
+    var u = userData();
+    var B = u && u[SYM.dataProps.buffPool];
+    if (!B || typeof B.getBuffAddValue !== 'function') return -1;
+    var bonus;
+    try {
+      bonus = Number(B.getBuffAddValue(bt)) || 0;
+    } catch (e) {
+      return -1;
+    }
+    return Math.max(0, base + Math.max(0, bonus));
   },
   /**
    * 购物车 4204 应答的只读规划投影（配置/限购/货币均归一为标量）。

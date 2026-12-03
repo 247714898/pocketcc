@@ -669,6 +669,35 @@ export default [
     ],
   },
   {
+    cmd: 1801,
+    dir: 'C2S',
+    note: '金币收割机次数信息查询（MONEY_TREE_INFO_V1，JSON send {}）',
+    src: '游戏源码 UserData.getCollectionMachineInfo / RequestId.MONEY_TREE_INFO_V1=1801',
+    fields:
+      'req {} → resp {mTUFTV1:今日已用免费次数, mTUBTV1:已用钻石次数, nowBaseCoin:本次到账金币}（字段名为混淆名，游戏 updateCollectionMachineInfo 同读法）',
+    usages: [
+      {
+        name: 'CMD_MONEY_TREE_INFO',
+        feat: 'auto-coin-collect',
+        file: 'feats/player/auto-coin-collect/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1802,
+    dir: 'C2S',
+    note: '金币收割机「立即收取」（MONEY_TREE_CLICK_V1，JSON send {}）：免费次数内 0 钻石，用尽后按 5088 档扣钻',
+    src: '游戏源码 CollectionMachineImmediately.onTouchBuyHandler / RequestId.MONEY_TREE_CLICK_V1=1802',
+    fields: 'req {} → resp 形态同 1801（mTUFTV1/mTUBTV1/nowBaseCoin）',
+    usages: [
+      {
+        name: 'CMD_MONEY_TREE_CLICK',
+        feat: 'auto-coin-collect',
+        file: 'feats/player/auto-coin-collect/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 2002,
     dir: 'C2S',
     note: '领取军级宝箱（当前军级/VIP 每日免费礼包，日界刷新）',
