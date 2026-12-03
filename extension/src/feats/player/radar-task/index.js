@@ -1401,7 +1401,10 @@ async function cyclePass() {
       lastReason = 'no-troops';
       return;
     }
-    var rs2 = pick.act.act === 'rally' ? await sendRally(t, plan) : await sendAttack(t, plan, pick.act.marchType);
+    var rs2 =
+      pick.act.act === 'rally'
+        ? await sendRally(t, plan)
+        : await sendAttack(t, plan, pick.act.marchType);
     if (!aliveFn()) return;
     if (rs2 === SEND_OK) lockExec(t, pick.type);
     lastReason = reasonOfSend(rs2, 'dispatch');
@@ -1636,9 +1639,8 @@ function buildFields() {
     {
       // 黑暗军团据点（type 202）攻打方式：集结=1201 mt8（联盟集结，需等集结成形）；攻击=902 mt66 单人攻打（即时出兵）
       key: 'darkAction',
-      label: '黑暗军团据点',
+      label: '黑暗军团据点（集结/攻击）',
       type: 'select',
-      title: '黑暗军团据点任务的完成方式：集结（1201 发起联盟集结）或攻击（902 单人直接攻打）',
       options: [
         { value: 'rally', label: '集结' },
         { value: 'attack', label: '攻击' },
