@@ -150,6 +150,11 @@ const shellGroup = [
     entryPoints: ['extension/src/page-boot.js'],
     outfile: 'extension/dist/page-boot.js',
   },
+  {
+    ...common,
+    entryPoints: ['extension/src/token-shim.js'],
+    outfile: 'extension/dist/token-shim.js',
+  },
   { ...common, entryPoints: ['extension/src/bridge.js'], outfile: 'extension/dist/bridge.js' },
   {
     ...common,
