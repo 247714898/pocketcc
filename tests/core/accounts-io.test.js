@@ -123,9 +123,32 @@ test('parseImport：旧脚本单对象 / 数组 / accounts 信封等价', () => 
   assert.equal(parseImport(JSON.stringify({ accounts: [one] })).records.length, 1);
 });
 
-test('parseImport：旧扁平 token JSON 走 bootstrap 分支', () => {
+test('parseImport：扁平 token JSON 能解出 uid 时直接转记录（不再写回游戏页刷新）', () => {
   const r = parseImport(JSON.stringify({ topwar_web_serverToken: TOKEN_B }));
+  assert.equal(r.kind, 'records');
+  assert.equal(r.records.length, 1);
+  assert.equal(r.records[0].uid, '13886462332905');
+  assert.equal(r.records[0].serverId, 4073);
+  assert.equal(r.bad, 0);
+});
+
+test('parseImport：扁平 token JSON 多键同 uid 去重、解不出 uid 的坏值计入 bad', () => {
+  const r = parseImport(
+    JSON.stringify({
+      topwar_web_serverToken: TOKEN_B,
+      topwar_app_serverToken: TOKEN_B,
+      topwar_knight_serverToken: 'not-a-token',
+    }),
+  );
+  assert.equal(r.kind, 'records');
+  assert.equal(r.records.length, 1);
+  assert.equal(r.bad, 1);
+});
+
+test('parseImport：扁平 JSON 全部解不出 uid 时保留 flat 交给调用方提示', () => {
+  const r = parseImport(JSON.stringify({ topwar_web_serverToken: 'not-a-token' }));
   assert.equal(r.kind, 'flat');
+  assert.equal(r.records.length, 0);
   assert.deepEqual(Object.keys(r.flat), ['topwar_web_serverToken']);
 });
 

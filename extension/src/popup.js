@@ -31,42 +31,6 @@ const GAME_URL_PATTERN = 'https://warh5.rivergame.net/*';
 /** @type {string} 游戏入口地址（兜底与路径校验基准；站点根不是游戏页，不能拿来拼 ?uid=） */
 const GAME_HOME = 'https://warh5.rivergame.net/webgame/index.html';
 
-/** @type {string} 回放源真键：auto-login 经 LocalStorageUtils.get('app_serverToken') 读它，改这里等于断开重放 */
-const REPLAY_KEY = 'topwar_app_serverToken';
-
-/**
- * 注入入口（MAIN world 执行）：凭证写入（旧扁平 JSON 的 bootstrap 用）。
- * 游戏 LocalStorageUtils 落盘时自己包一层 JSON 字符串，localStorage 里读到的是带引号的 `"ND…"`；
- * 导出必须是裸 token，故读剥一层；写回时再包回这层壳。
- * @param {'read'|'write'} mode read=采集全部凭证；write=按 entries 写入
- * @param {Record<string, string>} [entries] write 模式的键值（裸 token）
- * @returns {Record<string, string>|string[]} read 返回键→裸 token；write 返回实际写入的键列表
- */
-function tokenStoreMain(mode, entries) {
-  if (mode === 'read') {
-    var out = {};
-    for (var i = 0; i < localStorage.length; i++) {
-      var k = localStorage.key(i);
-      if (!k || !/^topwar_.+_serverToken$/.test(k)) continue;
-      var v = localStorage.getItem(k);
-      if (!v) continue;
-      try {
-        var inner = JSON.parse(v);
-        out[k] = typeof inner === 'string' ? inner : v;
-      } catch (e) {
-        out[k] = v;
-      }
-    }
-    return out;
-  }
-  var written = [];
-  for (var key in entries) {
-    localStorage.setItem(key, JSON.stringify(entries[key]));
-    written.push(key);
-  }
-  return written;
-}
-
 /**
  * 注入入口（MAIN world 执行）：读取当前登录凭证与 DataCenter UID（自包含，不引用本包闭包）。
  * token 优先取 loginFlowArgs.serverInfoToken（角色级），退回 app_serverToken，再扫同形别名键。
@@ -398,7 +362,12 @@ function buildEmpty() {
  * @returns {HTMLElement}
  */
 function buildRow(rec) {
-  const row = el('div', 'acct' + (rec.uid === currentUid ? ' cur' : ''));
+  const isCurrent = rec.uid === currentUid;
+  const isOnline = !isCurrent && tabsByUid.has(rec.uid);
+  let cls = 'acct';
+  if (isCurrent) cls += ' cur';
+  else if (isOnline) cls += ' on';
+  const row = el('div', cls);
   const top = el('div', 'acct-top');
   const dot = el('span', 'dot');
   const who = el('div', 'who' + (editingUid === rec.uid ? ' editing' : ''));
@@ -462,14 +431,20 @@ function buildRow(rec) {
   });
 
   top.append(dot, who);
-  if (rec.uid === currentUid) {
+  if (isCurrent) {
     const badge = el('span', 'badge');
     badge.textContent = '当前';
+    top.appendChild(badge);
+  } else if (isOnline) {
+    // 在线 = 已有打开的游戏标签（归属可识别），判据与行按钮「打开标签页」同源；
+    // 标签停在登录页也算「占用中」，正是提醒用户不要重复打开的信号。
+    // 徽标与「当前」同一套样式，仅文字不同
+    const badge = el('span', 'badge');
+    badge.textContent = '在线';
     top.appendChild(badge);
   }
 
   const acts = el('div', 'acts');
-  const isCurrent = rec.uid === currentUid;
   const openTabId = tabsByUid.get(rec.uid);
   const openBtn = el('button', isCurrent ? 'primary refresh' : 'primary');
   let label = '打开新标签';
@@ -823,7 +798,7 @@ async function probe() {
 /* ===== 导入 ===== */
 
 /**
- * 导入主流程：识别格式 → 合并入库（v2/旧脚本）或 bootstrap 写入游戏页（旧扁平）
+ * 导入主流程：识别格式 → 合并入库（v2/旧脚本/扁平 token）
  * @param {string} text 文件/粘贴内容
  * @returns {Promise<void>}
  */
@@ -836,12 +811,13 @@ async function doImport(text) {
     showResult(String((e && e.message) || e), false);
     return;
   }
-  if (r.kind === 'flat') {
-    await bootstrapFlat(r.flat);
-    return;
-  }
   if (!r.records.length) {
-    showResult('没有可导入的账号记录。', false);
+    showResult(
+      r.kind === 'flat'
+        ? '扁平 JSON 里的值解不出 UID（不是标准角色 token），无法入库。'
+        : '没有可导入的账号记录。',
+      false,
+    );
     return;
   }
   const m = mergeRecords(doc, r.records);
@@ -858,51 +834,6 @@ async function doImport(text) {
   if (r.corrected.length) msg += `；UID 已按 token 修正：${r.corrected.join('、')}`;
   showResult(msg + '。', true);
   render();
-}
-
-/**
- * 旧扁平 JSON 的 bootstrap：写活动游戏 tab 的回放源 → 刷新 → 由免登链路登录，
- * 登录成功后用户重开 popup，本页捕获入库（旧格式没有账号信息，无法直接建库）。
- * @param {Record<string, string>} flat 键→裸 token
- * @returns {Promise<void>}
- */
-async function bootstrapFlat(flat) {
-  const keys = Object.keys(flat);
-  let token = '';
-  let alias = '';
-  for (const k of keys) {
-    if (parseToken(flat[k]).ok) {
-      token = flat[k];
-      alias = k;
-      break;
-    }
-  }
-  if (!token) {
-    showResult('扁平 JSON 里没有形态合法的 token。', false);
-    return;
-  }
-  const tab = await findGameTab();
-  if (!tab) {
-    showResult('旧版扁平 JSON 需要先打开一个游戏页（不用登录）作为写入宿主。', false);
-    return;
-  }
-  try {
-    await inject(tab.id, tokenStoreMain, ['write', { [REPLAY_KEY]: token }]);
-  } catch (e) {
-    showResult('写入失败（页面可能正在加载或扩展刚更新）：' + String((e && e.message) || e), false);
-    return;
-  }
-  // 带 ?uid= 的页面在 document_start 会按库重放：新 token 尚未入库，会被当成「未命中」清掉，
-  // 导入等于白写。导航到去 uid 的干净入口，让 page-boot 不干预，共享 token 才能被远程体读到。
-  const cleanUrl = gameBase(tab.url || tab.pendingUrl);
-  showResult(
-    '已写入游戏页并刷新；登录成功后请重新打开本窗口，该账号会自动记录。' +
-      (alias !== REPLAY_KEY ? `（键名已归一：${alias}→${REPLAY_KEY}）` : ''),
-    true,
-  );
-  setTimeout(() => {
-    chrome.tabs.update(tab.id, { url: cleanUrl });
-  }, 2000);
 }
 
 /* ===== 事件绑定与启动 ===== */

@@ -162,7 +162,9 @@
             flex: 0 0 auto;
         }
 
-        .acct.cur .dot {
+        /* 当前与在线（有打开标签）的账号：状态点同为绿色，一眼看出“这个号还活着” */
+        .acct.cur .dot,
+        .acct.on .dot {
             background: var(--ok);
             box-shadow: 0 0 6px rgba(143, 227, 168, 0.7);
         }
@@ -566,7 +568,7 @@
                 <button id="btn-open-game" class="ghost">没有游戏页？打开游戏页</button>
             </div>
             <div class="result" id="result"></div>
-            <div class="foot-note">旧版扁平 JSON（仅含 token）导入后会写入游戏页并刷新登录；登录成功后回到本窗口，将自动记录该账号。</div>
+            <div class="foot-note">旧版扁平 JSON（仅含 token）会按 token 自述的 UID 直接入库，不刷新任何标签页。</div>
         </div>
     </div>
 

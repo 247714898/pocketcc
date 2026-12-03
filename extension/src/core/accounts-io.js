@@ -166,6 +166,8 @@ function fromRecords(rows, kind) {
 /**
  * 识别并解析一份导入文本。
  * 顺序：v2 聚合 → 旧脚本单对象 → 旧脚本数组 / {accounts:[…]} 信封 → 旧扁平 token JSON。
+ * 扁平 JSON 的值本身就是角色级 token：能自述 uid 就转成库记录（kind='records'）；
+ * 一个都解不出时保留 kind='flat'，由调用方提示，不再写回游戏页。
  * @param {string} text 文件/粘贴内容
  * @returns {{kind: 'v2'|'records'|'flat', records: object[], flat: Record<string, string>,
  *   corrected: string[], bad: number}}
@@ -200,9 +202,21 @@ export function parseImport(text) {
       (k) => typeof obj[k] === 'string' && /(?:^|_)serverToken$/i.test(k),
     );
     if (tokenKeys.length && tokenKeys.length === allKeys.length) {
+      // 能解出 uid 就直接入库（同 uid 去重）；解不出的保留 flat 交给调用方提示。
+      // 旧实现一律走 bootstrap 写回游戏页再刷新，用户看到的是「导入后标签页被刷新」。
+      const byUid = new Map();
+      let bad = 0;
+      for (const k of tokenKeys) {
+        const rec = normalizeRecord({ serverInfoToken: String(obj[k]).trim() });
+        if (rec) byUid.set(rec.uid, rec);
+        else bad += 1;
+      }
+      if (byUid.size) {
+        return { kind: 'records', records: [...byUid.values()], flat: {}, corrected: [], bad };
+      }
       const flat = {};
       for (const k of tokenKeys) flat[k] = String(obj[k]).trim();
-      return { kind: 'flat', records: [], flat, corrected: [], bad: 0 };
+      return { kind: 'flat', records: [], flat, corrected: [], bad };
     }
   }
   throw new Error('无法识别格式：应为 v2 聚合 JSON、旧脚本账号记录或扁平 token JSON。');
