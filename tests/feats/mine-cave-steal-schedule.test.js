@@ -48,8 +48,12 @@ const realNow = Date.now.bind(Date);
 
 const { StealEngine } = await import('../../extension/src/feats/player/mine-cave/steal-pack.js');
 const { gameData } = await import('../../extension/src/core/acl/game-data.js');
-// 矿种表桩：specId 72 → type 72（测试规则按 type 命中/不命中）；真实表未就绪时本就要桩。
+// 矿种表桩：specId 72 → type 72（测试规则按 type 命中/不命中）；真实表未就绪时 本就要桩。
 gameData.mineSpecs = () => [{ id: 72, type: 72, level: 6, star: 6 }];
+const { storage } = await import('../../extension/src/core/storage.js');
+// 拉黑集读盘桩：测试不出真 storage；直接返回空集促成 loaded=true，偷取任务不被 gate-wait 拦住。
+storage.data.get = () => Promise.resolve(undefined);
+storage.data.set = () => Promise.resolve();
 
 // 秒级 epoch → Int64 对象（endTime 喂秒级，引擎内部按 >1e11 判秒/毫秒）
 function int64Sec(sec) {
@@ -102,6 +106,13 @@ function packableEntry(lowId) {
   const e = mineEntry(lowId, 0);
   e.simpleInfo.canPack = 1;
   return e;
+}
+
+// 可偷候选矿：canSteal=1、未满额、规则命中（specId 72）→ 视战区闸门决定是否出 steal 任务。
+function stealableEntry(lowId, over) {
+  const e = mineEntry(lowId, 0);
+  e.simpleInfo.canSteal = 1;
+  return Object.assign(e, over);
 }
 
 /** 桩 env：7415 回给定 world。rules 默认非空但不匹配任何矿（有换矿资格，不出偷/封任务）。 */
@@ -332,6 +343,118 @@ test('双时间驱动刷新：池子无货才花预算，静默/有货/等收获
       refreshes,
       [0, 1, 0, 1, 0, 0, 0, 0, 0, 0],
       '只有池子无货且远离自动刷新时才花预算：静默期/有货/等收获/段未知全程免费读池',
+    );
+  } finally {
+    stop();
+    mock.timers.reset();
+    cleanup();
+  }
+});
+
+test('异战区闸门分口径：偷取放行跨服非盟友矿，封存/帮助仍拦异战区盟友', async () => {
+  // 12-04 手动样本：inOtherWorld=1 且 sameAlliance=0 的雷神矿 7419 偷取成功（跨服非盟友可偷）；
+  //   mine_cave105「您与该盟友不在相同战区」只针对盟友目标 → 封/帮线保留整段异战区拦截。
+  const T0 = new Date(2026, 11, 4, 3, 0, 0, 0).getTime();
+  const T0Sec = Math.round(T0 / 1000);
+  const allyPack = packableEntry(304); // 异战区盟友可封矿 → 封存线拦
+  allyPack.inOtherWorld = 1;
+  allyPack.sameAlliance = 1;
+  const localPack = packableEntry(305); // 本服盟友可封矿 → 照常出任务
+  localPack.sameAlliance = 1;
+  const offAllyHelp = mineEntry(306, 0); // 异战区盟友可帮矿 → 帮助线拦
+  offAllyHelp.simpleInfo.canHelp = 1;
+  offAllyHelp.inOtherWorld = 1;
+  offAllyHelp.sameAlliance = 1;
+  const localHelp = mineEntry(307, 0); // 本服盟友可帮矿 → 照常出任务
+  localHelp.simpleInfo.canHelp = 1;
+  localHelp.sameAlliance = 1;
+  const world = worldInfo(
+    T0Sec + 3 * 3600,
+    30,
+    [
+      stealableEntry(301, { inOtherWorld: 1, sameAlliance: 0, serverId: 1316 }), // 跨服非盟友 → 偷
+      stealableEntry(302, { inOtherWorld: 1, sameAlliance: 1, serverId: 1316 }), // 异战区盟友 → 拦
+      stealableEntry(303, { inOtherWorld: 0, sameAlliance: 0, serverId: 4402 }), // 本服非盟友 → 偷
+      allyPack,
+      localPack,
+      offAllyHelp,
+      localHelp,
+    ],
+    { stealNum: 0, packNum: 0 },
+  );
+  const { env, calls, stop } = makeEnv({ world }, [{ type: 72, level: 0, star: 0 }]);
+  const engine = new StealEngine(env);
+  const sent = (cmd) => calls.filter((c) => c.cmd === cmd).map((c) => Number(c.payload.id._low));
+  mock.timers.enable({ apis: ['Date'], now: T0 });
+  try {
+    engine.start({ on: { push() {} } });
+    await waitUntil(
+      () => sent(7419).length >= 2 && sent(7420).length >= 1 && sent(7418).length >= 1,
+    );
+
+    assert.deepEqual(
+      sent(7419).sort((a, b) => a - b),
+      [301, 303],
+      '异战区非盟友照常偷取，异战区盟友被拦',
+    );
+    assert.deepEqual(sent(7420), [305], '封存线保留整段异战区拦截，只封本服盟友矿');
+    assert.deepEqual(sent(7418), [307], '帮助线保留整段异战区拦截，只帮本服盟友矿');
+  } finally {
+    stop();
+    mock.timers.reset();
+    cleanup();
+  }
+});
+
+test('空窗容忍：soon 在 90min 内等收获，最早完成超出容忍窗才花预算换现货', async () => {
+  // 竞品B 的「2h 干等就换池」思路收敛为 WORLD_REFRESH_BORED_MS=90min：
+  //   池内规则矿都还要更久才完成时不再傻等，花一次刷新赌下一个池；窗内则照旧等收获。
+  const T0 = new Date(2026, 11, 4, 10, 0, 0, 0).getTime(); // 本地 10:00
+  const T0Sec = Math.round(T0 / 1000);
+  const END = T0Sec + 3 * 3600; // 13:00 自动刷新（超出前后静默期）
+  // 首轮：唯一规则矿 2h 后才完成 → 最早完成点在 90min 容忍窗外 → 值得换矿
+  const worldRef = {
+    world: worldInfo(END, 30, [mineEntry(401, T0 + 7_200_000)], { stealNum: 2, packNum: 0 }),
+  };
+  const { env, calls, stop } = makeEnv(worldRef, [{ type: 72, level: 0, star: 0 }]);
+  const engine = new StealEngine(env);
+  const world7415 = () => calls.filter((c) => c.cmd === 7415);
+  const lastRefresh = () => world7415()[world7415().length - 1].payload.refresh;
+  mock.timers.enable({ apis: ['Date'], now: T0 });
+  try {
+    engine.start({ on: { push() {} } });
+    await waitUntil(() => world7415().length >= 1);
+    await settleRound(); // 首轮免费读池建立预算快照，soon=1 但最早完成在 2h 后
+
+    // 越过 60s 最小读间隔：空窗超容忍 → 花一次预算换现货
+    mock.timers.tick(61_000);
+    engine.kick();
+    await waitUntil(() => world7415().length >= 2);
+    await settleRound();
+    assert.equal(lastRefresh(), 1, 'soon 最早完成在 90min 容忍窗外 → 换矿，不干等');
+
+    // 换出的新池：规则矿 ~45min 后完成（窗内）→ 等收获
+    worldRef.world = worldInfo(END, 30, [mineEntry(402, T0 + 2_761_000)], {
+      stealNum: 2,
+      packNum: 0,
+    });
+    mock.timers.tick(300_000); // 距上次换矿不足 15min 硬间隔
+    engine.kick();
+    await waitUntil(() => world7415().length >= 3);
+    await settleRound();
+    assert.equal(lastRefresh(), 0, '换矿最小间隔未到：只免费读池');
+
+    mock.timers.tick(600_000); // 越过 15min 硬间隔，但 soon 仍在 90min 窗内
+    engine.kick();
+    await waitUntil(() => world7415().length >= 4);
+    await settleRound();
+    assert.equal(lastRefresh(), 0, 'soon 在 90min 容忍窗内 → 等收获，硬间隔过了也不换');
+
+    stop();
+    assert.deepEqual(
+      world7415().map((c) => c.payload.refresh),
+      [0, 1, 0, 0],
+      '只有空窗超出容忍上限才花预算：窗内 soon 全程免费读池等收获',
     );
   } finally {
     stop();

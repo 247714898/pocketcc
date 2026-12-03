@@ -10,6 +10,7 @@
  * 面板状态：panelStatus() 只读快照（偷/封日额），经 env.pokePanel 推 UI_REFRESH 就地重算。
  */
 import { CODE_NOT_SENT, todayStr } from '../../../core/util.js';
+import { netApi } from '../../../core/net.js';
 import { createLog } from '../../../core/log.js';
 import { createDrain } from '../../../core/drain.js';
 import { gameData } from '../../../core/game-api.js';
@@ -56,6 +57,8 @@ const WORLD_HOURS_END = 20; // 每日刷新须在 20:00 前用完
 const WORLD_REFRESH_QUIET_MS = 30 * 60e3; // 自动刷新时刻前后静默期：前=马上免费整批换，后=新池全是
 //   采集中的矿（换也白换），前后各此时间内不花预算
 const WORLD_REFRESH_MIN_GAP_MS = 15 * 60e3; // 两次主动换矿的最小间隔：池子连续无收益时也防预算瞬烧
+const WORLD_REFRESH_BORED_MS = 90 * 60e3; // 等收获的空窗容忍上限：规则矿最早也要更久才完成 → 不再干等，花一次
+//   刷新换现货（把每日 ≈30 次刷新当加速器：等 90min 拿不到的收益，宁可赌下一个池）
 const WORLD_CHECK_MAX_MS = 300_000; // 无待办事件时，检测最迟每 5min 一次（兜底捕捉矿池变化）
 const WORLD_TARGET_JITTER_MS = 15_000; // 矿就绪时刻后延迟一点再检测，避免边界未刷新
 const WORLD_READ_MIN_GAP_MS = 60_000; // 世界池最小读取间隔
@@ -90,7 +93,8 @@ export class StealEngine {
   #worldSegStartTs = 0; // 当前段开始时刻（读到新 endTime 时记录，供自动刷新后静默期）
   #lastRefreshTs = 0; // 上次实际换矿时刻（最小间隔硬闸）
   #lastWorldHadCand = false; // 上轮读池是否有规则匹配的可偷/可封候选（有=不值得换矿）
-  #lastWorldSoonNum = 0; // 上轮读池中规则匹配且将在本段内完成的矿数（等收获则不换矿）
+  #lastWorldSoonNum = 0; // 上轮读池中规则匹配且将在本段内完成的矿数（最早完成在容忍窗内才等收获）
+  #lastWorldSoonEarliestTs = 0; // 上述 soon 矿的最早完成时刻（0=无；空窗容忍判定的基准）
   #stealDoneNum = 0;
   #stealMaxNum = 0;
   #packDoneNum = 0;
@@ -107,6 +111,7 @@ export class StealEngine {
   #stealBlockedLoadAt = 0; // 本笔读盘发起时刻（超 RETRY_MS 未 settle 则视为丢回执、重开）
   #stealBlockedFirstLoadAt = 0; // 首次发起读盘的时刻（fail-open 宽限计时起点）
   #stealGateWait = false; // 本轮因拉黑集未读回而暂不出偷取任务→下轮用短间隔快速重试
+  #writeWatch = []; // 全端 7419/7420 写请求订阅的退订函数（含游戏本体手动操作，供当日拉黑同步）
   #drain;
 
   /** @param {import('./mining.js').MineEngineEnv} env 共享运行环境 */
@@ -130,6 +135,7 @@ export class StealEngine {
     this.#reset();
     log.info('steal-pack started.');
     this.#loadStealBlocked(); // 异步读回当日已处理矿拉黑（读回前用内存集照常运行，短窗口可接受）
+    this.#watchWriteReqs(); // 订阅全端偷/封写请求：手动操作过的矿当日不再重试
     this.#triggerScan();
   }
 
@@ -160,6 +166,7 @@ export class StealEngine {
     this.#lastRefreshTs = 0;
     this.#lastWorldHadCand = false;
     this.#lastWorldSoonNum = 0;
+    this.#lastWorldSoonEarliestTs = 0;
     this.#stealDoneNum = 0;
     this.#stealMaxNum = 0;
     this.#packDoneNum = 0;
@@ -278,10 +285,11 @@ export class StealEngine {
     return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, 0, 0, 0).getTime();
   }
   // 下次换矿时刻：由「自动刷新倒计时 + 池子收益状态」决定，取代原冷热加权定时铺开。
-  //   预算的意义 = 本段池子里已无可收获/将收获的矿时，花一次找有收益的池子。
+  //   预算的意义 = 本段池子里已无可收获或近期将收获的矿时，花一次找有收益的池子。
   //   不刷（Infinity）的情形：双满 / 无预算 / 过 20:00 / 段边界未知（endTime 过期或被自动刷新追平，
   //   刚免费换过池）/ 自动刷新前后静默期（前=马上免费换，后=新池全在采集中）/ 池子有可偷可封候选 /
-  //   池子有本段内将完成的矿（等收获）。否则尽快刷，两次刷新硬间隔 WORLD_REFRESH_MIN_GAP_MS。
+  //   池内规则矿的最早完成时刻在 WORLD_REFRESH_BORED_MS 容忍窗内（等得还算快，等收获）。
+  //   否则尽快刷，两次刷新硬间隔 WORLD_REFRESH_MIN_GAP_MS。
   #planWorldRefresh(now) {
     var end = this.#todayHourTs(now, WORLD_HOURS_END);
     if (
@@ -292,7 +300,11 @@ export class StealEngine {
       this.#worldEndTs - now < WORLD_REFRESH_QUIET_MS ||
       now - this.#worldSegStartTs < WORLD_REFRESH_QUIET_MS ||
       this.#lastWorldHadCand ||
-      this.#lastWorldSoonNum > 0
+      // 等收获只等「容忍窗内」的：规则矿最早完成时刻离现在 ≤ WORLD_REFRESH_BORED_MS 才值得等；
+      //   更久就花一次刷新换现货（30 次预算当加速器，不干等 2h 后的期货）。
+      (this.#lastWorldSoonNum > 0 &&
+        this.#lastWorldSoonEarliestTs > 0 &&
+        this.#lastWorldSoonEarliestTs - now <= WORLD_REFRESH_BORED_MS)
     ) {
       this.#nextWorldRefreshAt = Infinity;
       return;
@@ -499,6 +511,43 @@ export class StealEngine {
   }
 
   // ─────────── 任务生成 ───────────
+  /**
+   * 订阅全端 7419/7420 写请求（含游戏本体手动操作）：请求真上线的矿即当日拉黑，
+   *   避免引擎不知道手动偷/封过而降重试，被服务器拒（mine_cave100/mine_cave72）并触发游戏 toast。
+   *   口径同 #execSteal：发过即当日不再碰；未上线（门禁/在途挡下）不派发、不拉黑。
+   * @returns {void}
+   */
+  #watchWriteReqs() {
+    if (this.#writeWatch.length || !netApi || typeof netApi.onReq !== 'function') return;
+    var self = this;
+    this.#writeWatch = [
+      netApi.onReq(CMD_STEAL, function (ev) {
+        self.#markTouched(CMD_STEAL, ev && ev.data);
+      }),
+      netApi.onReq(CMD_HELP_PACK, function (ev) {
+        self.#markTouched(CMD_HELP_PACK, ev && ev.data);
+      }),
+    ];
+  }
+
+  /**
+   * 把一笔已上线的偷/封请求目标记入对应拉黑集（引擎自己发的重复 add 幂等）。
+   * @param {number} cmd 7419=偷、7420=封
+   * @param {{id:*,uid:*}} d 请求载荷
+   * @returns {void}
+   */
+  #markTouched(cmd, d) {
+    if (!d || d.id == null || d.uid == null) return;
+    var key = idKey(d.id) + '|' + d.uid;
+    if (cmd === CMD_STEAL) {
+      if (this.#stealBlockedToday.has(key)) return;
+      this.#stealBlockedToday.add(key);
+      this.#persistStealBlocked();
+    } else {
+      this.#packBlockedToday.add(key);
+    }
+  }
+
   #minePerStealCap() {
     var row = gameData.mineInteraction(3);
     var v = row ? Number(row.help_accept) : 0;
@@ -512,11 +561,13 @@ export class StealEngine {
     var stealDone = Number(world.stealNum) || 0;
     var perMineCap = this.#minePerStealCap();
     // 本轮收益快照（供 #planWorldRefresh 判断池子是否值得保留）：
-    //   hadCand = 规则匹配且实际入队的偷/封候选；soonNum = 规则匹配且将在本段内完成的矿数（等收获）。
+    //   hadCand = 规则匹配且实际入队的偷/封候选；soonNum/soonEarliest = 规则匹配且将在本段内
+    //   完成的矿数及其最早完成时刻（容忍窗内才等收获）。
     var snapNow = Date.now();
     var snapEnd = this.#worldEndTs;
     this.#lastWorldHadCand = false;
     this.#lastWorldSoonNum = 0;
+    this.#lastWorldSoonEarliestTs = 0;
     var stealLine = [];
     var packLine = [];
     var helpLine = [];
@@ -530,18 +581,26 @@ export class StealEngine {
       var eStealNum = Number(e.stealNum) || 0;
       // 单矿已被偷次数：表可用时直接过滤已偷满的矿；表取不到(Infinity)时保留候选，靠下面的排序让空矿沉底被名额截断
       var notFull = eStealNum < perMineCap;
-      // 异战区闸门：inOtherWorld=1 是服务器镜像的「矿主与我不同战区」标志（与 mine_cave105「您与该盟友不在相同战区」拒绝同源，
-      //   口径同游戏 MineCaveHomeMineDetailPanel.onBtnClickGotoOther 的 inOtherWorld 分支）。偷/封/帮都打向该矿主，异战区必被
-      //   服务器 s=3 拒 → 游戏 NetMgr.onMessage(3==s) 无条件弹 toast（扩展把拒绝吞进 Ret 拦不住）→ 这里直接不出任务。
+      // 异战区闸门按动作分口径：inOtherWorld=1 是服务器镜像的「矿主与我不同战区」标志。
+      //   · 封存/帮助打向盟友矿（sameAlliance=1）：异战区盟友必被 mine_cave105「您与该盟友不在相同战区」
+      //     s=3 拒 → 游戏 NetMgr.onMessage(3==s) 无条件弹 toast（扩展吞 Ret 拦不住）→ 整段拦截；
+      //   · 偷取打向其他盟的矿（canSteal=1 即非盟友目标）：12-04 手动样本实证 inOtherWorld=1 且
+      //     sameAlliance=0 的雷神矿 7419 偷取成功、stealNum 正常递增 → 只拦「异战区盟友」。
       //   零额外发包：读的就是本轮 7415 应答 infos[] 自带字段。
       var offZone = Number(e.inOtherWorld) === 1;
+      var offAlly = offZone && Number(e.sameAlliance) === 1;
       // 段边界未知（过期）时任何未来完成都算「还在等」，避免拿旧边界误判全段无望
-      if (!offZone && specOk) {
+      if (!offAlly && specOk) {
         var snapGe = int64ToNum(si.gatherEndTime);
-        if (snapGe > snapNow && (snapEnd <= snapNow || snapGe < snapEnd)) this.#lastWorldSoonNum++;
+        if (snapGe > snapNow && (snapEnd <= snapNow || snapGe < snapEnd)) {
+          this.#lastWorldSoonNum++;
+          if (!this.#lastWorldSoonEarliestTs || snapGe < this.#lastWorldSoonEarliestTs) {
+            this.#lastWorldSoonEarliestTs = snapGe;
+          }
+        }
       }
       if (
-        !offZone &&
+        !offAlly &&
         specOk &&
         Number(si.canSteal) === 1 &&
         notFull &&
@@ -635,8 +694,8 @@ export class StealEngine {
     if (ret.ok) {
       log.info('steal ok. id=%s', idKey(task.id));
     }
-    // 被拒多为良性（今日已偷/被偷满→mine_cave72；跨战区盟友→mine_cave105）。不透传真实文案键则两者在日志里同形、无法归因，
-    //   故带上 ret.reason（PBV2 header.d，net 在 s≠0 时写入）供 dashcam 单轨区分。异战区已被上面闸门滤掉，这里不应再频繁命中。
+    // 被拒多为良性（今日已偷/被偷满→mine_cave72）。不透传真实文案键则各类拒绝在日志里同形、无法归因，
+    //   故带上 ret.reason（PBV2 header.d，net 在 s≠0 时写入）供 dashcam 单轨区分。异战区盟友矿已被上面闸门滤掉。
     else {
       log.debug(
         'steal rejected code=%d reason=%s. id=%s',
