@@ -49,7 +49,7 @@ import { gameData } from '../../../core/game-api.js';
 import { coinDomain } from './api.js';
 import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
-import { createDailyLedger, dailyText } from '../../../core/daily-stats.js';
+import { createDailyLedger } from '../../../core/daily-stats.js';
 
 import { CMD_GET_ORDER, CMD_MONEY_TREE_INFO, CMD_MONEY_TREE_CLICK } from './constants.js';
 
@@ -377,8 +377,9 @@ function run(ctx) {
 
 /**
  * 向 reactor 注册本功能说明书：地图限定 base/world（Home/NWorldMap）；不行军不参战故不设战斗门控；
- * 日常任务形态——面板出启用开关 + 两行只读当日进度（提现次数 / 每日免费立即收取次数；门槛比例/4h 提现窗
- * 均为内置口径，不花钻石故不暴露付费档）。
+ * 日常任务形态——面板出启用开关 + 一行只读当日进度（提现次数 / 每日免费立即收取次数合并展示：
+ * 「基础设置」组的 inlineStatus 只内联首个 text 字段，故两个口径必须合在同一行，否则免费档不可见；
+ * 门槛比例/4h 提现窗均为内置口径，不花钻石故不暴露付费档）。
  */
 reactor.register({
   id: 'autoCoinCollect',
@@ -395,15 +396,13 @@ reactor.register({
       type: 'text',
       label: '今日',
       get: function () {
-        return coinLedger.loaded() ? dailyText(coinLedger.get('coin')) : '—';
-      },
-    },
-    {
-      key: '_freeInfo',
-      type: 'text',
-      label: '今日免费',
-      get: function () {
-        return coinLedger.loaded() ? dailyText(coinLedger.get('free')) : '—';
+        if (!coinLedger.loaded()) return '—';
+        var free = coinLedger.get('free');
+        var freeMax = coinDomain.freeMax();
+        // 免费档上限读不到（符号漂移）时不给分母，只报已领次数（不谎报 0/0）
+        var freeTxt =
+          freeMax >= 0 ? '免费 ' + Math.min(free, freeMax) + '/' + freeMax : '免费 ' + free + ' 次';
+        return '提现 ' + coinLedger.get('coin') + ' 次 · ' + freeTxt;
       },
     },
   ],

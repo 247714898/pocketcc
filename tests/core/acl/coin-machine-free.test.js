@@ -136,3 +136,20 @@ test('源码闸：免费档在 102 之前执行，且 freePass 的 1802 前有 f
     '免费上限不可信时必须 fail-closed，1802 发送只能在闸门之后',
   );
 });
+
+test('源码闸：免费口径合并在首个 text 字段（基础设置组 inlineStatus 只内联首个 text，拆两行会不可见）', () => {
+  const src = readFileSync(
+    path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../extension/src/feats/player/auto-coin-collect/index.js',
+    ),
+    'utf8',
+  );
+  const fieldsAt = src.indexOf('fields: [');
+  assert.ok(fieldsAt >= 0, 'fields 声明缺失');
+  const tail = src.slice(fieldsAt);
+  const textCount = (tail.match(/type: 'text'/g) || []).length;
+  assert.equal(textCount, 1, '只允许一个 text 字段：组内子项只渲染首个 text 字段');
+  assert.ok(tail.includes("免费 '"), 'inline 文案必须包含免费档进度');
+  assert.ok(tail.includes("提现 '"), 'inline 文案必须保留 102 提现次数');
+});
