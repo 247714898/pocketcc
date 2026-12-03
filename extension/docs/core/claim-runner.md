@@ -39,6 +39,8 @@ super-value-gift 曾自建 6 个退避/拉黑函数（`claimCooldown/suppressCla
 | code=-1 | transient | 不退避 | 未发出/在途，下一轮自然重试 |
 | 本地退避中 | suppressed | 不发包 | `isSuppressed` 先行短路 |
 
+活动级终态抑制归调用方：`ret.reason` 是服务器返回的原始文案键（V1 取信封 `d`，PB 取 `header.d`，net 层归一），feat 可按精确文案键把「重试必败」的确定性终态升级为活动级长抑制（先例：super-value-gift 对 3140 的 `activity_30003_37`＝「本联盟活动已完成」抑制到下一游戏日），不走 15min 退避反复重试；runner 不内置任何业务文案。
+
 ### 2.3 被否决的方案
 
 - **runner 内置确认闭环**：确认协议（3103 vs 推送）与「算不算推进」因活动而异，内置会变成万能流程引擎。否决，确认留在 feat。
@@ -147,3 +149,4 @@ claim(item) ──> isSuppressed? ──yes──> suppressed（不发包）
 ## 8. 变更记录
 
 - 2026-11-28：首版。收口 super-value-gift 自建退避与 city-award 受理确认节奏；`reset()` 支撑 activate 复位与测试隔离。
+- 2026-12-03：明确 `ret.reason` 为服务器原始文案键（V1 信封 d / PB header.d）；活动级终态抑制由调用方按精确键判定（super-value-gift 3140 先例）。
