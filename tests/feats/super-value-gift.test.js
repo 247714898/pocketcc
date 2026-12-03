@@ -1235,6 +1235,7 @@ test('联盟 BP 仅对完成任务发 3140，重查确认后不重复', async ()
   assert.equal(await runRound(), 1000);
   assert.deepEqual(sent, [
     { cmd: 841, data: {}, protocol: 'send', gate: false },
+    { cmd: 3103, data: { id: '201' }, protocol: 'send', gate: false },
     {
       cmd: 3140,
       data: { activityId: '201', targetIds: ['9007199254740993', 7, 't2'] },
@@ -1276,7 +1277,7 @@ test('1777 后按 3103 新快照领取联盟 BP 新完成任务', async () => {
   assert.equal(await runRound(), 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 1777, 3103, 3140, 3103],
+    [841, 1777, 3103, 3103, 3140, 3103],
   );
   assert.deepEqual(sent.find((item) => item.cmd === 3140).data, {
     activityId: '201',
@@ -1326,6 +1327,85 @@ test('1777 等待期间退盟后不继续发送联盟 BP 领取', async () => {
   );
 });
 
+test('3140 领取前 3103 复核失败时本轮不发写请求', async () => {
+  activities = [
+    activity('201', {
+      showUiType: 'ActivityAllianceBP',
+      task: [{ id: 't1', state: 1 }],
+    }),
+  ];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 3103) return ret(null, 500);
+    return ret({});
+  };
+  assert.equal(await runRound(), 20 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103],
+  );
+});
+
+test('3140 领取前 3103 显示任务已领时不再发送', async () => {
+  const a = activity('201', {
+    showUiType: 'ActivityAllianceBP',
+    task: [{ id: 't1', state: 1 }],
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: [structuredClone(a)] });
+    if (cmd === 3103) {
+      const fresh = structuredClone(a);
+      fresh.task = [{ id: 't1', state: 2 }];
+      return ret(fresh);
+    }
+    return ret({});
+  };
+  assert.equal(await runRound(), 30 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103],
+  );
+});
+
+test('3140 终态拒绝（本联盟活动已完成）抑制到下一游戏日', async () => {
+  const a = activity('201', {
+    showUiType: 'ActivityAllianceBP',
+    task: [{ id: 't1', state: 1 }],
+    endtime: NOW + 7 * 86400,
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: [structuredClone(a)] });
+    if (cmd === 3103) return ret(structuredClone(a));
+    if (cmd === 3140) return { ok: false, code: 3, data: null, reason: 'activity_30003_37' };
+    return ret({});
+  };
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 3140],
+  );
+
+  // 15 分钟业务退避早已失效，但终态抑制仍在：不再查 3103、不再发 3140。
+  sent = [];
+  now += 16 * 60;
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+
+  // 跨过游戏日 0 点后解禁，重新领前复核并重试一次。
+  sent = [];
+  now = NOW + 86400;
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 3140],
+  );
+});
+
 test('3140 CODE_NOT_SENT 不重查、不伪标完成', async () => {
   activities = [
     activity('201', {
@@ -1333,12 +1413,16 @@ test('3140 CODE_NOT_SENT 不重查、不伪标完成', async () => {
       task: [{ id: 't1', state: 1 }],
     }),
   ];
-  respond = (cmd) =>
-    cmd === 841 ? ret({ alist: activities }) : cmd === 3140 ? ret(null, CODE_NOT_SENT) : ret({});
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: activities });
+    if (cmd === 3140) return ret(null, CODE_NOT_SENT);
+    if (cmd === 3103) return ret(structuredClone(activities[0]));
+    return ret({});
+  };
   assert.equal(await runRound(), 20 * 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 3140],
+    [841, 3103, 3140],
   );
 });
 
@@ -1415,7 +1499,7 @@ test('明确不在联盟时不请求联盟 BP 奖励，未知状态仍允许请�
   assert.equal(await runRound(), 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 3140, 3103],
+    [841, 3103, 3140, 3103],
   );
 });
 

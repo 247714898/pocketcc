@@ -24,6 +24,10 @@
  * 可领判据本身就按 showUiType/分支白名单收敛在 model.js，订阅侧不做二次过滤）。
  * 领取：全部走 core/claim-runner（在途闸门/业务拒绝 15 分钟/无进展 20s–5min 指数退避）；
  * 本文件只提供可领判据（model.js）、协议载荷与阶段顺序。
+ * 联盟 BP（3140）额外纪律：发写请求前用 3103 单活动复核最新任务态（841 周期快照可能滞后，
+ * 终态活动的 task.state 可能长期停在 1）；被拒文案键命中 ALLIANCE_BP_TERMINAL_REASONS
+ * （activity_30003_37「本联盟活动已完成」，dashcam-rec-20261203T204803 实证）时按活动级
+ * 终态抑制到下一游戏日，不再走 15 分钟业务退避反复重试。
  *
  * 闭环与防重：hub 快照 → 按 model.js 判据领取 → hub.refresh(aid, {force:true}) 权威确认。
  * 通用任务逐个领取并在每次重查后继续权威剩余任务；聚合/专用奖励每类每轮最多尝试一次，
@@ -39,6 +43,7 @@ import { activityHub } from '../../../core/activity-hub.js';
 import { createClaimRunner } from '../../../core/claim-runner.js';
 import { bus, EVT } from '../../../core/bus.js';
 import {
+  ALLIANCE_BP_TERMINAL_REASONS,
   CMD_GET_ACTIVITY_REWARD,
   CMD_GET_ALL_SCORE_REWARD,
   CMD_GET_ALL_TASK_REWARD,
@@ -103,6 +108,8 @@ var idleStreak = 0;
 var scanTierMs = SCAN_TICK_MS;
 /** @type {string} 上次 UI_REFRESH 时的面板状态签名（去抖：状态未变不重复通知） */
 var lastUiState = '';
+/** @type {Map<string,number>} 联盟 BP 终态抑制表：aid → 解禁服务器秒（下一个游戏日 0 点） */
+var terminalUntil = new Map();
 
 /**
  * 领取退避键；活动 ID 始终按字符串拼接，避免 Int64 精度碰撞。
@@ -222,6 +229,46 @@ function pruneClaimCooldowns(open, inAlliance) {
     }
     return pending > 0;
   });
+}
+
+/**
+ * 该活动是否处于联盟 BP「本联盟活动已完成」终态抑制中；到下一个游戏日自动解禁。
+ * @param {string|number} aid 活动 ID
+ * @param {number} nowSec 当前服务器秒
+ * @returns {boolean}
+ */
+function isTerminalBlocked(aid, nowSec) {
+  const key = String(aid);
+  const until = terminalUntil.get(key);
+  if (until == null) return false;
+  if (nowSec < until) return true;
+  terminalUntil.delete(key);
+  return false;
+}
+
+/**
+ * 标记联盟 BP 活动为终态：抑制到下一个游戏日 0 点（联盟 BP 任务每日重置，次日重新尝试）。
+ * @param {string|number} aid 活动 ID
+ * @param {number} nowSec 当前服务器秒
+ * @param {string} reason 服务器拒绝文案键
+ */
+function markTerminal(aid, nowSec, reason) {
+  const until = gameData.nextDailyResetTs(nowSec) || nowSec + 86400;
+  terminalUntil.set(String(aid), until);
+  log.info('cmd 3140 terminal. activityId=%s;reason=%s;resumeAt=%d', aid, reason, until);
+}
+
+/**
+ * 清理终态抑制表：活动已不在开放列表（结束/换活动）即移除。
+ * @param {object[]} open 当前开放活动
+ */
+function pruneTerminal(open) {
+  if (!terminalUntil.size) return;
+  const ids = new Set();
+  for (const activity of open) ids.add(String(activity && activity.id));
+  for (const aid of terminalUntil.keys()) {
+    if (!ids.has(aid)) terminalUntil.delete(aid);
+  }
 }
 
 /** @returns {boolean} 当前 reactor 功能是否存活 */
@@ -363,9 +410,46 @@ async function processActivity(activity, signal) {
     else log.debug('activity claim skipped: closed before next request. activityId=%s', aid);
     return result;
   }
-  const taskTargets = claimableAllianceTaskTargets(current, gameData.inAlliance());
+  let taskTargets = claimableAllianceTaskTargets(current, gameData.inAlliance());
   if (taskTargets.length) {
+    if (isTerminalBlocked(aid, actionNow)) {
+      log.debug('cmd 3140 skipped: alliance activity terminal. activityId=%s', aid);
+      return result;
+    }
     const item = { cmd: CMD_GET_ALL_TASK_REWARD, aid: aid, targetIds: taskTargets };
+    // 退避中的轮次先挡掉领前复核，避免白查一次 3103（runner.claim 内部同样会挡）。
+    if (runner.isSuppressed(item)) {
+      result.retry = true;
+      return result;
+    }
+    // 领前权威复核：841 周期快照可能滞后（空闲档 3min），且终态活动的 task.state 可能长期
+    // 停在 1；发写请求前用 3103 单活动刷新，按最新快照重新判定，避免对已领/已结束活动发 3140。
+    const pre = await activityHub.refreshEx(aid, { force: true });
+    if (!roundAlive(signal)) {
+      result.stop = true;
+      return result;
+    }
+    if (!pre.fresh) {
+      log.debug('cmd 3140 skipped: pre-claim 3103 unavailable. activityId=%s', aid);
+      result.retry = true;
+      return result;
+    }
+    current = pre.activity;
+    actionNow = gameData.serverTime();
+    if (!actionNow) {
+      result.stop = true;
+      return result;
+    }
+    if (!isActivityOpen(current, actionNow)) {
+      log.debug('cmd 3140 skipped: activity closed after pre-claim refresh. activityId=%s', aid);
+      return result;
+    }
+    taskTargets = claimableAllianceTaskTargets(current, gameData.inAlliance());
+    if (!taskTargets.length) {
+      log.debug('cmd 3140 skipped: no claimable tasks after pre-claim refresh. activityId=%s', aid);
+      return result;
+    }
+    item.targetIds = taskTargets;
     log.debug('cmd 3140 claimable tasks. activityId=%s;count=%d', aid, taskTargets.length);
     const ret = await runner.claim(Object.assign({}, item, { signal: signal }));
     if (!roundAlive(signal)) {
@@ -374,13 +458,18 @@ async function processActivity(activity, signal) {
     }
     if (ret.status === 'suppressed') {
       result.retry = true;
+    } else if (ret.status === 'rejected') {
+      const reason = ret.ret && ret.ret.reason ? String(ret.ret.reason) : '';
+      if (ALLIANCE_BP_TERMINAL_REASONS.has(reason)) {
+        markTerminal(aid, gameData.serverTime() || actionNow, reason);
+      } else {
+        runner.suppress(item);
+        result.retry = true;
+      }
+      return result;
     } else if (ret.status !== 'ok') {
       result.retry = true;
-      if (ret.status === 'rejected') {
-        runner.suppress(item);
-      } else {
-        result.stop = true;
-      }
+      result.stop = true;
       return result;
     } else {
       const after = await refreshActivity(aid);
@@ -622,7 +711,13 @@ async function cycleRun() {
     return isActivityOpen(activity, snapshotNow);
   });
   pruneClaimCooldowns(open, allianceState);
-  pendingCount = open.filter(function (activity) {
+  pruneTerminal(open);
+  // 终态活动不进待领统计与处理循环：其 task.state 可能长期停在 1，若不过滤会让 pendingCount
+  // 永不为 0、空闲退避永不生效，并每轮空转。
+  const claimableOpen = open.filter(function (activity) {
+    return !isTerminalBlocked(activity.id, snapshotNow);
+  });
+  pendingCount = claimableOpen.filter(function (activity) {
     return (
       claimableScoreTiers(activity, allianceState).length ||
       claimableAllianceTaskIds(activity, allianceState).length ||
@@ -644,7 +739,7 @@ async function cycleRun() {
   idleStreak = 0;
   applyScanTier(SCAN_TICK_MS);
   let stop = false;
-  for (const activity of open) {
+  for (const activity of claimableOpen) {
     if (!roundAlive(signal)) return 0;
     const itemAlliance = gameData.inAlliance();
     if (
@@ -728,7 +823,7 @@ function run(ctx) {
   idleStreak = 0;
   scanTierMs = SCAN_TICK_MS;
   lastUiState = '';
-  // 每次激活清空会话退避与节奏时间戳（重新开启不应被旧拉黑压制）
+  // 每次激活清空会话退避、终态抑制与节奏时间戳（重新开启不应被旧拉黑压制）
   if (runner) runner.reset();
   if (detachHub) detachHub();
   if (unwatchHub) unwatchHub();
@@ -796,5 +891,6 @@ export function resetForTest() {
   idleStreak = 0;
   scanTierMs = SCAN_TICK_MS;
   lastUiState = '';
+  terminalUntil.clear();
   if (runner) runner.reset();
 }
