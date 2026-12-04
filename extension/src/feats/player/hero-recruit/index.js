@@ -11,23 +11,25 @@
  *     → 应答 {rewards:[…]}；录制里 extractId=4(技能)/2(高级)/1(普通) 各领一次全部成功。
  *   池号 extractId：普通=1、高级=2、技能研究=4（doRecruit 第一参，即 EXTRACT 表主键）。
  *
- * 可领判据（逐字复刻游戏 HeroController.doRecruit 的 r=免费可用 分支，num=1 口径）：
- *   普通(1/200)：hero1FreeTodayNum>0 && hero1FreeEndTime<ServerTime；
- *   高级(2)：hero2FreeEndTime<ServerTime（该字段是 epoch 秒：未过点=未来时刻→判负，过点=过去时刻→可领）；
- *   技能(4)：DATACONFIG["20009"].value - heroSkillFreeTodayNum>0 && heroSkillFreeEndTime<ServerTime。
- *   客户端把应答字段直接读进比较位（`_heroSkillFreeEndTime=getProperty(e,'heroSkillFreeEndTime',0)`，无 ×1000），
- *   故本 feat 也以应答原值同 ServerTime（服务器秒）比较；hero1/技能 的 EndTime 实为「剩余秒」常量级小值，
- *   真实闸门分别是 hero1FreeTodayNum 与 (上限-已用)，与游戏一致。
+ * 可领判据（逐字复刻游戏 HeroController.doRecruit / isHaveFreeTimes 的「免费可用」分支，num=1 口径）：
+ *   普通(1)：hero1FreeTodayNum>0 && hero1FreeEndTime<ServerTime（当日剩余免费次数>0 且冷却到点）；
+ *   高级(2)：hero2FreeEndTime<ServerTime（每日免费档，到点即领；无次数列，靠冷却 epoch 自然限次）；
+ *   技能(4)：DATACONFIG["20009"] - heroSkillFreeTodayNum>0 && heroSkillFreeEndTime<ServerTime（今日已用<上限 且冷却到点）。
+ *   ★ 三池的 *FreeEndTime 都是「下次可领」的 epoch 服务器秒（bundle 倒计时实证 `var t=e-ServerTime`，t>0 才显倒计时），
+ *     领一次后服务器把它推到未来：普通间隔约 5 分钟、高级/技能按各自冷却。客户端直接读进比较位（无 ×1000），
+ *     本 feat 也以应答原值同 ServerTime（服务器秒）比较；hero1FreeTodayNum 为剩余次数、heroSkillFreeTodayNum 为已用次数。
  *
  * 「关闭领取界面」：本 feat 经 pocketcc.net 直发，target=null、不带游戏 per-request 回调，
  *   游戏不会打开招募面板 / 结果弹窗（弹窗由打开面板那次请求的回调触发，我们没走那条路），
  *   因此无需额外关窗；这是最干净的合规路径（只读 + 发包，不 OpenUI、不改写游戏本地数据）。
  *
  * 调度（A 族 createCycle，全本地可重放读 + 每拍先查 861 再领）：
- *   - 每轮先 861 现读权威免费态（服务端为准，手动领/日切回写都自然反映），据此排空；
- *   - 本轮领到东西 → CLAIM_GAP_MS 短间隔续领（普通当日可达 5 次，逐拍排空）；
- *   - 无可领 → 睡到「高级冷却到点」与「本地日界」较早者（普通/技能靠日切重置，高级靠冷却）；
- *   - 861 读不到（数据未就绪 / 被拒）→ IDLE 巡检；连续被拒 3 次 → 退 IDLE×2。
+ *   - 每轮先 861 现读权威免费态（服务端为准，手动领/冷却回写都自然反映），据此排空；
+ *   - 本轮领到东西 → CLAIM_GAP_MS 短间隔再现读（普通当日 5 次、逐 5 分钟冷却排空到额度耗尽）；
+ *   - 无可领 → idleDelay 取「各池冷却到点 nextReadyMs」「本地日界」较早者：普通 5 分钟到点即领、
+ *     高级/技能到点或日切领；某池仍有额度却读不到未来冷却点（缺读/漂移）→ IDLE 巡检兜底，绝不睡成整天空转。
+ *   - 面板刷新：每轮现读 861 后即 pokePanel（含冷却态），领取成功再即时现读一次刷新，
+ *     使状态行当场从「剩 N·可领」翻成「剩 N-1·冷却 M 分」，不因「无可领的轮次」停在领前旧快照。
  *   不行军不参战，offInCombat:false（领免费是商店侧动作，战斗语义无需下线）。
  *
  * 已知边界：技能研究每日上限取 DATACONFIG["20009"]；若该配置缺读（cap=0）则技能池判「不可判定」不自动领
@@ -58,8 +60,8 @@ const CLAIM_GAP_MS = 1000 * 5;
 /** @type {number} 数据未就绪 / 无可领兜底时的巡检间隔（毫秒） */
 const IDLE_TICK_MS = 1000 * 60 * 15;
 
-/** @type {number} 高级冷却到点后额外缓冲（毫秒），避开服务器结算时序 */
-const ADV_BUFFER_MS = 1000 * 20;
+/** @type {number} 冷却到点后额外缓冲（毫秒），避开服务器结算时序（普通/高级/技能共用） */
+const COOLDOWN_BUFFER_MS = 1000 * 20;
 
 /** @type {number} 日切唤醒缓冲（毫秒），对齐矿洞/每日补给的日界留白口径 */
 const DAY_ROLL_BUFFER_MS = 1000 * 60 * 5;
@@ -76,8 +78,11 @@ var ctxRef = null;
 /** @type {{normal:boolean,advanced:boolean,skill:boolean}} 运行态模块配置（configure 灌入 toModuleCfg 产物） */
 var mcfg = { normal: true, advanced: true, skill: true };
 
-/** @type {number} 连续被服务器拒绝次数，达阈值后退巡检；任一成功即清零 */
-var rejectStreak = 0;
+/** @type {Object<number,number>} 各池连续被服务器拒绝次数（key=extractId），仅用于日志降噪；任一成功即清该池计数 */
+var rejectByPool = {};
+
+/** @type {number} 单池连拒超过此数后，被拒日志降为 debug（不再 info 刷屏；排程不靠它，冷却 epoch 已精确唤醒） */
+const REJECT_LOG_ESCALATE = 3;
 
 /** @type {{day:string,n:number}} 本游戏日累计成功领取数（内存态，仅面板反馈，跨 reload 清零） */
 var claimed = { day: '', n: 0 };
@@ -192,19 +197,92 @@ function planPools(cfg, d, now, cap) {
 }
 
 /**
- * 高级池下一免费到点毫秒（冷却在未来才有值，否则 0/不可判定 → Infinity），纯读供排程与单测。
+ * 某池冷却到点毫秒（ready-at epoch 在未来才有值；已可领/缺字段 → 0），纯读供排程、状态行与单测。
+ * @param {number} epoch 该池 *FreeEndTime（服务器秒 epoch）
+ * @param {number} now 服务器秒
+ * @returns {number}
+ */
+function cooldownMs(epoch, now) {
+  var v = num(epoch);
+  if (v <= now) return 0;
+  return (v - now) * 1000 + COOLDOWN_BUFFER_MS;
+}
+
+/**
+ * 高级池下一免费到点毫秒（保留具名，供状态行/单测；语义=cooldownMs(hero2FreeEndTime)）。
  * @param {object} d 861 应答
  * @param {number} now 服务器秒
  * @returns {number}
  */
 function advancedCooldownMs(d, now) {
-  var v = num(d && d.hero2FreeEndTime);
-  if (v <= now) return 0; // 已可领（或不可判定交由领取分支）
-  return (v - now) * 1000 + ADV_BUFFER_MS;
+  return cooldownMs(d && d.hero2FreeEndTime, now);
 }
 
 /**
- * 睡到下一个本地日界 + 缓冲（普通/技能的日切重置点）；封顶 26h 防时钟异常超睡。
+ * 某池的 ready-at 原值（epoch 服务器秒）。
+ * @param {number} extractId 池号
+ * @param {object} d 861 应答
+ * @returns {number}
+ */
+function poolReadyAt(extractId, d) {
+  if (!d) return 0;
+  if (extractId === EXTRACT_NORMAL) return num(d.hero1FreeEndTime);
+  if (extractId === EXTRACT_ADVANCED) return num(d.hero2FreeEndTime);
+  if (extractId === EXTRACT_SKILL) return num(d.heroSkillFreeEndTime);
+  return 0;
+}
+
+/**
+ * 池可领判据 + 今日剩余额度（无副作用，供排程与状态行复用）。
+ * quota=剩余可领次数：普通=hero1FreeTodayNum、技能=cap-已用；高级无次数列记 1（每日免费档，到点即领）。
+ * @param {number} extractId 池号
+ * @param {{normal:boolean,advanced:boolean,skill:boolean}} cfg 模块配置
+ * @param {object} d 861 应答
+ * @param {number} now 服务器秒
+ * @param {number} cap 技能每日上限
+ * @returns {{ready:boolean, quota:number}}
+ */
+function poolGate(extractId, cfg, d, now, cap) {
+  if (!d || !cfg) return { ready: false, quota: 0 };
+  if (extractId === EXTRACT_NORMAL)
+    return {
+      ready: cfg.normal && normalReady(d, now),
+      quota: cfg.normal ? num(d.hero1FreeTodayNum) : 0,
+    };
+  if (extractId === EXTRACT_ADVANCED)
+    return { ready: cfg.advanced && advancedReady(d, now), quota: cfg.advanced ? 1 : 0 };
+  if (extractId === EXTRACT_SKILL) {
+    var quota = cfg.skill && cap > 0 ? cap - num(d.heroSkillFreeTodayNum) : 0;
+    return { ready: quota > 0 && skillReady(d, now, cap), quota: quota };
+  }
+  return { ready: false, quota: 0 };
+}
+
+/**
+ * 各「已开 + 今日仍有额度 + 当前不可领」池的下一个冷却到点毫秒最小值。
+ * 这是本功能的关键唤醒点：普通领一次后 hero1FreeEndTime 被推到 now+5min，必须据此精确唤醒（旧版只盯高级，故漏领）。
+ * 无未来冷却点可排返回 Infinity。
+ * @param {{normal:boolean,advanced:boolean,skill:boolean}} cfg 模块配置
+ * @param {object} d 861 应答
+ * @param {number} now 服务器秒
+ * @param {number} cap 技能每日上限
+ * @returns {number}
+ */
+function nextReadyMs(cfg, d, now, cap) {
+  if (!d) return Infinity;
+  var best = Infinity;
+  var ids = [EXTRACT_NORMAL, EXTRACT_ADVANCED, EXTRACT_SKILL];
+  for (var i = 0; i < ids.length; i++) {
+    var g = poolGate(ids[i], cfg, d, now, cap);
+    if (!(g.quota > 0 && !g.ready)) continue; // 未开 / 无额度 / 已可领（应在 planPools 领）→ 不贡献唤醒点
+    var ms = cooldownMs(poolReadyAt(ids[i], d), now);
+    if (ms > 0 && ms < best) best = ms;
+  }
+  return best;
+}
+
+/**
+ * 睡到下一个本地日界 + 缓冲（额度耗尽后的重置点）；封顶 26h 防时钟异常超睡。
  * @returns {number} 毫秒
  */
 function dayRollDelay() {
@@ -215,19 +293,34 @@ function dayRollDelay() {
 }
 
 /**
- * 无可领时的择时：取「高级冷却到点」「本地日界」较早者，封顶 WAIT_CAP_MS（纯本地读零发包）。
+ * 是否「已开池仍有今日额度，却读不到未来冷却点」（epoch 缺失/0/漂移）→ 须 IDLE 巡检兜底而非长睡。
+ * 高级不在此列：到点即领、无次数列，缺数据交由日界重读自然反映。
+ * @param {{normal:boolean,advanced:boolean,skill:boolean}} cfg 模块配置
+ * @param {object} d 861 应答
+ * @param {number} cap 技能每日上限
+ * @returns {boolean}
+ */
+function hasQuotaButNoEpoch(cfg, d, cap) {
+  if (!d) return false;
+  if (cfg.normal && num(d.hero1FreeTodayNum) > 0) return true;
+  if (cfg.skill && cap > 0 && num(d.heroSkillFreeTodayNum) < cap) return true;
+  return false;
+}
+
+/**
+ * 无可领时择时：优先精确睡到「各池冷却到点」较早者（普通 5 分钟到点即领），封顶 WAIT_CAP_MS；
+ * 读不到任何未来冷却点时，仍有额度的池退 IDLE 巡检，否则睡到日界等重置（纯本地读零发包）。
  * @param {{normal:boolean,advanced:boolean,skill:boolean}} cfg 模块配置
  * @param {object} d 861 应答
  * @param {number} now 服务器秒
+ * @param {number} cap 技能每日上限
  * @returns {number} 毫秒
  */
-function idleDelay(cfg, d, now) {
-  var cands = [dayRollDelay()];
-  if (cfg.advanced) {
-    var cd = advancedCooldownMs(d, now);
-    if (cd > 0) cands.push(cd);
-  }
-  return Math.min(Math.min.apply(null, cands), WAIT_CAP_MS);
+function idleDelay(cfg, d, now, cap) {
+  var nr = nextReadyMs(cfg, d, now, cap);
+  if (nr < Infinity) return Math.min(nr, WAIT_CAP_MS);
+  var probe = hasQuotaButNoEpoch(cfg, d, cap) ? IDLE_TICK_MS : dayRollDelay();
+  return Math.min(probe, WAIT_CAP_MS);
 }
 
 // ── 配置读 ────────────────────────────────────────────────────────────
@@ -299,18 +392,20 @@ async function cycleRun() {
   if (day !== claimed.day) {
     claimed.day = day;
     claimed.n = 0;
+    rejectByPool = {};
   }
   var cap = readSkillCap();
   var d = await fetchFreeInfo();
   if (!aliveFn()) return 0;
   if (!d) {
     lastInfo = null;
-    return rejectStreak >= 3 ? IDLE_TICK_MS * 2 : IDLE_TICK_MS;
+    return IDLE_TICK_MS; // 读不到权威免费态 → 定时巡检，下一拍再读 861（不靠发包重排程）
   }
   lastInfo = d;
+  pokePanel(); // 每轮现读后即把权威免费态（含各池冷却 epoch）刷进面板，避免「无领可排」的轮次里状态停在旧快照
 
   var pools = planPools(mcfg, d, now, cap);
-  if (!pools.length) return idleDelay(mcfg, d, now);
+  if (!pools.length) return idleDelay(mcfg, d, now, cap);
 
   var claimedAny = false;
   for (var i = 0; i < pools.length; i++) {
@@ -319,26 +414,31 @@ async function cycleRun() {
     if (!aliveFn()) return 0;
     if (r.claimed) {
       claimedAny = true;
-      rejectStreak = 0;
+      delete rejectByPool[p.extractId];
       claimed.n++;
       log.info('hero-recruit 领取 %s(extractId=%d) 成功，今日累计 %d。', p.label, p.extractId, claimed.n);
     } else {
-      rejectStreak++;
-      log.info(
-        'hero-recruit %s(extractId=%d) 免费被拒(streak #%d). code=%s;reason=%s',
-        p.label,
-        p.extractId,
-        rejectStreak,
-        r.code,
-        rejectText(r) || '-',
-      );
+      var rk = (rejectByPool[p.extractId] = (rejectByPool[p.extractId] || 0) + 1);
+      var rejectMsg =
+        'hero-recruit %s(extractId=%d) 免费被拒(本池连拒 #%d). code=%s;reason=%s';
+      if (rk >= REJECT_LOG_ESCALATE)
+        log.debug(rejectMsg, p.label, p.extractId, rk, r.code, rejectText(r) || '-');
+      else log.info(rejectMsg, p.label, p.extractId, rk, r.code, rejectText(r) || '-');
     }
   }
-  pokePanel();
-  // 领到 → 短间隔再现读排空（普通当日多次）；未领到（全被拒）→ 走冷却/日界兜底
-  if (claimedAny) return CLAIM_GAP_MS;
+
+  // 领取后即时刷新：再现读一次 861 取「领后权威态」（剩余次数已减、*FreeEndTime 已推到未来冷却点），
+  //   让状态行从「剩 N·可领」当场翻成「剩 N-1·冷却 M 分」，不必等下一拍。读不到（在飞/结算时序）保留旧快照，
+  //   由下方 CLAIM_GAP 续拍再读纠偏。
+  if (claimedAny) {
+    var fresh = await fetchFreeInfo();
+    if (!aliveFn()) return 0;
+    if (fresh) lastInfo = fresh;
+    pokePanel();
+    return CLAIM_GAP_MS;
+  }
   var now2 = gameData.serverTime();
-  return rejectStreak >= 3 ? IDLE_TICK_MS * 2 : idleDelay(mcfg, lastInfo || {}, now2);
+  return idleDelay(mcfg, lastInfo || {}, now2, cap);
 }
 
 const cycle = createCycle({ log: log, alive: aliveFn, run: cycleRun, fallback: IDLE_TICK_MS });
@@ -376,7 +476,7 @@ function configure(cfg) {
  */
 function run(ctx) {
   ctxRef = ctx;
-  rejectStreak = 0;
+  rejectByPool = {};
   lastInfo = null;
   log.info('started.');
   cycle.kick();
@@ -423,7 +523,12 @@ reactor.register({
       get: function () {
         if (!mcfg.normal) return '未开启';
         if (!lastInfo) return '待首轮 861 应答';
-        return '剩 ' + num(lastInfo.hero1FreeTodayNum);
+        var left = num(lastInfo.hero1FreeTodayNum);
+        if (left <= 0) return '今日已领完';
+        var cd = cooldownMs(lastInfo.hero1FreeEndTime, gameData.serverTime());
+        return cd > 0
+          ? '剩 ' + left + ' · 冷却 ' + Math.ceil(cd / 60000) + ' 分'
+          : '剩 ' + left + ' · 可领';
       },
     },
     {
@@ -449,8 +554,12 @@ reactor.register({
         if (!lastInfo) return '待首轮 861 应答';
         var cap = readSkillCap();
         if (cap <= 0) return '上限未知';
-        var left = cap - num(lastInfo.heroSkillFreeTodayNum);
-        return '剩 ' + Math.max(0, left) + '/' + cap;
+        var left = Math.max(0, cap - num(lastInfo.heroSkillFreeTodayNum));
+        if (left <= 0) return '今日已领完 0/' + cap;
+        var cd = cooldownMs(lastInfo.heroSkillFreeEndTime, gameData.serverTime());
+        return cd > 0
+          ? '剩 ' + left + '/' + cap + ' · 冷却 ' + Math.ceil(cd / 60000) + ' 分'
+          : '剩 ' + left + '/' + cap + ' · 可领';
       },
     },
   ],
@@ -461,7 +570,7 @@ reactor.register({
   pause: pause,
 });
 
-// 单测导出（仅供 tests/feats/hero-recruit.test.js 断言判据；运行期无消费方）
+// 单测导出（仅供 tests/feats/hero-recruit.test.js 断言判据/排程；运行期无消费方）
 export {
   normalize,
   recruitBody,
@@ -469,12 +578,16 @@ export {
   advancedReady,
   skillReady,
   planPools,
+  cooldownMs,
+  poolReadyAt,
   advancedCooldownMs,
+  poolGate,
+  nextReadyMs,
   idleDelay,
 };
 /** 单测专用：复位在飞态（等价 run() 的复位段，不 kick 循环） */
 export function resetForTest() {
-  rejectStreak = 0;
+  rejectByPool = {};
   claimed = { day: '', n: 0 };
   lastInfo = null;
 }
