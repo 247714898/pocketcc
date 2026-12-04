@@ -196,6 +196,36 @@ export default [
     ],
   },
   {
+    cmd: 861,
+    dir: 'C2S',
+    note: '英雄招募免费态权威读（HERO_GET_DATA，V1 send）',
+    src: '',
+    fields:
+      'req {}（V1 send）→ resp d.{hero1FreeTodayNum,hero1FreeEndTime,hero2FreeEndTime,heroSkillFreeTodayNum,heroSkillFreeEndTime,…}（扁平对象，无 header）',
+    usages: [
+      {
+        name: 'CMD_HERO_GET_DATA',
+        feat: 'hero-recruit',
+        file: 'feats/player/hero-recruit/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 862,
+    dir: 'C2S',
+    note: '英雄招募免费单抽（HERO_RECRUIT，V1 send）',
+    src: '',
+    fields:
+      'req {extractId,num:1,useDiamond:false,isFree:true,useHaveNum:false}（extractId 1=普通/2=高级/4=技能研究）→ resp d.{rewards:[…]}',
+    usages: [
+      {
+        name: 'CMD_HERO_RECRUIT',
+        feat: 'hero-recruit',
+        file: 'feats/player/hero-recruit/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 897,
     dir: null,
     note: '',
