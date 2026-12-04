@@ -676,6 +676,50 @@ export const PANEL_CSS = `
     .pc-tdel{flex:0 0 auto;width:22px;height:24px;padding:0;border:none;background:transparent;
       color:#ff9c9c;font:inherit;font-size:var(--pc-fs-l3);line-height:24px;cursor:pointer;text-align:center;}
     @media (hover:hover){.pc-tdel:hover{color:#ff6b6b;}}
+    /* 扫描时段字段（type:'scansched'，卡车争夺：默认/全天固定/自定义三策略）。
+       时段行单行：[起 ~ 止 ▶ 间隔 秒 ×]；time 输入等分剩余宽度、间隔定宽，窄屏隐藏日历按钮（仍可键盘/点击输入）。
+       与下田时段的区别：多一列间隔与 ▶ 图标，行内不允许换行（360/320 视口也只占一行）。 */
+    .pc-sch{display:flex;flex-direction:column;gap:6px;width:100%;margin:2px 0 6px;}
+    .pc-sch-modes{display:flex;gap:6px;}
+    .pc-sch-mode{flex:1 1 0;min-width:0;padding:4px 6px;border-radius:6px;cursor:pointer;font:inherit;
+      font-size:var(--pc-fs-s1);border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.05);color:#dbeaff;}
+    .pc-sch-mode.active{border-color:rgba(74,158,255,.75);background:rgba(70,140,255,.24);color:#fff;font-weight:600;}
+    @media (hover:hover){.pc-sch-mode:not(.active):hover{background:rgba(255,255,255,.1);}}
+    .pc-sch-sub{font-size:var(--pc-fs-s1);opacity:.85;}
+    .pc-sch-chips{display:flex;flex-wrap:wrap;gap:4px 10px;}
+    .pc-sch-chip{display:inline-flex;align-items:center;gap:4px;font-size:var(--pc-fs-s2);
+      font-variant-numeric:tabular-nums;white-space:nowrap;}
+    .pc-sch-dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:#7fb6ff;}
+    .pc-sch-frow{display:flex;align-items:center;gap:6px;}
+    .pc-sch-flab{font-size:var(--pc-fs-s1);opacity:.9;}
+    .pc-sch-q{display:inline-flex;align-items:center;gap:6px;font-size:var(--pc-fs-s1);color:#cfe3ff;cursor:pointer;}
+    .pc-sch-qin{width:14px;height:14px;margin:0;cursor:pointer;accent-color:#4a9eff;flex:0 0 auto;}
+    .pc-sch-off{opacity:.5;}
+    .pc-sch-rows{display:flex;flex-direction:column;gap:4px;}
+    .pc-sch-row{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0;}
+    .pc-sch-row input[type=time]{flex:1 1 0;min-width:0;padding:3px 4px;text-align:center;
+      font-size:var(--pc-fs-s1);font-variant-numeric:tabular-nums;}
+    .pc-sch-ico{flex:0 0 auto;font-size:var(--pc-fs-s2);line-height:1;color:#9ecbff;}
+    .pc-sch-iv{flex:0 0 38px;width:38px;box-sizing:border-box;padding:3px 2px;border-radius:6px;text-align:center;
+      border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.06);color:#e8eef7;font:inherit;
+      font-size:var(--pc-fs-s1);font-variant-numeric:tabular-nums;appearance:textfield;-moz-appearance:textfield;}
+    .pc-sch-iv:focus{outline:none;border-color:rgba(150,205,255,.95);box-shadow:0 0 0 2px rgba(90,160,255,.5);}
+    .pc-sch-iv::-webkit-inner-spin-button,.pc-sch-iv::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}
+    .pc-sch-unit{flex:0 0 auto;font-size:var(--pc-fs-s2);opacity:.8;}
+    .pc-sch-del{flex:0 0 auto;width:20px;height:24px;padding:0;border:none;background:transparent;
+      color:#ff9c9c;font:inherit;font-size:var(--pc-fs-l3);line-height:24px;cursor:pointer;text-align:center;}
+    @media (hover:hover){.pc-sch-del:hover{color:#ff6b6b;}}
+    .pc-sch-add{align-self:flex-start;padding:3px 8px;border-radius:6px;cursor:pointer;font:inherit;
+      font-size:var(--pc-fs-s1);border:1px dashed rgba(255,255,255,.4);background:transparent;color:#cfe8ff;}
+    @media (hover:hover){.pc-sch-add:hover{background:rgba(255,255,255,.1);}}
+    /* 窄屏（≤430px 视口，字段区约 250~290px）：时段行再收一档，时间控件隐藏日历按钮把宽度让给时分本身 */
+    @media (max-width:430px){
+      .pc-sch-row{gap:3px;}
+      .pc-sch-row input[type=time]{padding:3px 2px;font-size:var(--pc-fs-s2);}
+      .pc-sch-row input[type=time]::-webkit-calendar-picker-indicator{display:none;}
+      .pc-sch-iv{flex:0 0 34px;width:34px;}
+      .pc-sch-del{width:18px;font-size:var(--pc-fs-l1);}
+    }
     /* 怪物清单字段（type:'huntlist'，自动打野）：固定行（每种怪一行）的表格，列头与数据行共用同一 grid 模板逐列对齐。
        列：怪物 | 方式 | 数量 | 已打 | 参与☑（等级不入清单，固定搜最高档）。行不可增删，交互走面板级事件委托（见 wirePanel）。
        后三列按视口比例定宽（clamp：360 视口下限 60/48/40，宽屏上限 78/58/48——上限不取整不抢怪名），
@@ -725,8 +769,8 @@ export const PANEL_CSS = `
     .pc-ppsel{flex:1 1 auto;}
     /* 2.5.8 最小命中区：把 <24px 的图标按钮（增/删档、删除行、＋添加）用居中伪元素扩到 24×24，
        视觉尺寸与占位不变（flex 基宽不动），扩出的 3px 落在行间 gap 内，不抢相邻目标 */
-    .pc-rngdel,.pc-rngadd,.pc-udel,.pc-rgdel,.pc-ppdel,.pc-ulistadd,.pc-mradd,.pc-fradd,.pc-tradd,.pc-ppadd,.pc-mrdel,.pc-frdel,.pc-tdel,.pc-rmv{position:relative;}
-    .pc-rngdel::before,.pc-rngadd::before,.pc-udel::before,.pc-rgdel::before,.pc-ppdel::before,.pc-ulistadd::before,.pc-mradd::before,.pc-fradd::before,.pc-tradd::before,.pc-ppadd::before,.pc-mrdel::before,.pc-frdel::before,.pc-tdel::before,.pc-rmv::before{content:'';position:absolute;left:50%;top:50%;width:24px;height:24px;transform:translate(-50%,-50%);}
+    .pc-rngdel,.pc-rngadd,.pc-udel,.pc-rgdel,.pc-ppdel,.pc-ulistadd,.pc-mradd,.pc-fradd,.pc-tradd,.pc-ppadd,.pc-mrdel,.pc-frdel,.pc-tdel,.pc-rmv,.pc-sch-del{position:relative;}
+    .pc-rngdel::before,.pc-rngadd::before,.pc-udel::before,.pc-rgdel::before,.pc-ppdel::before,.pc-ulistadd::before,.pc-mradd::before,.pc-fradd::before,.pc-tradd::before,.pc-ppadd::before,.pc-mrdel::before,.pc-frdel::before,.pc-tdel::before,.pc-rmv::before,.pc-sch-del::before{content:'';position:absolute;left:50%;top:50%;width:24px;height:24px;transform:translate(-50%,-50%);}
     /* ── 升级通道（四层提示之三：图标角标 / 面板横幅 / 系统 tab 只读行；第四层欢迎页脚见 welcome.js）── */
     /* 图标右上角小圆点：只在「新版已下载待刷新」时存在；pointer-events:none 不抢图标点击，z-index 压在光晕之上 */
     .pc-badge{position:absolute;top:1px;right:1px;width:11px;height:11px;box-sizing:border-box;

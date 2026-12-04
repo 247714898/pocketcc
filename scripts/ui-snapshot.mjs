@@ -219,6 +219,32 @@ const CASES = [
     cfg: { times: [{ start: '09:00', end: '18:00' }] },
   },
   {
+    // 只锁自定义策略（最宽：两个时间框 + 间隔 + 删除），默认/固定由卡内刷新渲染
+    name: 'scansched',
+    fid: 'snap-scansched',
+    f: {
+      fields: [
+        {
+          key: 'sched',
+          type: 'scansched',
+          label: '扫描时段',
+          builtin: [
+            { start: '00:10', end: '02:00', iv: 10 },
+            { start: '08:00', end: '00:10', iv: 45 },
+          ],
+        },
+      ],
+    },
+    cfg: {
+      scanMode: 'custom',
+      scanFixedIv: 30,
+      scanQuietOn: false,
+      scanQuietStart: '01:00',
+      scanQuietEnd: '09:00',
+      scanSegs: [{ start: '00:10', end: '02:00', iv: 10 }],
+    },
+  },
+  {
     name: 'huntlist',
     fid: 'snap-huntlist',
     f: {
