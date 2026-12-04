@@ -2,16 +2,20 @@
  * 扫描时段字段类型 module（type:'scansched'，卡车争夺：默认 / 全天固定 / 自定义 三种策略）。
  *
  * 一个容器承载三块编辑区（按 scanMode 切换）：
- *   默认     —— 只读展示 fd.builtin 给出的内置推荐时段；
- *   全天固定 —— 一个扫描间隔 + 可选静默时段（该时段不扫）；
+ *   默认     —— 无编辑区（时段分布/频率由热力条与「当前刷新频率」只读行表达，不重复列清单）；
+ *   全天固定 —— 一个扫描间隔走全天（不再提供静默时段）；
  *   自定义   —— 逐行 [起 ~ 止 ▶ 间隔 秒 ×]，可增删；未覆盖的时间不扫，开始≥结束视为跨午夜。
+ * 模式按钮下方是全天扫描热力条（.pc-sch-track）：fd.track(c) 给出展开时段表与当前时刻，
+ *   暖色=高频、深蓝=低频、空底=该时间不扫描，白色游标=当前时刻（当前所处时段只靠这条表达，
+ *   不再在只读文本里重复）。不给 fd.track 的使用方不渲染该条（保持通用）。
  * 控件仍是原生 <input type=time>（外观/上下键/校验不变），只在 mount 里补一层数字键入：
  *   自己攒 0-9 键、按 HHMM / HMM 解析后整体回写 value，解决原生分段输入要求两次按键间隔很短的问题
  *   （830 / 0830 都能慢敲，不要求连打速度）。
  *
- * 值落顶层标量键（scanMode / scanFixedIv / scanQuietOn / scanQuietStart / scanQuietEnd / scanSegs），
+ * 值落顶层标量键（scanMode / scanFixedIv / scanSegs），
  *   与 registry.assignDefaults「数组拷两层、对象只拷一层」的口径对齐——容器型字段不引入嵌套对象共享。
- * 只做编辑与提交：间隔下限（3s）与时段展开由 feat 侧 configure 统一钳制。
+ * 只做编辑与提交：间隔下限（4s）与时段展开由 feat 侧 configure 统一钳制。
+ * 自定义行最多 24 行（与 feat 侧 sanitizeScan 的截断上限同源，add 到顶即不再追加）。
  *
  * 依赖面 = dom.js（escAttr）+ ctx；不反查 fields.js/wire.js。
  */
@@ -40,7 +44,97 @@ function rowOf(c, idx) {
   return idx >= 0 && idx < list.length ? list[idx] : null;
 }
 
-/** 模式按钮 + 当前策略的编辑区 */
+/** 间隔（秒）→ 热力档：≤5 极高频红 / 6–12 高频橙 / 13–20 中频浅蓝 / >20 低频深蓝 */
+function toneOf(iv) {
+  const n = Number(iv) || 0;
+  if (n <= 5) return 'hot';
+  if (n <= 12) return 'warm';
+  if (n <= 20) return 'mid';
+  return 'low';
+}
+
+/** 当日秒偏移 → 时间条百分比（保留两位，够游标与段边界对齐） */
+function pct(sec) {
+  return ((sec / 86400) * 100).toFixed(2);
+}
+
+/** 当日秒偏移 → HH:MM（取模 24h） */
+function secHM(sec) {
+  const s = ((Math.round(sec) % 86400) + 86400) % 86400;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+}
+
+/** 热力档 → 面板配色变量（与图例 .pc-sch-k.tone-* 同源，变量定义在 .pc-sch-track 上） */
+function toneVar(iv) {
+  return 'var(--pc-sch-' + toneOf(iv) + ')';
+}
+
+/**
+ * 全天扫描热力条：0:00–24:00 一条横轴，按段间隔着色 + 白线游标标当前时刻。
+ *   色带用单条 linear-gradient 画在 .pc-sch-bar 上：整条一次光栅化，段与段之间
+ *   不会出现逐段元素布局造成的细缝/高矮差；每段只留一个透明热区 span 承载 hover 提示。
+ *   数据全部来自 fd.track(c) = { segs:[{s,e,iv}], nowSec, atMs? }（秒偏移口径与 feat 调度同源）；
+ *   data-now / data-at 留给 mountTrackTicker 按本地时钟差推进游标。
+ * @param {object} c 该功能当前配置
+ * @param {object} fd 字段描述符（track 提供者）
+ * @returns {string}
+ */
+function trackHTML(c, fd) {
+  if (typeof fd.track !== 'function') return '';
+  const t = fd.track(c) || {};
+  const segs = (Array.isArray(t.segs) ? t.segs : []).filter((x) => x && x.e > x.s);
+  const now = ((Math.round(Number(t.nowSec) || 0) % 86400) + 86400) % 86400;
+  const at = Number(t.atMs);
+  // 渐变 stops：段区间上色、未覆盖区间透明（透出条底色=不扫描），边界与热区同源
+  const stops = [];
+  let acc = 0;
+  const hot = segs
+    .map((x) => {
+      const s = (x.s / 86400) * 100;
+      const e = (x.e / 86400) * 100;
+      if (s > acc) stops.push(`rgba(0,0,0,0) ${acc.toFixed(2)}% ${s.toFixed(2)}%`);
+      stops.push(`${toneVar(x.iv)} ${s.toFixed(2)}% ${e.toFixed(2)}%`);
+      acc = Math.max(acc, e);
+      return (
+        `<span class="pc-sch-seg" style="left:${pct(x.s)}%;width:${pct(x.e - x.s)}%"` +
+        ` title="${escAttr(secHM(x.s))}–${escAttr(secHM(x.e === 86400 ? 0 : x.e))} · ${Number(x.iv) || 0}s"></span>`
+      );
+    })
+    .join('');
+  if (acc < 100) stops.push(`rgba(0,0,0,0) ${acc.toFixed(2)}% 100%`);
+  const bg = stops.length ? ` style="background:linear-gradient(to right,${stops.join(',')})"` : '';
+  const axis = ['0:00', '6:00', '12:00', '18:00', '24:00'].map((x) => `<span>${x}</span>`).join('');
+  const legend =
+    `<span class="pc-sch-lgi"><i class="pc-sch-k tone-hot"></i>≤5s</span>` +
+    `<span class="pc-sch-lgi"><i class="pc-sch-k tone-warm"></i>6–12s</span>` +
+    `<span class="pc-sch-lgi"><i class="pc-sch-k tone-mid"></i>13–20s</span>` +
+    `<span class="pc-sch-lgi"><i class="pc-sch-k tone-low"></i>&gt;20s</span>` +
+    `<span class="pc-sch-lgi"><i class="pc-sch-k tone-none"></i>不扫描</span>`;
+  return (
+    `<div class="pc-sch-track" data-now="${now}" data-at="${Number.isFinite(at) ? at : Date.now()}">` +
+    `<div class="pc-sch-bar"${bg} role="img" aria-label="全天扫描时段示意，当前 ${secHM(now)}">` +
+    `${hot}<span class="pc-sch-cur" style="left:${pct(now)}%"></span></div>` +
+    `<div class="pc-sch-axis">${axis}</div>` +
+    `<div class="pc-sch-legend">${legend}</div>` +
+    `</div>`
+  );
+}
+
+/**
+ * 只重绘热力条（编辑区不动）：改动落定后让段色/边界立刻跟上新配置，
+ * 又不像 ctx.refresh 那样整块重建、打断连续编辑或丢焦点。须在 commit 之后调（那时 feat 段表已重算）。
+ * @param {object} ctx 事件级字段上下文 { c, fd, box }
+ */
+function refreshTrack(ctx) {
+  if (typeof ctx.fd.track !== 'function' || !ctx.box) return;
+  const host = ctx.box.querySelector('.pc-sch-track');
+  if (!host) return;
+  host.outerHTML = trackHTML(ctx.c, ctx.fd);
+}
+
+/** 模式按钮 + 热力条 + 当前策略的编辑区 */
 function modeHTML(c, fd) {
   const mode = c.scanMode === 'fixed' || c.scanMode === 'custom' ? c.scanMode : 'default';
   const tabs = MODES.map(
@@ -49,19 +143,11 @@ function modeHTML(c, fd) {
   ).join('');
   let body;
   if (mode === 'fixed') {
-    const quietOn = !!c.scanQuietOn;
-    const off = quietOn ? '' : ' disabled';
     body =
       `<div class="pc-sch-frow"><span class="pc-sch-flab">扫描间隔</span>` +
-      `<input type="number" class="pc-sch-iv" data-part="fixedIv" min="3" step="1" value="${escAttr(c.scanFixedIv)}">` +
+      `<input type="number" class="pc-sch-iv" data-part="fixedIv" min="4" step="1" value="${escAttr(c.scanFixedIv)}">` +
       `<span class="pc-sch-unit">秒</span></div>` +
-      `<label class="pc-sch-q"><input type="checkbox" class="pc-sch-qin"${quietOn ? ' checked' : ''}> 启用静默时段（该时段不扫）</label>` +
-      `<div class="pc-sch-row${quietOn ? '' : ' pc-sch-off'}">` +
-      `<input type="time" class="pc-tinp pc-sch-time" data-part="quietStart" value="${escAttr(hm(c.scanQuietStart, '01:00'))}"${off}>` +
-      `<span class="pc-tdash">~</span>` +
-      `<input type="time" class="pc-tinp pc-sch-time" data-part="quietEnd" value="${escAttr(hm(c.scanQuietEnd, '09:00'))}"${off}>` +
-      `</div>` +
-      `<div class="pc-rnghint">全天统一节奏，最小 3 秒（游戏列表重随机节流下限）。</div>`;
+      `<div class="pc-rnghint">全天统一节奏，最小 4 秒（游戏列表重随机节流下限 3 秒 + 1 秒请求往返余量）。</div>`;
   } else if (mode === 'custom') {
     const rows = segsOf(c)
       .map(
@@ -71,7 +157,7 @@ function modeHTML(c, fd) {
           `<span class="pc-tdash">~</span>` +
           `<input type="time" class="pc-tinp pc-sch-time" data-part="end" data-idx="${i}" value="${escAttr(hm(r && r.end, '00:00'))}">` +
           `<span class="pc-sch-ico" title="扫描间隔">▶</span>` +
-          `<input type="number" class="pc-sch-iv" data-part="iv" data-idx="${i}" min="3" step="1" value="${escAttr(r && r.iv)}">` +
+          `<input type="number" class="pc-sch-iv" data-part="iv" data-idx="${i}" min="4" step="1" value="${escAttr(r && r.iv)}">` +
           `<span class="pc-sch-unit">秒</span>` +
           `<button type="button" class="pc-sch-del" data-idx="${i}" title="删除时段" aria-label="删除时段">×</button>` +
           `</div>`,
@@ -80,21 +166,13 @@ function modeHTML(c, fd) {
     body =
       `<div class="pc-sch-rows">${rows || '<div class="pc-rnghint">无时段，点下方＋添加；空表 = 不扫描</div>'}</div>` +
       `<button type="button" class="pc-sch-add">＋ 添加时段</button>` +
-      `<div class="pc-rnghint">未覆盖的时间不扫描；开始≥结束视为跨午夜；间隔最小 3 秒。时间直接敲数字：830 / 0830 都行，不要求连打速度。</div>`;
+      `<div class="pc-rnghint">未覆盖的时间不扫描；开始≥结束视为跨午夜；最多 24 行，间隔最小 4 秒。时间直接敲数字：830 / 0830 都行，不要求连打速度。</div>`;
   } else {
-    const builtin = Array.isArray(fd.builtin) ? fd.builtin : [];
-    const chips = builtin
-      .map(
-        (r) =>
-          `<span class="pc-sch-chip"><span class="pc-sch-dot"></span>${escAttr(hm(r && r.start))}–${escAttr(hm(r && r.end))} · ${Number(r && r.iv) || 0}s</span>`,
-      )
-      .join('');
-    body =
-      `<div class="pc-sch-sub">内置推荐时段（只读）：一套默认黄金时段，不满意就切「自定义时段」。</div>` +
-      `<div class="pc-sch-chips">${chips}</div>` +
-      `<div class="pc-rnghint">跨入新时段后，扫描节奏从该时段起点重新计时；未覆盖的时间不扫描。</div>`;
+    // 默认策略：分布与频率均由热力条（段色 + 图例 + 游标）表达，不再重复列时段清单；
+    // 具体秒数看「当前刷新频率」只读行，想改就切「自定义时段」。
+    body = '';
   }
-  return `<div class="pc-sch-modes" role="group" aria-label="扫描策略">${tabs}</div>${body}`;
+  return `<div class="pc-sch-modes" role="group" aria-label="扫描策略">${tabs}</div>${trackHTML(c, fd)}${body}`;
 }
 
 // ── 原生 type=time 的数字键入层（只在 mount 里接面板级委托，作用域限 .pc-sch-time）──
@@ -168,7 +246,39 @@ function digitInto(inp, d) {
 }
 
 /**
- * 面板级装配：数字键入层每面板只装一次（卡体重建不重绑）。
+ * 时间条游标推进：每 30s 按「渲染快照 + 本地时钟差」重算一次位置（面板不可见时直接跳过）
+ * 游标只表达「当前落在哪一段」，分钟级精度足够，不开更快的轮询。
+ * @param {Element} panel 面板根
+ */
+function mountTrackTicker(panel) {
+  if (panel.__pcSchTicker) return;
+  panel.__pcSchTicker = true;
+  const h = setInterval(() => {
+    if (typeof panel.getClientRects === 'function' && !panel.getClientRects().length) return;
+    panel.querySelectorAll('.pc-sch-track').forEach((track) => {
+      const cur = track.querySelector('.pc-sch-cur');
+      const now0 = Number(track.dataset.now);
+      const at = Number(track.dataset.at);
+      if (!cur || !isFinite(now0) || !isFinite(at)) return;
+      const sec = (((now0 + (Date.now() - at) / 1000) % 86400) + 86400) % 86400;
+      cur.style.left = pct(sec) + '%';
+    });
+  }, 30000);
+  // node 测试环境：句柄带 unref 时不让常驻 ticker 拖住进程退出（浏览器 setInterval 返回数字，无此方法）
+  if (h && typeof h.unref === 'function') h.unref();
+}
+
+/**
+ * 面板级装配：数字键入层与时间条游标 ticker 每面板各装一次（卡体重建不重绑）。
+ * @param {Element} panel 面板根
+ */
+function mount(panel) {
+  mountTimeTyping(panel);
+  mountTrackTicker(panel);
+}
+
+/**
+ * 原生 type=time 的数字键入层：自己攒 0-9 键，按 HHMM / HMM 解析后整体回写 value。
  * @param {Element} panel 面板根
  */
 function mountTimeTyping(panel) {
@@ -208,7 +318,7 @@ export const scanschedType = {
     void val;
     return modeHTML(c, fd);
   },
-  mount: mountTimeTyping,
+  mount: mount,
   events: [
     {
       on: 'click',
@@ -217,17 +327,18 @@ export const scanschedType = {
         const btn = e.target.closest('.pc-sch-mode');
         if (!btn) return;
         ctx.c.scanMode = btn.dataset.mode;
+        ctx.commit(); // 先落盘让 feat 重算段表，再整块重绘（track 读的是运行时段表）
         ctx.refresh();
-        ctx.commit();
       },
     },
     {
       on: 'click',
       sel: '.pc-sch-add',
       run(e, ctx) {
+        if (segsOf(ctx.c).length >= 24) return; // 与 feat 侧 sanitizeScan 的 24 行上限同源，到顶不再追加
         segsOf(ctx.c).push({ start: '09:00', end: '18:00', iv: 60 });
-        ctx.refresh();
         ctx.commit();
+        ctx.refresh();
       },
     },
     {
@@ -240,8 +351,8 @@ export const scanschedType = {
         const idx = +btn.dataset.idx;
         if (idx < 0 || idx >= list.length) return;
         list.splice(idx, 1);
-        ctx.refresh();
         ctx.commit();
+        ctx.refresh();
       },
     },
     {
@@ -253,12 +364,8 @@ export const scanschedType = {
         const part = el.dataset.part;
         const idx = +el.dataset.idx;
         if (el.classList.contains('pc-sch-time')) {
-          if (part === 'quietStart' || part === 'quietEnd') {
-            ctx.c[part === 'quietStart' ? 'scanQuietStart' : 'scanQuietEnd'] = el.value;
-          } else {
-            const row = rowOf(ctx.c, idx);
-            if (row) row[part === 'end' ? 'end' : 'start'] = el.value;
-          }
+          const row = rowOf(ctx.c, idx);
+          if (row) row[part === 'end' ? 'end' : 'start'] = el.value;
           return;
         }
         if (part === 'fixedIv') {
@@ -274,14 +381,10 @@ export const scanschedType = {
       sel: '.pc-sch-time',
       run(e, ctx) {
         const el = e.target;
-        const part = el.dataset.part;
-        if (part === 'quietStart' || part === 'quietEnd') {
-          ctx.c[part === 'quietStart' ? 'scanQuietStart' : 'scanQuietEnd'] = el.value || '00:00';
-        } else {
-          const row = rowOf(ctx.c, +el.dataset.idx);
-          if (row) row[part === 'end' ? 'end' : 'start'] = el.value || '00:00';
-        }
+        const row = rowOf(ctx.c, +el.dataset.idx);
+        if (row) row[el.dataset.part === 'end' ? 'end' : 'start'] = el.value || '00:00';
         ctx.commit();
+        refreshTrack(ctx);
       },
     },
     {
@@ -292,7 +395,7 @@ export const scanschedType = {
         const part = el.dataset.part;
         let n = parseInt(el.value, 10);
         if (!isFinite(n)) n = part === 'fixedIv' ? 30 : 60;
-        n = Math.max(3, n);
+        n = Math.max(4, n);
         el.value = n;
         if (part === 'fixedIv') {
           ctx.c.scanFixedIv = n;
@@ -301,15 +404,7 @@ export const scanschedType = {
           if (row) row.iv = n;
         }
         ctx.commit();
-      },
-    },
-    {
-      on: 'change',
-      sel: '.pc-sch-qin',
-      run(e, ctx) {
-        ctx.c.scanQuietOn = !!e.target.checked;
-        ctx.refresh();
-        ctx.commit();
+        refreshTrack(ctx);
       },
     },
   ],

@@ -685,16 +685,8 @@ export const PANEL_CSS = `
       font-size:var(--pc-fs-s1);border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.05);color:#dbeaff;}
     .pc-sch-mode.active{border-color:rgba(74,158,255,.75);background:rgba(70,140,255,.24);color:#fff;font-weight:600;}
     @media (hover:hover){.pc-sch-mode:not(.active):hover{background:rgba(255,255,255,.1);}}
-    .pc-sch-sub{font-size:var(--pc-fs-s1);opacity:.85;}
-    .pc-sch-chips{display:flex;flex-wrap:wrap;gap:4px 10px;}
-    .pc-sch-chip{display:inline-flex;align-items:center;gap:4px;font-size:var(--pc-fs-s2);
-      font-variant-numeric:tabular-nums;white-space:nowrap;}
-    .pc-sch-dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:#7fb6ff;}
     .pc-sch-frow{display:flex;align-items:center;gap:6px;}
     .pc-sch-flab{font-size:var(--pc-fs-s1);opacity:.9;}
-    .pc-sch-q{display:inline-flex;align-items:center;gap:6px;font-size:var(--pc-fs-s1);color:#cfe3ff;cursor:pointer;}
-    .pc-sch-qin{width:14px;height:14px;margin:0;cursor:pointer;accent-color:#4a9eff;flex:0 0 auto;}
-    .pc-sch-off{opacity:.5;}
     .pc-sch-rows{display:flex;flex-direction:column;gap:4px;}
     .pc-sch-row{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0;}
     .pc-sch-row input[type=time]{flex:1 1 0;min-width:0;padding:3px 4px;text-align:center;
@@ -712,6 +704,28 @@ export const PANEL_CSS = `
     .pc-sch-add{align-self:flex-start;padding:3px 8px;border-radius:6px;cursor:pointer;font:inherit;
       font-size:var(--pc-fs-s1);border:1px dashed rgba(255,255,255,.4);background:transparent;color:#cfe8ff;}
     @media (hover:hover){.pc-sch-add:hover{background:rgba(255,255,255,.1);}}
+    /* 全天扫描热力条（scansched 内）：0:00–24:00 按段间隔着色，暖色=高频、深蓝=低频、空底=不扫描；
+       白竖线=当前时刻游标（mountTrackTicker 每 30s 按渲染快照+时钟差推进，不带动画/拖动）。
+       色带由 .pc-sch-bar 上的单条 linear-gradient 画（段退化为透明热区），四档色变量兼作图例色源。 */
+    .pc-sch-track{--pc-sch-hot:#ff5d5d;--pc-sch-warm:#f09a3e;--pc-sch-mid:#4da3e8;--pc-sch-low:#2b5f9e;
+      display:flex;flex-direction:column;gap:3px;margin:8px 0 4px;}
+    /* 1.5px 金框把整条轮廓锚定在同一高度（高饱和红/橙段不再显得比深蓝段「凸」）；
+       金色框线同时压住夜色差异带来的视觉高低错觉；border-box 保证加框不改变 26px 总高。 */
+    .pc-sch-bar{position:relative;height:26px;border-radius:5px;overflow:hidden;box-sizing:border-box;
+      border:1.5px solid #e2be6e;background:rgba(255,255,255,.08);}
+    .pc-sch-seg{position:absolute;top:0;bottom:0;min-width:2px;}
+    .pc-sch-k.tone-hot{background:var(--pc-sch-hot);}
+    .pc-sch-k.tone-warm{background:var(--pc-sch-warm);}
+    .pc-sch-k.tone-mid{background:var(--pc-sch-mid);}
+    .pc-sch-k.tone-low{background:var(--pc-sch-low);}
+    .pc-sch-cur{position:absolute;top:-2px;bottom:-2px;width:2px;margin-left:-1px;border-radius:1px;
+      background:#fff;box-shadow:0 0 4px rgba(255,255,255,.9);}
+    .pc-sch-axis{display:flex;justify-content:space-between;font-size:var(--pc-fs-s2);opacity:.55;
+      font-variant-numeric:tabular-nums;}
+    .pc-sch-legend{display:flex;flex-wrap:wrap;gap:2px 8px;font-size:var(--pc-fs-s2);opacity:.75;}
+    .pc-sch-lgi{display:inline-flex;align-items:center;gap:3px;}
+    .pc-sch-k{width:8px;height:8px;border-radius:2px;flex:0 0 auto;box-sizing:border-box;}
+    .pc-sch-k.tone-none{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.4);}
     /* 窄屏（≤430px 视口，字段区约 250~290px）：时段行再收一档，时间控件隐藏日历按钮把宽度让给时分本身 */
     @media (max-width:430px){
       .pc-sch-row{gap:3px;}
