@@ -139,18 +139,21 @@ const cfg = {
  */
 export const SCHED = {
   dayMs: 86400000,
-  minIv: 3, // 扫描间隔下限（秒）：与 reloadGap 同值，低于它 6474 会被节流
+  // 扫描间隔下限（秒）：必须 > 6474 的重随机节流 reloadGap(3s)。doScan 每拍先等 6486+999 两个往返、
+  // lastReloadAt 又记在 6474 应答返回之后，间隔与 reloadGap 同值时两拍判据差恒 < reloadGap → 每拍都被
+  // 自身节流吞掉、名义 3s 实际退化为 6s（隔拍成功）。抬到 4s 留 1s 往返余量，保证每拍都放行。
+  minIv: 4,
   hopCap: 1000 * 60 * 10, // 长睡分段上限：分段醒只重查表（cycleRun 据 plannedPointMs 判别），兼防刷新点被推正后睡过头
 };
 
 /**
  * 内置推荐时段（「默认」策略；没有模板档位概念，就这一套）。
- *   凌晨 0 点整段高频（3s）捕首班车，随后按发车密度分档：深夜 30s、早晚高峰 5s、平峰 10~15s。
- *   末段止于 23:59：最后一分钟不扫描（留给日界刷新与日志收尾）。
+ *   凌晨 0 点整段高频（4s = minIv，留出 6474 往返余量）捕首班车，随后按发车密度分档：深夜 30s、早晚高峰 5s、平峰 10~15s。
+ *   覆盖全天 00:00–24:00 无缝：末段写成 end:'00:00'（跨午夜语义），展开后止于 86400s。
  * @type {Array<{start:string, end:string, iv:number}>}
  */
 export const DEFAULT_SCAN_SEGS = [
-  { start: '00:00', end: '00:30', iv: 3 },
+  { start: '00:00', end: '00:30', iv: 4 },
   { start: '00:30', end: '03:00', iv: 5 },
   { start: '03:00', end: '07:00', iv: 30 },
   { start: '07:00', end: '09:00', iv: 5 },
@@ -158,11 +161,11 @@ export const DEFAULT_SCAN_SEGS = [
   { start: '11:00', end: '14:00', iv: 5 },
   { start: '14:00', end: '17:00', iv: 15 },
   { start: '17:00', end: '20:00', iv: 10 },
-  { start: '20:00', end: '23:59', iv: 15 },
+  { start: '20:00', end: '00:00', iv: 15 },
 ];
 
 /**
- * @type {{mode:string, fixedIv:number, quietOn:boolean, quietStart:string, quietEnd:string, segs:Array<{start:string,end:string,iv:number}>}}
+ * @type {{mode:string, fixedIv:number, segs:Array<{start:string,end:string,iv:number}>}}
  *   面板配置（configure 从 toModuleCfg 写入）；mode = default | fixed | custom。
  */
 var scanCfg = sanitizeScan(null);
@@ -1154,8 +1157,8 @@ function clampIv(v, dflt) {
 
 /**
  * 面板扫描配置 → 运行时口径（纯函数）：模式收敛、间隔钳制、自定义行剔除非法时刻并限量。
- * @param {object|null} raw {mode, fixedIv, quietOn, quietStart, quietEnd, segs}
- * @returns {{mode:string, fixedIv:number, quietOn:boolean, quietStart:string, quietEnd:string, segs:Array<{start:string,end:string,iv:number}>}}
+ * @param {object|null} raw {mode, fixedIv, segs}
+ * @returns {{mode:string, fixedIv:number, segs:Array<{start:string,end:string,iv:number}>}}
  */
 export function sanitizeScan(raw) {
   var r = raw && typeof raw === 'object' ? raw : {};
@@ -1170,17 +1173,14 @@ export function sanitizeScan(raw) {
   return {
     mode: mode,
     fixedIv: clampIv(r.fixedIv, 30),
-    quietOn: !!r.quietOn,
-    quietStart: secToHM(hmToSec(r.quietStart) == null ? 3600 : hmToSec(r.quietStart)),
-    quietEnd: secToHM(hmToSec(r.quietEnd) == null ? 9 * 3600 : hmToSec(r.quietEnd)),
     segs: segs,
   };
 }
 
 /**
  * 三种策略 → 生效时段表（未展开的分钟级区间）。
- *   默认 = 内置推荐；全天固定 = 全天一段 + 可选静默挖洞；自定义 = 面板行。
- *   静默时段起=止视为「不启用」（全天扫），起>止视为跨午夜。
+ *   默认 = 内置推荐；全天固定 = 全天一段；自定义 = 面板行。
+ *   自定义开始=结束视为全天，起>止视为跨午夜。
  * @param {object} scan sanitizeScan 产物
  * @returns {Array<{start:string, end:string, iv:number}>}
  */
@@ -1190,21 +1190,7 @@ export function effectiveScanSegs(scan) {
     return DEFAULT_SCAN_SEGS.map(function (r) {
       return { start: r.start, end: r.end, iv: r.iv };
     });
-  if (cfgScan.mode === 'fixed') {
-    var iv = cfgScan.fixedIv;
-    var full = [{ start: '00:00', end: '00:00', iv: iv }];
-    if (!cfgScan.quietOn) return full;
-    var qs = hmToSec(cfgScan.quietStart);
-    var qe = hmToSec(cfgScan.quietEnd);
-    if (qs == null || qe == null || qs === qe) return full;
-    if (qs < qe) {
-      var out = [];
-      if (qs > 0) out.push({ start: '00:00', end: secToHM(qs), iv: iv });
-      if (qe < 86400) out.push({ start: secToHM(qe), end: '00:00', iv: iv });
-      return out;
-    }
-    return [{ start: secToHM(qe), end: secToHM(qs), iv: iv }]; // 静默跨午夜：只在两端的清醒段扫
-  }
+  if (cfgScan.mode === 'fixed') return [{ start: '00:00', end: '00:00', iv: cfgScan.fixedIv }];
   return cfgScan.segs.length
     ? cfgScan.segs.map(function (r) {
         return { start: r.start, end: r.end, iv: r.iv };
@@ -1213,7 +1199,43 @@ export function effectiveScanSegs(scan) {
 }
 
 /**
- * 时段表 → 当日 [0,86400) 秒偏移区间：跨午夜拆两段，起=止视为全天，非法行丢弃；按起点排序。
+ * 重叠归一（纯函数）：同一时刻被多行覆盖时取其中最细（最小）的间隔，切成不重叠区段。
+ *   expandScanSegs 末尾套一层，保证 segAt（面板展示/决策日志）与 nextScanTickAbs（拍点）同源：
+ *   重叠行若只按「取排序后第一段」展示，实际拍点是各段并集、密度高于面板声明值；
+ *   旧「刷新上限」护栏移除后唯一刹车就是 reloadGap 节流，不能依赖重叠行自行保守。
+ * @param {Array<{s:number, e:number, iv:number}>} segs 已展开并排序的时段表
+ * @returns {Array<{s:number, e:number, iv:number}>} 不重叠且按起点排序的时段表
+ */
+export function normalizeScanSegs(segs) {
+  if (!Array.isArray(segs) || segs.length < 2) return Array.isArray(segs) ? segs : [];
+  var bounds = [];
+  segs.forEach(function (x) {
+    bounds.push(x.s, x.e);
+  });
+  bounds = bounds
+    .filter(function (v, i, arr) {
+      return arr.indexOf(v) === i;
+    })
+    .sort(function (a, b) {
+      return a - b;
+    });
+  var out = [];
+  for (var i = 0; i < bounds.length - 1; i++) {
+    var mid = (bounds[i] + bounds[i + 1]) / 2;
+    var iv = 0;
+    for (var j = 0; j < segs.length; j++) {
+      if (mid >= segs[j].s && mid < segs[j].e && (!iv || segs[j].iv < iv)) iv = segs[j].iv;
+    }
+    if (!iv) continue; // 空档（无任何段覆盖的边界区间）不产出
+    var prev = out[out.length - 1];
+    if (prev && prev.e === bounds[i] && prev.iv === iv) prev.e = bounds[i + 1];
+    else out.push({ s: bounds[i], e: bounds[i + 1], iv: iv });
+  }
+  return out;
+}
+
+/**
+ * 时段表 → 当日 [0,86400) 秒偏移区间：跨午夜拆两段，起=止视为全天，非法行丢弃；按起点排序，重叠已归一。
  * @param {Array<{start:string, end:string, iv:number}>} segs
  * @returns {Array<{s:number, e:number, iv:number}>}
  */
@@ -1231,17 +1253,19 @@ export function expandScanSegs(segs) {
     if (s < 86400 && eAbs > s) out.push({ s: s, e: Math.min(eAbs, 86400), iv: iv });
     if (eAbs > 86400) out.push({ s: 0, e: eAbs - 86400, iv: iv });
   });
-  return out
-    .filter(function (x) {
-      return x.e > x.s;
-    })
-    .sort(function (a, b) {
-      return a.s - b.s;
-    });
+  return normalizeScanSegs(
+    out
+      .filter(function (x) {
+        return x.e > x.s;
+      })
+      .sort(function (a, b) {
+        return a.s - b.s;
+      }),
+  );
 }
 
 /**
- * 当前时刻落在哪一段（当日秒偏移；重叠时取排序后的第一段）。
+ * 当前时刻落在哪一段（当日秒偏移；展开表已归一，不重叠）。
  * @param {Array<{s:number, e:number, iv:number}>} segs 展开后的时段表
  * @param {number} sec 当日秒偏移
  * @returns {{s:number, e:number, iv:number}|null}
@@ -1449,40 +1473,28 @@ function kickNow() {
 }
 
 /**
- * 扫描节奏的只读摘要（面板 text 字段）：当前时段 + 下一拍钟点 + 今日计数。
+ * 当前刷新频率（面板 text 字段）：当前所处时段的扫描间隔 + 频档（分界与面板热力条图例同源）。
+ *   时段分布/当前时刻由热力条表达，这里只给一个可直接读的秒数；空档/未同步给直白说明。
  * @returns {string}
  */
-function scanStatusText() {
-  var used =
-    '刷新 ' +
-    stats.refreshUsed +
-    ' 次 · 尝试 ' +
-    stats.tried +
-    ' · 胜 ' +
-    stats.win +
-    ' · 负 ' +
-    stats.fail +
-    ' · 拒 ' +
-    stats.rejected;
+function scanRateText() {
   var nowMs = serverNowMs();
-  if (!daily.refreshMs) return '服务器刷新点未同步，节奏未对齐\n' + used;
+  if (!daily.refreshMs) return '未同步';
   var dayStart = dayStartMs(nowMs);
-  var sec = (nowMs - dayStart) / 1000;
-  var seg = segAt(scanSegs, sec);
-  var line = seg
-    ? '当前 ' +
-      secToHM(sec) +
-      ' · ' +
-      secToHM(seg.s) +
-      '–' +
-      secToHM(seg.e) +
-      ' · 每 ' +
-      seg.iv +
-      's'
-    : '当前 ' + secToHM(sec) + ' · 空档不扫描';
-  var next = nextScanTickAbs(nowMs, scanSegs, dayStart, 0);
-  if (next != null) line += ' · 下一拍 ' + secToHM(((next - dayStart) / 1000) % 86400);
-  return line + '\n' + used;
+  var seg = segAt(scanSegs, (nowMs - dayStart) / 1000);
+  if (!seg) return '空档不扫描';
+  var label = seg.iv <= 5 ? '极高频' : seg.iv <= 12 ? '高频' : seg.iv <= 20 ? '中频' : '低频';
+  return '每 ' + seg.iv + 's（' + label + '）';
+}
+
+/**
+ * 今日计数（面板 text 字段）：`刷新次数 - 已拦截次数/每日上限`（一行紧凑）。
+ *   X=今日已刷新列表次数（本端计数）；Y=今日已拦截成功次数（服务器配额记账 lootNum，与「今日拦截」同源）；
+ *   Z=每日拦截上限（服务器配额，未同步给 —）。
+ * @returns {string}
+ */
+function scanCountText() {
+  return stats.refreshUsed + ' - ' + daily.used + '/' + (daily.maxDaily > 0 ? daily.maxDaily : '—');
 }
 
 /**
@@ -1514,18 +1526,23 @@ reactor.register({
     ratioCountered: RATIO_DEFAULT.countered,
     scanMode: 'default',
     scanFixedIv: 30,
-    scanQuietOn: false,
-    scanQuietStart: '01:00',
-    scanQuietEnd: '09:00',
     scanSegs: DEFAULT_SCAN_SEGS.map(function (r) {
       return { start: r.start, end: r.end, iv: r.iv };
     }),
   },
-  version: 2,
+  version: 4,
   // v1（24 格 × 占比 × cap）→ v2（扫描时段表）：旧键直接丢弃，新表按默认推荐时段起。
+  // v2 → v3：全天固定取消静默时段概念，删 quiet* 残留键（读数已在 sanitizeScan 里忽略）。
+  // v3 → v4：克制三档战力比上限的默认值丢失（存档空串/0/负数）→ 回填 1.5 / 1.2 / 0.8。
   migrate: function (c) {
     delete c.refreshCap;
     delete c.refreshPreset;
+    delete c.scanQuietOn;
+    delete c.scanQuietStart;
+    delete c.scanQuietEnd;
+    if (!(Number(c.ratioCounter) > 0)) c.ratioCounter = RATIO_DEFAULT.counter;
+    if (!(Number(c.ratioSame) > 0)) c.ratioSame = RATIO_DEFAULT.same;
+    if (!(Number(c.ratioCountered) > 0)) c.ratioCountered = RATIO_DEFAULT.countered;
     return c;
   },
   fields: [
@@ -1569,16 +1586,25 @@ reactor.register({
       type: 'scansched',
       section: '扫描节奏',
       label: '扫描时段',
-      builtin: DEFAULT_SCAN_SEGS,
+      // 时间条数据源：与调度同源的展开段表 + 当前游戏日内的秒偏移（游标用）
+      track: function () {
+        var nowMs = serverNowMs();
+        return { segs: scanSegs, nowSec: (nowMs - dayStartMs(nowMs)) / 1000, atMs: nowMs };
+      },
     },
     {
-      key: 'refreshState',
-      label: '当前时段 / 今日计数',
+      key: 'refreshRate',
+      label: '当前刷新频率',
       section: '扫描节奏',
       type: 'text',
-      multiline: true,
-      inline: true,
-      get: scanStatusText,
+      get: scanRateText,
+    },
+    {
+      key: 'dailyCount',
+      label: '今日计数',
+      section: '扫描节奏',
+      type: 'text',
+      get: scanCountText,
     },
     {
       key: 'threat',
@@ -1662,9 +1688,6 @@ reactor.register({
       scan: {
         mode: c.scanMode,
         fixedIv: c.scanFixedIv,
-        quietOn: c.scanQuietOn,
-        quietStart: c.scanQuietStart,
-        quietEnd: c.scanQuietEnd,
         segs: Array.isArray(c.scanSegs) ? c.scanSegs : [],
       },
     };

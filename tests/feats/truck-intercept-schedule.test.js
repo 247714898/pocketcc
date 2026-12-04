@@ -46,6 +46,8 @@ const {
   SCHED,
   DEFAULT_SCAN_SEGS,
 } = mod;
+// 注册说明书（toModuleCfg / migrate 契约由 registry 消费，这里经 reactor.list 取同一份）
+const { reactor } = await import('../../extension/src/core/reactor.js');
 
 const DAY = 86400000;
 const S = (hm) => {
@@ -54,13 +56,11 @@ const S = (hm) => {
 };
 
 // ── sanitizeScan：面板配置收敛 ─────────────────────────────────────────
-test('sanitizeScan：非法模式回落 default，间隔钳到 3s 下限，非法时刻行直接丢弃', () => {
+test('sanitizeScan：非法模式回落 default，间隔钳到 4s 下限（reloadGap 3s + 1s 余量），非法时刻行直接丢弃', () => {
   const c = sanitizeScan({
     mode: 'weird',
     fixedIv: 1,
-    quietOn: 'yes',
-    quietStart: '25:99',
-    quietEnd: '',
+    quietOn: 'yes', // 存量旧键：静默概念已下线，必须被忽略
     segs: [
       { start: '08:30', end: '10:00', iv: 1 },
       { start: 'bad', end: '10:00', iv: 60 },
@@ -69,21 +69,19 @@ test('sanitizeScan：非法模式回落 default，间隔钳到 3s 下限，非�
     ],
   });
   assert.equal(c.mode, 'default');
-  assert.equal(c.fixedIv, SCHED.minIv, '固定间隔低于下限必须抬到 3s');
-  assert.equal(c.quietOn, true);
-  assert.equal(c.quietStart, '01:00', '非法静默起点回落默认 01:00');
-  assert.equal(c.quietEnd, '09:00');
+  assert.equal(c.fixedIv, SCHED.minIv, '固定间隔低于下限必须抬到 4s');
+  assert.equal('quietOn' in c, false, '静默时段已从配置形状中移除');
   assert.deepEqual(c.segs, [
-    { start: '08:30', end: '10:00', iv: 3 },
+    { start: '08:30', end: '10:00', iv: 4 },
     { start: '10:00', end: '08:30', iv: 60 },
   ]);
   assert.equal(sanitizeScan(null).mode, 'default', 'null 也必须是合法默认配置');
 });
 
 // ── expandScanSegs：分钟区间 → 当日秒偏移 ───────────────────────────────
-test('expandScanSegs：内置推荐时段展开为 9 段，按起点排序且末段止于 23:59', () => {
+test('expandScanSegs：内置推荐时段展开为 9 段，按起点排序且覆盖 00:00–24:00', () => {
   assert.deepEqual(expandScanSegs(DEFAULT_SCAN_SEGS), [
-    { s: 0, e: 1800, iv: 3 },
+    { s: 0, e: 1800, iv: 4 },
     { s: 1800, e: 10800, iv: 5 },
     { s: 10800, e: 25200, iv: 30 },
     { s: 25200, e: 32400, iv: 5 },
@@ -91,14 +89,13 @@ test('expandScanSegs：内置推荐时段展开为 9 段，按起点排序且末
     { s: 39600, e: 50400, iv: 5 },
     { s: 50400, e: 61200, iv: 15 },
     { s: 61200, e: 72000, iv: 10 },
-    { s: 72000, e: 86340, iv: 15 },
+    { s: 72000, e: 86400, iv: 15 },
   ]);
 });
 
-test('expandScanSegs：起=止视为全天，普通跨午夜拆两段，非法行与空表返回 []', () => {
+test('expandScanSegs：起=止视为全天（相邻同间隔段归一合并），普通跨午夜拆两段，非法行与空表返回 []', () => {
   assert.deepEqual(expandScanSegs([{ start: '05:00', end: '05:00', iv: 60 }]), [
-    { s: 0, e: 18000, iv: 60 },
-    { s: 18000, e: 86400, iv: 60 },
+    { s: 0, e: 86400, iv: 60 },
   ]);
   assert.deepEqual(expandScanSegs([{ start: '23:00', end: '01:00', iv: 30 }]), [
     { s: 0, e: 3600, iv: 30 },
@@ -108,13 +105,41 @@ test('expandScanSegs：起=止视为全天，普通跨午夜拆两段，非法�
   assert.deepEqual(expandScanSegs([{ start: 'x', end: '01:00', iv: 30 }]), []);
 });
 
+test('expandScanSegs：重叠行归一为不重叠区间，重叠处取最细间隔（面板展示与拍点同源）', () => {
+  // 两行全天重叠：10s 与 15s → 归一为全天 10s（否则拍点是并集、5s 间隔局部出现）
+  assert.deepEqual(
+    expandScanSegs([
+      { start: '00:00', end: '00:00', iv: 10 },
+      { start: '00:00', end: '00:00', iv: 15 },
+    ]),
+    [{ s: 0, e: 86400, iv: 10 }],
+  );
+  // 部分重叠：12:00–24:00 @10s 被 18:00–24:00 @5s 切走尾段
+  assert.deepEqual(
+    expandScanSegs([
+      { start: '12:00', end: '00:00', iv: 10 },
+      { start: '18:00', end: '00:00', iv: 5 },
+    ]),
+    [
+      { s: S('12:00'), e: S('18:00'), iv: 10 },
+      { s: S('18:00'), e: 86400, iv: 5 },
+    ],
+  );
+  // 归一后 segAt 与拍点同源：20:00 已按 5s 展示，不再误报第一行的 10s
+  const merged = expandScanSegs([
+    { start: '12:00', end: '00:00', iv: 10 },
+    { start: '18:00', end: '00:00', iv: 5 },
+  ]);
+  assert.equal(segAt(merged, S('20:00')).iv, 5);
+});
+
 // ── effectiveScanSegs：三种策略 ─────────────────────────────────────────
-test('effectiveScanSegs：默认 = 内置推荐时段（与面板 chips 同源）', () => {
+test('effectiveScanSegs：默认 = 内置推荐时段（与热力条展示同源）', () => {
   assert.deepEqual(effectiveScanSegs({ mode: 'default' }), DEFAULT_SCAN_SEGS);
 });
 
-test('effectiveScanSegs：全天固定不设静默 = 全天一段；静默 01:00–09:00 挖两段', () => {
-  assert.deepEqual(effectiveScanSegs({ mode: 'fixed', fixedIv: 60, quietOn: false }), [
+test('effectiveScanSegs：全天固定 = 全天一段（静默概念已下线，存量 quiet* 键被忽略）', () => {
+  assert.deepEqual(effectiveScanSegs({ mode: 'fixed', fixedIv: 60 }), [
     { start: '00:00', end: '00:00', iv: 60 },
   ]);
   assert.deepEqual(
@@ -124,32 +149,6 @@ test('effectiveScanSegs：全天固定不设静默 = 全天一段；静默 01:00
       quietOn: true,
       quietStart: '01:00',
       quietEnd: '09:00',
-    }),
-    [
-      { start: '00:00', end: '01:00', iv: 60 },
-      { start: '09:00', end: '00:00', iv: 60 },
-    ],
-  );
-});
-
-test('effectiveScanSegs：静默跨午夜只留清醒段；静默起=止视为不启用（全天扫）', () => {
-  assert.deepEqual(
-    effectiveScanSegs({
-      mode: 'fixed',
-      fixedIv: 60,
-      quietOn: true,
-      quietStart: '23:00',
-      quietEnd: '07:00',
-    }),
-    [{ start: '07:00', end: '23:00', iv: 60 }],
-  );
-  assert.deepEqual(
-    effectiveScanSegs({
-      mode: 'fixed',
-      fixedIv: 60,
-      quietOn: true,
-      quietStart: '03:00',
-      quietEnd: '03:00',
     }),
     [{ start: '00:00', end: '00:00', iv: 60 }],
   );
@@ -171,8 +170,8 @@ test('effectiveScanSegs：自定义按行生效；空表 = 不扫描（不是兜
 const EXP = expandScanSegs(DEFAULT_SCAN_SEGS);
 
 test('nextScanTickAbs：首拍 = 段起点 + 间隔（不是段起点本身），且严格晚于 now', () => {
-  // 00:00 整（00:00–00:30 段，3s）→ 首拍 00:00:03
-  assert.equal(nextScanTickAbs(0, EXP, 0), 3000);
+  // 00:00 整（00:00–00:30 段，4s）→ 首拍 00:00:04
+  assert.equal(nextScanTickAbs(0, EXP, 0), 4000);
   // 00:30 整（新段起点，5s）→ 首拍 00:30:05
   assert.equal(nextScanTickAbs(1800000, EXP, 0), 1805000);
   assert.equal(nextScanTickAbs(1805000, EXP, 0), 1810000, 'now 恰在拍点上：取下一拍，不重复消费');
@@ -196,8 +195,8 @@ test('nextScanTickAbs：lastPointMs 兜住早醒——已消费的拍点绝不�
 });
 
 test('nextScanTickAbs：跨日兜底——次日首段的首拍继续铺，不返回 null', () => {
-  // 23:59:50 已过末段（止于 23:59）最后一拍 23:58:45；次日最近的拍点是 00:00:03
-  assert.equal(nextScanTickAbs((23 * 3600 + 59 * 60 + 50) * 1000, EXP, 0), DAY + 3000);
+  // 23:59:50 已过末段（止于 23:59）最后一拍 23:58:45；次日最近的拍点是 00:00:04
+  assert.equal(nextScanTickAbs((23 * 3600 + 59 * 60 + 50) * 1000, EXP, 0), DAY + 4000);
   // 全天固定 60s：23:59:00 → 次日 00:01:00（首拍 = 起点 + 间隔）
   const full = expandScanSegs([{ start: '00:00', end: '00:00', iv: 60 }]);
   assert.equal(nextScanTickAbs(S('23:59:00') * 1000, full, 0), DAY + 60000);
@@ -206,15 +205,16 @@ test('nextScanTickAbs：跨日兜底——次日首段的首拍继续铺，不�
 test('nextScanTickAbs：空表返回 null；非零 dayStart 下拍点按 dayStart 平移', () => {
   assert.equal(nextScanTickAbs(0, [], 0), null);
   const dayStart = 1730822400000;
-  assert.equal(nextScanTickAbs(dayStart + 1000, EXP, dayStart), dayStart + 3000);
-  assert.equal(nextScanTickAbs(dayStart + 600000, EXP, dayStart), dayStart + 603000);
+  assert.equal(nextScanTickAbs(dayStart + 1000, EXP, dayStart), dayStart + 4000);
+  assert.equal(nextScanTickAbs(dayStart + 600000, EXP, dayStart), dayStart + 604000);
 });
 
-test('segAt：命中当前段；空档返回 null（含 23:59–24:00 留白）', () => {
-  assert.equal(segAt(EXP, S('00:05')).iv, 3);
+test('segAt：命中当前段；默认表覆盖到 24:00（23:59:30 仍有段）；空表返回 null', () => {
+  assert.equal(segAt(EXP, S('00:05')).iv, 4);
   assert.equal(segAt(EXP, S('01:00')).iv, 5);
   assert.equal(segAt(EXP, S('12:00')).iv, 5);
-  assert.equal(segAt(EXP, S('23:59') + 30), null);
+  assert.equal(segAt(EXP, S('23:59') + 30).iv, 15, '默认时段无双缝：末段一直到 24:00');
+  assert.equal(segAt(expandScanSegs([{ start: '20:00', end: '21:00', iv: 15 }]), S('21:30')), null);
   assert.equal(segAt([], 0), null);
 });
 
@@ -234,11 +234,11 @@ function st(over = {}) {
 
 test('planRefresh：tick 出口 delay = 拍点 - now，point 是完整绝对时刻（不得 Int32 截断）', () => {
   const dayStart = 1730822400000;
-  const now = dayStart + 605000; // 00:10:05，落在 00:00–00:30 段（3s 相位）
+  const now = dayStart + 605000; // 00:10:05，落在 00:00–00:30 段（4s 相位：605→608）
   const p = planRefresh(now, EXP, dayStart, st({ refreshMs: dayStart + DAY }), 0);
   assert.equal(p.reason, 'tick');
-  assert.equal(p.point, dayStart + 606000);
-  assert.equal(p.delay, 1000);
+  assert.equal(p.point, dayStart + 608000);
+  assert.equal(p.delay, 3000);
   assert.ok(Number.isFinite(p.point) && p.point > 2 ** 31, 'point 必须是完整 epoch 毫秒');
 });
 
@@ -310,8 +310,8 @@ test('仿真红线（运行时节拍）：默认时段整天不重复消费同�
     assert.ok(seg, `拍点 ${t} 不在任何扫描段内`);
     assert.equal((sec - seg.s) % seg.iv, 0, `拍点 ${t} 未锚定在段起点（${seg.s}s / ${seg.iv}s）`);
   }
-  // 默认时段的计划拍点数（∈(s,e) 的格格数）：599+1799+479+1439+479+2159+719+1079+955
-  assert.equal(points.length, 9707);
+  // 默认时段的计划拍点数（∈(s,e) 的格格数）：449+1799+479+1439+479+2159+719+1079+959
+  assert.equal(points.length, 9561);
 });
 
 test('仿真形状：跨段复位——每个段的首拍都恰好是「段起点 + 段间隔」', () => {
@@ -327,4 +327,48 @@ test('仿真：全天固定 60s 从 00:00 铺到 23:59，间隔恒定', () => {
   const points = simDay(full, 0, DAY);
   assert.equal(points.length, 1439, '00:01..23:59 共 1439 拍');
   for (let i = 1; i < points.length; i++) assert.equal(points[i] - points[i - 1], 60000);
+});
+
+// ── 注册说明书契约（registry 消费）：面板键 → 运行时键映射 + 版本迁移 ──
+test('toModuleCfg：面板顶层 scan* 键归一到运行时 scan.{mode,fixedIv,segs}', () => {
+  const spec = reactor.list().find((s) => s.id === 'truckIntercept');
+  assert.ok(spec && typeof spec.toModuleCfg === 'function');
+  const out = spec.toModuleCfg({
+    scanMode: 'custom',
+    scanFixedIv: 45,
+    scanQuietOn: true, // 存量旧键：不得再进运行时配置
+    scanSegs: [{ start: '00:10', end: '02:00', iv: 10 }],
+  });
+  assert.deepEqual(out.scan, {
+    mode: 'custom',
+    fixedIv: 45,
+    segs: [{ start: '00:10', end: '02:00', iv: 10 }],
+  });
+});
+
+test('migrate(v3→v4)：删 refreshCap/refreshPreset 与静默旧键，战力比空值回填 1.5/1.2/0.8，scan* 存量键原样保留', () => {
+  const spec = reactor.list().find((s) => s.id === 'truckIntercept');
+  assert.ok(spec && typeof spec.migrate === 'function');
+  const out = spec.migrate({
+    refreshCap: 500,
+    refreshPreset: 'busy',
+    scanMode: 'custom',
+    scanQuietOn: true,
+    scanQuietStart: '01:00',
+    scanQuietEnd: '09:00',
+    scanSegs: [{ start: '09:00', end: '18:00', iv: 60 }],
+    ratioCounter: '',
+    ratioSame: 0,
+    ratioCountered: -1,
+  });
+  assert.equal('refreshCap' in out, false);
+  assert.equal('refreshPreset' in out, false);
+  assert.equal('scanQuietOn' in out, false);
+  assert.equal('scanQuietStart' in out, false);
+  assert.equal('scanQuietEnd' in out, false);
+  assert.equal(out.ratioCounter, 1.5, '空串回填默认 1.5');
+  assert.equal(out.ratioSame, 1.2, '0 回填默认 1.2');
+  assert.equal(out.ratioCountered, 0.8, '负数回填默认 0.8');
+  assert.equal(out.scanMode, 'custom');
+  assert.deepEqual(out.scanSegs, [{ start: '09:00', end: '18:00', iv: 60 }]);
 });
