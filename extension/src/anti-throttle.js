@@ -241,10 +241,25 @@
   }
 
   /**
-   * 挂首拍看门狗。针对的失效形态：CSP 对 blob: worker 通常是**异步**拒绝（构造成功、脚本取回失败），
+   * 熔断上报：本环境心跳不可用（CSP 拦 blob: / worker 被杀 / 首拍不来），保活实际已失效但面板仍显示开着。
+   *   本脚本是 document_start 独立 IIFE，不能 import core/log；用 console.warn 留痕，
+   *   boot.js 启动后会读 status().broken 补一条进日志上送的 warn。
+   * @param {string} why 熔断缘由
+   */
+  function reportBroken(why) {
+    try {
+      console.warn(
+        '[pocketcc anti-throttle] heartbeat ticker broken: %s; keep-alive unavailable until reload.',
+        why,
+      );
+    } catch (e) {}
+  }
+  
+  /**
+   * 挂首拍看门狗。针对的失效形态：CSP 对 blob: worker 通常是**异步**拒绝（构造 成功、脚本取回失败），
    * 于是 worker 非 null，driving() 判真，可 onBeat 永远不来——代管条目会一直冻到下次状态切换。
-   * 故用原生定时器留一个观察窗：窗口内一个节拍都没收到就熔断并整体撤防。
-   * 必须用原生句柄而非代管句柄：要防的正是「代管侧没人拍」，不能再依赖它自己。
+   * 故用原生定时器留一个观察窗：窗口内一个节拍都没收到就熔断并整体撤防。       
+   * 必须用原生句柄而非代管句柄：要防的正是「代管侧没人拍」，不能再依赖它自己。 
    */
   function armBeatWatchdog() {
     clearBeatWatchdog();
@@ -253,6 +268,7 @@
       beatWatchdog = undefined;
       if (beat !== beatAtStart) return; // 首拍已到，心跳确实在跑
       tickerBroken = true;
+      reportBroken('first-beat timeout');
       stopDriving();
       retireTicker();
       disarm();
@@ -282,6 +298,7 @@
         // 先把手里的帧与定时器全数交还原生、再整体撤防——留着代管条目却没人拍会把它锁死，
         // 留着伪装却不喂帧会让引擎连自己的前台恢复分支都走不到
         tickerBroken = true;
+        reportBroken('worker error');
         stopDriving();
         retireTicker();
         disarm();
@@ -550,10 +567,11 @@
     driveMs = Date.now();
     ensureTicker();
     if (!worker) {
-      // 构造函数同步抛错（CSP 直接拒绝）：不代管任何帧/定时器，连带撤伪装
+      // 构造函数同步抛错（CSP 直接拒绝）：不代管任何帧/定时器，连带撤伪装      
       shimActive = false;
       driveMs = 0;
       tickerBroken = true;
+      reportBroken('worker construct failed');
       disarm();
       return;
     }
