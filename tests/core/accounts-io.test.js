@@ -219,7 +219,7 @@ test('listAccounts：按上次登录时间倒序', () => {
   );
 });
 
-test('serializeAccount：旧脚本字段（Uid 数字、lastLoginTime 秒、token 原样）', () => {
+test('serializeAccount：旧脚本字段（Uid 数字、lastLoginTime 秒、不含冗余 token 别名）', () => {
   const rec = normalizeRecord({
     name: '主号',
     serverInfoToken: TOKEN_A,
@@ -229,7 +229,8 @@ test('serializeAccount：旧脚本字段（Uid 数字、lastLoginTime 秒、toke
   assert.equal(out.Uid, 14179309129759);
   assert.equal(out.lastLoginTime, Math.floor(1796316000000 / 1000));
   assert.equal(out.updateTime, 1796400000000);
-  assert.equal(out.token, TOKEN_A);
+  assert.equal(out.serverInfoToken, TOKEN_A);
+  assert.equal('token' in out, false);
   assert.equal(out.username, '主号');
   assert.equal(out.serverId, 4402);
 });

@@ -681,7 +681,7 @@ async function doExportAll() {
 }
 
 /**
- * 导出单个账号（旧脚本 .txt 字段，可在旧工具里直接使用）
+ * 导出单个账号（旧脚本 .txt 字段布局；不再写冗余 token 别名，旧外部工具不再可用）
  * @param {object} rec 库记录
  * @returns {Promise<void>}
  */
