@@ -1583,6 +1583,34 @@ export default [
     ],
   },
   {
+    cmd: 10704,
+    dir: 'S2C',
+    note: 'push 每日任务全量（PUSH_DAILY_QUEST_ALL_INFO；登录/换日），只当唤醒，进度读 game-data 投影不解析载荷',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_PUSH_DAILY_ALL',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10720,
+    dir: 'S2C',
+    note: 'push 每日任务进度增量（PUSH_UPDATA_DAILY_REQUEST；实测多随采集行军到家），只当唤醒，进度读 game-data 投影',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_PUSH_DAILY_UPDATE',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 10722,
     dir: 'S2C',
     note: 'push 制药完成（FORMULA_MAKE_COMPLETE，只当唤醒不解析载荷）',
