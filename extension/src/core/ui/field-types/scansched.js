@@ -76,7 +76,8 @@ function toneVar(iv) {
  *   色带用单条 linear-gradient 画在 .pc-sch-bar 上：整条一次光栅化，段与段之间
  *   不会出现逐段元素布局造成的细缝/高矮差；每段只留一个透明热区 span 承载 hover 提示。
  *   数据全部来自 fd.track(c) = { segs:[{s,e,iv}], nowSec, atMs? }（秒偏移口径与 feat 调度同源）；
- *   data-now / data-at 留给 mountTrackTicker 按本地时钟差推进游标。
+ *   data-now / data-at 留给 mountTrackTicker 按本地时钟差推进游标——
+ *   atMs 是渲染时刻的本地钟（Date.now）口径；nowSec 非有限数（时钟不可用）时不画游标、不记锚点。
  * @param {object} c 该功能当前配置
  * @param {object} fd 字段描述符（track 提供者）
  * @returns {string}
@@ -85,7 +86,9 @@ function trackHTML(c, fd) {
   if (typeof fd.track !== 'function') return '';
   const t = fd.track(c) || {};
   const segs = (Array.isArray(t.segs) ? t.segs : []).filter((x) => x && x.e > x.s);
-  const now = ((Math.round(Number(t.nowSec) || 0) % 86400) + 86400) % 86400;
+  const rawNow = Number(t.nowSec);
+  const hasNow = Number.isFinite(rawNow);
+  const now = hasNow ? ((Math.round(rawNow) % 86400) + 86400) % 86400 : 0;
   const at = Number(t.atMs);
   // 渐变 stops：段区间上色、未覆盖区间透明（透出条底色=不扫描），边界与热区同源
   const stops = [];
@@ -113,9 +116,9 @@ function trackHTML(c, fd) {
     `<span class="pc-sch-lgi"><i class="pc-sch-k tone-low"></i>&gt;20s</span>` +
     `<span class="pc-sch-lgi"><i class="pc-sch-k tone-none"></i>不扫描</span>`;
   return (
-    `<div class="pc-sch-track" data-now="${now}" data-at="${Number.isFinite(at) ? at : Date.now()}">` +
-    `<div class="pc-sch-bar"${bg} role="img" aria-label="全天扫描时段示意，当前 ${secHM(now)}">` +
-    `${hot}<span class="pc-sch-cur" style="left:${pct(now)}%"></span></div>` +
+    `<div class="pc-sch-track"${hasNow ? ` data-now="${now}"` : ''} data-at="${Number.isFinite(at) ? at : Date.now()}">` +
+    `<div class="pc-sch-bar"${bg} role="img" aria-label="全天扫描时段示意${hasNow ? `，当前 ${secHM(now)}` : ''}">` +
+    `${hot}${hasNow ? `<span class="pc-sch-cur" style="left:${pct(now)}%"></span>` : ''}</div>` +
     `<div class="pc-sch-axis">${axis}</div>` +
     `<div class="pc-sch-legend">${legend}</div>` +
     `</div>`

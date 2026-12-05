@@ -9,11 +9,11 @@
  *
  * 刷新节奏（扫描时段表）：时段就是策略的直接表达——没有「今日刷新上限」，也没有「时段模板」，
  *   一天扫多少次完全由各段间隔决定。三种策略（面板「扫描时段」）：
- *     默认     = 内置推荐时段（9 段：0 点后 30min 高频 3s，早晚高峰 5s，深夜 30s，平峰 10~15s，末段止于 23:59）；
- *     全天固定 = 一个间隔铺满全天，可再挖掉一个静默时段；
+ *     默认     = 内置推荐时段（9 段：0 点后 30min 高频 4s，早晚高峰 5s，深夜 30s，平峰 10~15s，覆盖 00:00–24:00 无缝）；
+ *     全天固定 = 一个间隔铺满全天；
  *     自定义   = 逐行 [起 ~ 止 ▶ 间隔]，未覆盖时间不扫，开始≥结束视为跨午夜。
  *   每个时段的拍点锚定在该段起点（起点 + k×间隔，k≥1）：跨入新时段即从新段起点重新计时；
- *   间隔下限 3 秒（与 6474 重随机节流 reloadGap 同值，避免贴地板连发），错过的拍点不补、进度严格单调——
+ *   间隔下限 4 秒（6474 重随机节流 reloadGap 3s + 1s 往返余量，避免隔拍被自身节流吞掉），错过的拍点不补、进度严格单调——
  *   以「已消费拍点 lastPointMs」兜底，服务器时钟秒级截断导致的早醒不会把同一拍点算两次。
  *   长睡按 hopCap 分段：分段醒只重查表（6486/999）、不出列表也不计刷新次数，醒来按最新日帧重算下一拍。
  *
@@ -1105,15 +1105,14 @@ function serverNowMs() {
 }
 
 /**
- * 本游戏日的 0 点绝对时刻（ms）：以 daily.refreshMs（下一个刷新点）回推 24h。
- * 刷新点尚未被 6486/21551 推正（已过期）时向后滚整日，保证 dayStart ≤ now < dayStart+24h——纯服务器时钟口径，不受浏览器时区干扰。
- * @param {number} nowMs
- * @returns {number}
+ * 本游戏日的 0 点绝对时刻（ms）：服务器本地墙钟 0 点（UTC 16:00 日界，口径见 gameData.serverDayStartMs），
+ * 由服务器钟直接换算——不依赖 daily.refreshMs 是否已同步。旧实现以刷新点回推 24h，未同步（refreshMs=0）
+ * 时会退化成 UTC 日界，面板时间条游标整体偏 8 小时（实测白线 18:52 vs 本地 02:52）。
+ * @param {number} nowMs 服务器钟绝对 ms
+ * @returns {number} 绝对 ms；时钟不可用（0）返回 0
  */
-function dayStartMs(nowMs) {
-  var d = daily.refreshMs - 86400000;
-  while (d + 86400000 <= nowMs) d += 86400000;
-  return d;
+export function dayStartMs(nowMs) {
+  return gameData.serverDayStartMs(nowMs);
 }
 
 // ── 扫描时段表：解析 / 展开 / 择拍（纯函数，单测直驱）────────────────────
@@ -1474,12 +1473,12 @@ function kickNow() {
 
 /**
  * 当前刷新频率（面板 text 字段）：当前所处时段的扫描间隔 + 频档（分界与面板热力条图例同源）。
- *   时段分布/当前时刻由热力条表达，这里只给一个可直接读的秒数；空档/未同步给直白说明。
+ *   时段分布/当前时刻由热力条表达，这里只给一个可直接读的秒数；空档/时钟不可用给直白说明。
  * @returns {string}
  */
 function scanRateText() {
   var nowMs = serverNowMs();
-  if (!daily.refreshMs) return '未同步';
+  if (!nowMs) return '未同步';
   var dayStart = dayStartMs(nowMs);
   var seg = segAt(scanSegs, (nowMs - dayStart) / 1000);
   if (!seg) return '空档不扫描';
@@ -1586,10 +1585,17 @@ reactor.register({
       type: 'scansched',
       section: '扫描节奏',
       label: '扫描时段',
-      // 时间条数据源：与调度同源的展开段表 + 当前游戏日内的秒偏移（游标用）
+      // 时间条数据源：与调度同源的展开段表 + 服务器本地墙钟的当日秒偏移（游标基准）。
+      // nowSec 经 dayStartMs 由服务器钟直算，不依赖 daily.refreshMs 是否已同步（否则未同步时会退化成
+      // UTC 日界、游标偏 8 小时）；时钟不可用给 null，面板不画游标。
+      // atMs 是本次渲染时刻的本地钟 Date.now()：mountTrackTicker 按 Date.now() 差值推进游标。
       track: function () {
         var nowMs = serverNowMs();
-        return { segs: scanSegs, nowSec: (nowMs - dayStartMs(nowMs)) / 1000, atMs: nowMs };
+        return {
+          segs: scanSegs,
+          nowSec: nowMs ? (nowMs - dayStartMs(nowMs)) / 1000 : null,
+          atMs: Date.now(),
+        };
       },
     },
     {

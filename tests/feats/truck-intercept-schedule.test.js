@@ -42,6 +42,7 @@ const {
   expandScanSegs,
   nextScanTickAbs,
   segAt,
+  dayStartMs,
   planRefresh,
   SCHED,
   DEFAULT_SCAN_SEGS,
@@ -216,6 +217,18 @@ test('segAt：命中当前段；默认表覆盖到 24:00（23:59:30 仍有段）
   assert.equal(segAt(EXP, S('23:59') + 30).iv, 15, '默认时段无双缝：末段一直到 24:00');
   assert.equal(segAt(expandScanSegs([{ start: '20:00', end: '21:00', iv: 15 }]), S('21:30')), null);
   assert.equal(segAt([], 0), null);
+});
+
+test('dayStartMs：日帧来自服务器墙钟 0 点（UTC 16:00 日界），不依赖 daily.refreshMs 是否已同步', () => {
+  // 回归：旧实现以 daily.refreshMs 回推 0 点，首次 6486 未回（refreshMs=0）时退化成 UTC 日界，
+  // 时间条游标偏 8 小时（实测本地 02:52 白线画在 18:52）。现在由服务器钟直算。
+  const nowMs = Date.UTC(2026, 11, 4, 18, 52, 0); // = 服务器本地（UTC+8）2026-12-05 02:52
+  const dayStart = Date.UTC(2026, 11, 4, 16, 0, 0); // 服务器本地 0 点 = UTC 16:00
+  assert.equal(dayStartMs(nowMs), dayStart);
+  assert.equal((nowMs - dayStartMs(nowMs)) / 1000, S('02:52'), '日内秒偏移 = 本地墙钟时刻');
+  assert.equal(dayStartMs(dayStart), dayStart, '日界线本身归于新一天');
+  assert.equal(dayStartMs(dayStart - 1), dayStart - DAY, '日界线前 1ms 属于前一天');
+  assert.equal(dayStartMs(0), 0, '时钟不可用返回 0');
 });
 
 // ── planRefresh：出口契约 ──────────────────────────────────────────────
