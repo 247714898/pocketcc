@@ -32,8 +32,9 @@
  *     6311 AVA_CURE_ALL_ARMYS_DATA {ids:[待修 id…]} → {ret:0}（批量；源码 StartAllQueue 取 `orderId!=="0" && state===0` 全量）；
  *     6312 AVA_SPEED_CURE 钻石 {ids:[在修 id…],useGold:1} / 道具 {ids,itemId,num,useGold:0} → {ret:0}
  *       （源码 _realUseCure/hospitalUseItemSpeed 取 `orderId!=="0" && state===1`；无双道具=ITEM 表专行 15100046，
- *       单次缩短秒数=ITEM 行 para1、枚数 use_max 或 DATACONFIG 18002 封顶；钻石估价=GetCDGold 基价×模式倍率，
- *       倍率键 NewCAB 1663543 / TM 1663622 / Master 168036 / Legend 1670027——与普通医院 61017 口径不同）；
+ *       单次缩短秒数=ITEM 行 para1、枚数 use_max 或 DATACONFIG 18002 封顶；钻石估价=源码 getAvaCureGoldByTime：
+ *       医院价目 5031 第 3 段 C 线性 `p·C`（不封顶）× 模式倍率、floor、至少 1；倍率键 NewCAB 1663543 / TM 1663622 /
+ *       Master 168036 / Legend 1670027（Legend buff 折扣项源码 `t=max(t-floor(t·a),1)` 未建模，估价偏保守）；
  *     push 21203 New_CAB_HOSPITAL_CHANGE（无双医院队列变化，只当唤醒提示；无双写动作不回灌本地队列、靠下拍 6310 权威读）；
  *     模式→三件套映射（StartAllQueue 同款顺序，判定源 CrossUtils）：isNewCAB→6310/6311/6312；isTMServer→6356/6357/6358；
  *       isMasterMatch→8403/8404/8405；isTeamLegendServer→9055/9056/9057；皆非=不在无双战场，不发该族。
@@ -56,7 +57,8 @@
  *       max-use>=wait ⇒ AllCanRepair；否则 PartCanRepair。
  *     待修 = UserData.getOrderQueuesByType(1) 里 `orderId!=="0" && state===0`；雷神兵 = 部队 Data.thor_group>0
  *       （源码锚点 FlameController.isFlameArmyById 即此判据，故不另依赖 FlameController 单例）。
- *     钻石估价 = ceil(在修剩余秒和 / 60 × DATACONFIG 61017) 取 max(1,·)（同源码 getProfessionCDGold 公式）。
+ *     钻石估价 = 源码 getCDGold(s,!0)：DATACONFIG 5031 医院三系数 `A|B|C` 阶梯价（<60min→p·A、<24h→累 B、超出累 C）、
+ *       封顶 1000、取 max(1,·)。61017 是职业（getProfessionCDGold）口径，医院三场地不再用它（原为占位代估，对真人实测约偏高百倍）。
  *     医院加速道具 = ITEM 表 type=12（ItemType.HospitalSpeedItem）。
  *   触发 push
  *     10120 ORDER_QUEUES_BATCH_INFO {orderQueues:[{id,orderId,state,itemId,type:1,endTime}]}（本地伤兵入队/改态）
@@ -137,6 +139,8 @@ import { classifyUnit } from './model/classify.js';
 import {
   estimateGold,
   estimateAvaGold,
+  hospitalGoldCost,
+  parseHospitalPrice,
   speedItemNum,
   parseRepairCost,
   parseResourceShort,
@@ -216,8 +220,14 @@ const ITEM_TYPE_HOSPITAL_SPEED = 12;
 /** @type {number} 本地伤兵队列在 OrderQueues 里的 type 值（源码 getOrderQueuesByType(1)） */
 const ORDER_TYPE_HEAL = 1;
 
-/** @type {number} DATACONFIG 键：钻石加速每分钟单价（源码 getProfessionCDGold 同款费率） */
+/** @type {number} DATACONFIG 键：职业钻石加速每分钟单价（源码 getProfessionCDGold，仅备查/非医院口径） */
 const CFG_GOLD_PER_MIN = 61017;
+
+/**
+ * @type {number} DATACONFIG 键：医院钻石价目 `A|B|C`（源码 getCDGold 内 `_price_*_Hospital`，o=true 时取此表）。
+ * 本地/跨服走阶梯（封顶 1000），无双走线性 p·C（不封顶）再×模式倍率。取不到（空/全 0）=无从判定、钻石分支跳过。
+ */
+const CFG_HOSPITAL_PRICE = 5031;
 
 /** @type {number} 心跳兜底巡检间隔下限（毫秒）；面板 pollIntervalSec 小于此值也按本值走。
  *  无抑制时钟：节拍只由 push 边沿（kick）+ 本慢心跳驱动，新伤兵即时由 push 放行、丢推最坏等一个心跳。 */
@@ -540,14 +550,27 @@ function hospitalSpeedItemInfo() {
 }
 
 /**
- * 钻石加速每分钟单价（DATACONFIG 61017，走 GameTools.getDataConfigData）；取不到返回 0（=无从判定，钻石分支跳过）。
- * @returns {number}
+ * 钻石加速每分钟单价（DATACONFIG 61017，职业口径，仅备查/估价展示；医院三场地不再用它）。
+ * @returns {number} 取不到返回 0
  */
 function goldRatePerMin() {
   try {
     return Number(gameTools && gameTools.getDataConfigData(CFG_GOLD_PER_MIN)) || 0;
   } catch (e) {
     return 0;
+  }
+}
+
+/**
+ * 医院钻石价目表（DATACONFIG 5031 `A|B|C`，源码 getCDGold 医院口径的真正费率）。
+ * 走 GameTools.getDataConfigData 取原串再 parseHospitalPrice 拆分；取不到/不可解返回 null（=钻石分支跳过，fail-closed）。
+ * @returns {{a:number,b:number,c:number}|null}
+ */
+function hospitalPrice() {
+  try {
+    return parseHospitalPrice(gameTools && gameTools.getDataConfigData(CFG_HOSPITAL_PRICE));
+  } catch (e) {
+    return null;
   }
 }
 
@@ -1268,6 +1291,7 @@ async function snapshot() {
     goldCap: goldCap,
     goldBudgetKnown: goldBudgetKnown,
     ratePerMin: goldRatePerMin(),
+    hospitalPrice: hospitalPrice(),
     speedItem: hospitalSpeedItemInfo(),
     mcfg: MCFG,
     avaMode: mode,
@@ -1551,6 +1575,8 @@ export {
   LOCAL_SYNC_KINDS,
   pickAvaMode,
   estimateAvaGold,
+  hospitalGoldCost,
+  parseHospitalPrice,
   speedItemNum,
   estimateGold,
   parseRepairCost,
@@ -1602,6 +1628,7 @@ export {
   ITEM_TYPE_HOSPITAL_SPEED,
   ORDER_TYPE_HEAL,
   CFG_GOLD_PER_MIN,
+  CFG_HOSPITAL_PRICE,
   CMD_ORDER_QUEUE_SPEED_UP,
 };
 // 领域模型直出（场地适配器与纯判据，供单测与对拍引用）
