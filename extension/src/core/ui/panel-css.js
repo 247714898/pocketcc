@@ -249,7 +249,9 @@ export const PANEL_CSS = `
        行体不拦手势（cursor/touch-action 只在手柄上）：按在名称/序号/空白处仍是面板纵向滚动与正常点击；
        无删除按钮（全员参与），松手才按 DOM 顺序回写（见 mountSortList）。 */
     .pc-slist{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}
-    .pc-slisttop{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+    /* 标头「标题 + 右侧说明」：窄屏两者并排会互挤成两字一行，放不下时说明整段换行（标题 flex:0 0 auto 不收缩） */
+    .pc-slisttop{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;row-gap:2px;}
+    .pc-slisttop > .pc-rngtitle{flex:0 0 auto;}
     .pc-srows{display:flex;flex-direction:column;gap:4px;width:100%;}
     .pc-srow{display:flex;align-items:center;gap:6px;width:100%;-webkit-user-select:none;user-select:none;}
     .pc-shandle{flex:0 0 auto;width:12px;text-align:center;opacity:.8;font-size:var(--pc-fs-l1);line-height:1;letter-spacing:-2px;cursor:grab;touch-action:none;}
@@ -293,7 +295,9 @@ export const PANEL_CSS = `
     /* 物品清单字段（type:'itemlist'，秘境拾取）：行不可增删，每行 [拖拽 序号] 名称 [数字(0=占位显示上限/无上限)] [拾] [店]。
        容器不单独限高/滚动（整块随面板 .pc-pane 统一滞动），避免清单内嵌滞动条。 */
     .pc-ilist{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}
-    .pc-ilisttop{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+    /* 同 .pc-slisttop：窄屏标题与说明放不下时整段换行 */
+    .pc-ilisttop{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;row-gap:2px;}
+    .pc-ilisttop > .pc-rngtitle{flex:0 0 auto;}
     .pc-irows{display:flex;flex-direction:column;gap:2px;width:100%;padding-right:2px;}
     .pc-irow{display:flex;align-items:center;gap:4px;padding:2px 4px;border-radius:4px;background:rgba(255,255,255,.03);}
     /* 可拖拽排序的 itemlist（fd.sortable）：只手柄可起拖（行内有输入框，整行起拖会抢焦点/选字）；
