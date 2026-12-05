@@ -4,6 +4,8 @@
 // 目前 session.* 仅供观察（日志 / 控制台），未接 reactor 门控——功能不因断线暂停，行为与重构前一致。
 // 依据目标源码 NetMgr：showPanel(1/2/3) 是「通讯中断」弹窗唯一出口(1=onError 2=onTimeOut 3=onClose)；
 // setWaitStatus 标记连接中；onConnect 为连接成功。纯事件驱动，无 UI 遍历。配置实时读 configs.reconnect。
+// 刷新节奏统一：三条判定路径（断线弹窗 / 连接超时 / 活性监视）都先判卡死、再等 intervalSec 才刷新页面；
+//   connectTimeoutSec 只作卡死判定阈值，不参与等待时长。等待期间会话恢复由 markConnected 撤销排队。
 import { createLog } from './log.js';
 import { game } from './game.js';
 import { bus, EVT } from './bus.js';
@@ -46,6 +48,8 @@ const RELOAD_LOG_KEY = 'pocketcc.reloadLog';
 const RELOAD_WINDOW_MS = 5 * 60 * 1000;
 /** @type {number} 窗口内最多刷新次数 */
 const RELOAD_MAX = 3;
+/** @type {boolean} 本轮限流提示是否已打过（活性监视每 2 秒重试判定，去重防刷屏；成功排程或会话恢复后复位） */
+let reloadLimitLogged = false;
 
 /**
  * 读窗口内的刷新时刻列表（已过期项过滤掉）
@@ -80,6 +84,7 @@ function pushReloadLog() {
 /** 清空刷新计数（会话确认健康后调用，避免旧记录卡住下次自愈） */
 function resetReloadLog() {
   sessionStorage.removeItem(RELOAD_LOG_KEY);
+  reloadLimitLogged = false;
 }
 
 /** @type {number|null} 延迟刷新定时器 */
@@ -99,22 +104,26 @@ function cancelReload() {
 
 /**
  * 发现卡死：先广播 unhealthy，再按重连配置与限流决定是否排一次页面刷新。
+ * 所有判定路径统一等待 intervalSec 再刷新（不再有立即刷新分支），等待期间恢复由 markConnected 撤销。
  * @param {string} reason 卡死缘由（日志）
- * @param {boolean} [immediate] 是否立即刷新（跳过 intervalSec 等待）
  */
-function scheduleReload(reason, immediate) {
+function scheduleReload(reason) {
   // 健康态独立于「是否启用自动刷新」：即便重连关着，检测到卡死也广播 unhealthy
   setUnhealthy(reason);
   const rc = configs.reconnect;
   if (!rc.enabled) return;
   if (reloadTimer) return;
   if (!allowReload()) {
-    logNet.info(
-      'reload limit reached within window, auto-reconnect halted, manual action required',
-    );
+    if (!reloadLimitLogged) {
+      reloadLimitLogged = true;
+      logNet.info(
+        'reload limit reached within window, auto-reconnect halted, manual action required',
+      );
+    }
     return;
   }
-  const delay = immediate ? 0 : rc.intervalSec * 1000;
+  reloadLimitLogged = false;
+  const delay = rc.intervalSec * 1000;
   logNet.info(`stuck detected: ${reason}, reloading in ${(delay / 1000).toFixed(0)}s`);
   reloadTimer = setTimeout(() => {
     pushReloadLog();
@@ -131,12 +140,12 @@ function disarmConnectTimeout() {
   }
 }
 
-/** 挂连接超时定时器：到点仍在连接中即判卡死 */
+/** 挂连接超时定时器：到点仍在连接中即判卡死（判定后按 intervalSec 排队刷新） */
 function armConnectTimeout() {
   if (connectTimer) return;
   connectTimer = setTimeout(() => {
     connectTimer = null;
-    if (connectingSince) scheduleReload('connect-timeout', true);
+    if (connectingSince) scheduleReload('connect-timeout');
   }, configs.reconnect.connectTimeoutSec * 1000);
 }
 /** 标记进入重连中（并挂连接超时） */
@@ -193,6 +202,7 @@ let livenessStarted = false;
 /**
  * 启动活性监视轮询（2 秒一次，O(1) 读字段）：
  * 覆盖「静默断线」——客户端走 NetMgr.close() 不触发任何回调，只能靠 states 与 lastReceiveTime 两信号判定。
+ * 判定成立后与其它路径一致：按 intervalSec 排队刷新，期间每拍重试被 reloadTimer 去重。
  */
 function startLivenessWatch() {
   const net = game.get('NetMgr').NET;
@@ -207,7 +217,6 @@ function startLivenessWatch() {
       else if (Date.now() - stuckSince > rc.connectTimeoutSec * 1000) {
         scheduleReload(
           disconnected ? `socket-not-connected(states=${net.states})` : 'no-server-traffic',
-          true,
         );
       }
     } else {
