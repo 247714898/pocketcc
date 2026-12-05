@@ -88,7 +88,8 @@
  *   （服务器超限会拒绝且日志可见，少一层「买不起静默跳过」的隐式闸）。
  * 面板形态（场地 × 军种 × 类型全配）：基地修理厂段 = repairBase 多选（六类码 1..6）+ 普通档/雷神档加速；
  *   战场抢修车间段 = repairCsb 多选（仅雷神档码）+ 单键加速；无双修理厂段 = repairAva 多选 + 普通档/雷神档加速；
- *   加速预算段 = goldDailyCap（钻石日上限，0/空 = 不限，跨场地共享、日账按服务器日界归零）。
+ *   加速预算段 = goldDailyCap（钻石日上限，0/空 = 不限，跨场地共享、日账按服务器日界归零）
+ *   +「今日已用」只读行（goldSpent = 当日成功发出的钻石加速估算和；未读回前显 '—' 不谎报 0）。
  *   加速执行口径：同场地同档方式相同 → 全量一笔（151/815 全量，道具时间池不浪费）；方式混排 → 逐队列点名
  *   （124 钻石单条 / 815 param=队列 id），道具逐队列各自向上取整会比时间池多耗几枚，只在该场景付。
  *   存档 _v=4：migrate 把 v1 三开关 / v2 四字段 / v3 九码映射到类型码集合与五键加速方式（钻石优先/道具/不加速）。
@@ -1074,9 +1075,10 @@ async function execAction(act) {
     return 'rejected';
   }
   rejectStreak = 0;
-  // 钻石花销记入当天日账（服务器日界归日）：面板「钻石日上限」>0 时，下一拍预算按此扣减。
+  // 钻石花销记入当天日账（服务器日界归日）：面板「今日已用」实时读它；「钻石日上限」>0 时下一拍预算按此扣减。
+  //   不限（cap=0）也照记——否则「今日已用」恒为 0，面板看不出当天花了多少。
   //   记的是估价（实际扣费由服务器决定），作为软上限足够；日账未读回前 bump 会被补算，不丢计。
-  if (act.goldCost > 0 && Number(MCFG.goldDailyCap) > 0) {
+  if (act.goldCost > 0) {
     goldLedger.bump('goldSpent', Math.ceil(act.goldCost));
   }
   // 成功：登记在途令牌（逐令牌=已发送 tokens；全量=该域活跃令牌集 pendingTokens）。
@@ -1461,7 +1463,7 @@ const DEFAULT_CFG = defaultConfig();
  * kinds 覆盖本服 + 无双峡谷（AVA/TM/大师赛/传奇小队）+ 天梯三国 + 征服者 + 盟决，跨服战场图内持续自动修理；
  * 秘境（pab）由 world 门控隔离，不放行。places 限 base/world（医院 UI 所在场景）。
  * 面板按场地分三段：基地修理厂 / 战场抢修车间 / 无双修理厂——每段「维修矩阵（每格 select: 不维修/普通/道具/钻石）」；
- * 「加速预算」段为钻石日上限（0=不限）。
+ * 「加速预算」段为钻石日上限（0=不限）+ 「今日已用」只读行（当日钻石加速估算和）。
  * 存档版本 5：migrate 把 v4 数组+速度键合并为每格 mode 对象。
  */
 reactor.register({
@@ -1514,6 +1516,19 @@ reactor.register({
       zeroUnlimited: true,
       placeholder: '不限',
       hint: '所有场地钻石加速共享的当日花销上限；留空或 0 = 不限。按服务器日界每日归零。',
+    },
+    {
+      key: 'goldUsedToday',
+      label: '今日已用',
+      section: '加速预算',
+      type: 'text',
+      get: function (c) {
+        // 日账未读回前显 '—'（不谎报 0）；有上限时按「已用/上限」夹紧展示，不限时只显已用
+        if (!goldLedger.loaded()) return '—';
+        var spent = Math.max(0, Math.ceil(goldLedger.get('goldSpent') || 0));
+        var cap = Number(c && c.goldDailyCap) || 0;
+        return cap > 0 ? Math.min(spent, cap) + '/' + cap : String(spent);
+      },
     },
   ],
   toModuleCfg: function (c) {
