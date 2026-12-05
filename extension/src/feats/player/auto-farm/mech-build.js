@@ -96,6 +96,7 @@ import {
   CMD_PUSH_TOWER,
   CMD_PUSH_ALLIANCE_RECORD,
 } from './constants.js';
+import { tower } from './tower-scanner.js';
 
 /** @type {ReturnType<typeof createLog>} 模块日志器（tag=MECH-BUILD） */
 const log = createLog('MECH-BUILD');
@@ -182,8 +183,8 @@ const cfg = {
   recallRetryMs: 1000 * 30,
   /** 904 撤回被拒的冷却上限（毫秒）：同一 march 反复被拒按指数退避封顶（与 1032 取消同设计语言） */
   recallRetryMaxMs: 1000 * 60 * 5,
-  /** 10452 联盟记录推送唤醒的最小间隔（毫秒）：合并突发推送，防把 1031 全量重拉钉成高频（与宿主 autoFarm 同口径） */
-  pushWakeMinGapMs: 1000 * 4,
+  /** 10452 机械设施记录唤醒的最小间隔（毫秒）：合并设施记录成串（他盟成员连建多座塔）；无关记录已在 onAllianceRecordPush 按内容滤掉 */
+  pushWakeMinGapMs: 1000 * 30,
 };
 
 /** @type {function():boolean} 运行态探针（=宿主 autoFarm 的 aliveFn；install 注入，未注入前恒 false） */
@@ -1574,18 +1575,43 @@ function onTowerPushEvent(ev) {
 }
 
 /**
- * 10452 联盟记录增量推送：只当「活表可能变了」的信号（建塔/毁塔事件），触发权威 1031 重拉。
- * P4：与宿主 autoFarm 同口径做时间去抖——战时联盟记录高频，合并突发防把 1031 全量重拉钉成每推必发
- * （TTL 作废只在真要唤醒时做；被合并掉的推送由 towerRefreshMs 兜底与 10182 推送接住）。
- * @param {object} _ev net 推送事件
+ * 10452 推送载荷 → 记录数组（容错外层结构：数组 / {ret:[]} / {record:{}} / 单条记录）。
+ * @param {object} ev net 推送事件
+ * @returns {Array<object>}
  */
-function onAllianceRecordPush(_ev) {
+function pushRecords(ev) {
+  var d = ev && ev.data;
+  if (!d) return [];
+  if (Array.isArray(d)) return d;
+  if (Array.isArray(d.ret)) return d.ret;
+  if (d.record && typeof d.record === 'object') return [d.record];
+  return [d];
+}
+
+/**
+ * 10452 联盟记录增量推送：只当「设施可能变了」的信号，触发权威 1031 重拉。
+ * 10452 是整条联盟记录流（联盟科技/烟花/入盟等高频记录也走它，实录 spec 25/35/40/58），
+ * 故先按内容闸只留「提到机械设施」的记录（tower.isFacilityRecord）——无关记录到场不重拉不唤醒
+ * （本人塔状态跃迁由 10182 即时推送，漏推由 towerRefreshMs 兜底）；命中记录再按 pushWakeMinGapMs
+ * 合并突发（TTL 作废只在真要唤醒时做，被合并掉的推送由 towerRefreshMs 与 10182 接住）。
+ * @param {object} ev net 推送事件
+ */
+function onAllianceRecordPush(ev) {
   if (!aliveFn()) return;
+  var recs = pushRecords(ev);
+  var hit = false;
+  for (var i = 0; i < recs.length; i++) {
+    if (tower.isFacilityRecord(recs[i])) {
+      hit = true;
+      break;
+    }
+  }
+  if (!hit) return;
   var wall = Date.now();
   if (wall - lastPushWakeAt < cfg.pushWakeMinGapMs) return;
   lastPushWakeAt = wall;
   towersLoadedAt = 0; // 作废 TTL，让本拍真正重打 1031
-  kick('10452 alliance record push');
+  kick('10452 facility record push');
 }
 
 /**
