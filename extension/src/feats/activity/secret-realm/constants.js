@@ -405,6 +405,12 @@ export const ST_BOSS_FIGHTING_END = 28;
 export const ST_BOSS_FEED_END = 29;
 /** @type {number} ST_BOSS_DEAD_END：BOSS 死亡收场 */
 export const ST_BOSS_DEAD_END = 30;
+/**
+ * enigma_realm_boss.region 的「征服者」代号（21）：PabWorldUINew 按 `21===row.region` 判征服者阶段的小地图缩放；
+ *   运行时即**大BOSS**。面板「小BOSS 选择」（boss.pickIds）据此豁免——大BOSS 恒定攻打、不进白名单语义。
+ * @type {number}
+ */
+export const BOSS_REGION_CONQUEROR = 21;
 
 // ─────────── 平台↔BOSS 的区域配对（取自 push 10018 PUSH_TILEINFO 的 `m` 字段）───────────
 /**
@@ -676,6 +682,14 @@ export const TABLE_TIMER = 'enigma_secret_realm_timer';
  * @type {string}
  */
 export const TABLE_REALM = 'enigma_secret_realm';
+/**
+ * BOSS 定义表名（TableName.enigma_realm_boss）：主键 = 瓦片 viewId = 21535 条目的 `bossId`。
+ * 源码两处交叉证实查法：WIPabBoss 用 `tileInfo.extData.viewId` 查行、PabWorldUINew 用 `bossBaseInfo[].bossId` 查行；
+ *   行字段 `name`（loc 键，NWorldPabCommonPopup 直接 `LOCAL.getText(cfg.name)`）/ `desc` / `small_icon` / `region`（21=征服者=大BOSS）。
+ * ⚠ 本表离线无数据（只有 TableName 枚举与上述 UI 引用）→ 面板选项只能运行时 `l10n.tableRows` 枚举。
+ * @type {string}
+ */
+export const TABLE_BOSS = 'enigma_realm_boss';
 /**
  * 已反出的商店经济映射（**只反出了买过的 3 项**，其余必须运行时读表）。
  * 反法：对每次 8542/8543 后的 21525 背包快照做差分（多会话交叉验证）：
@@ -1007,6 +1021,13 @@ export const tuning = {
    * @type {number}
    */
   bossQuickReturnMs: 3500,
+  /**
+   * BOSS 攻打：秒回判定的**物理下界**（毫秒）。发出后低于本值的「回台」采样不是真回台——
+   *   8521 刚发出时 21521 缓存仍是 ARRIVED，立即结算会把残影记成秒回（12-05 问题6 卡死成因）。
+   *   取 1500：远低于真实秒回 ≈2.0s（1128 实录）与正常一轮 4.6~11s，只拦残影。
+   * @type {number}
+   */
+  bossQuickMinTripMs: 1500,
   /**
    * BOSS 攻打：连续秒回达到本值后进入温和退避（次）。
    *   1128 是 27 连败，3 次起退避免把「偶发一次快轮」误判为连败（近距目标正常轮可能偏短）。

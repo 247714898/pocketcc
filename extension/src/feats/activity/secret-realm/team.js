@@ -30,7 +30,8 @@
  *   - 只在非秘境战场跑（teamActive 闸）：进图后队伍已定型、派兵已完成，建队/审批/派兵均无意义。
  *   - Int64 只用 String 比较，请求透传原对象；绝不 Number 化。
  *   - 队长只审批勾选白名单；队员只申请勾选白名单队长的可加入队伍。
- *   - 不自动退队、不准备、不开始战斗；只派兵。
+ *   - 不自动退队、不准备；默认只派兵，勾选自动出发后由队长在战斗中（activity state=4）发 9486 全队进战场，
+ *     未到延迟点/未全员派兵不发。
  *   - 9487 成功后按 teamId+openTime 记账，不因 sendTroops 暂留 false 立即重发。
  *   - 写请求超时后不盲重试：建队先查权威队伍信息，审批/派兵等下一轮推送或快照对账。
  */
@@ -38,11 +39,13 @@ import { Battle } from '../../../core/battle.js';
 import { createCycle } from '../../../core/cycle.js';
 import { sessionGate } from './session.js';
 
-/** 无队伍时建队/列表扫描间隔；队伍内对账间隔 */
-const TEAM_SCAN_MS = 2000;
-const TEAM_SETTLED_MS = 4000;
-/** 建队结果不明后的对账宽限；期间即使读到旧快照也不重复建队 */
-const CREATE_UNCERTAIN_MS = 10000;
+/** 无队伍时建队/列表扫描间隔；队伍内对账间隔（12-05 问题1：检查频率限制在 10s） */
+const TEAM_SCAN_MS = 10000;
+const TEAM_SETTLED_MS = 10000;
+/** 队长审批名单（9479 applyList）拉取最小间隔：推送风暴下也最多每 10s 一次（12-05 问题1） */
+const APPLY_LIST_MIN_MS = 10 * 1000;
+/** 建队结果不明后的对账宽限：覆盖一拍扫描（10s）+余量，超时后至少完整对账一拍才重建，防读到旧快照重复建队 */
+const CREATE_UNCERTAIN_MS = TEAM_SCAN_MS + 5000;
 /** 已成功派兵记账上限（页面会话内有效，防长会话无界增长） */
 const DEPLOY_KEEP = 256;
 /** 活动期外/本场结束/未知阶段的低频探活（9470 是轻量读，推送 21538 仍会即时唤醒） */
@@ -60,7 +63,13 @@ const APPLY_CUTOFF_MS = 5 * 60 * 1000;
 /** 未报名/场次不符时的重判间隔：玩家在游戏内改选场次后，本地面板/推送未必即时，60s 内跟上；期间不发包 */
 const SIGN_POLL_MS = 60 * 1000;
 /** 参与连续拒绝熔断的写动作：读包拒绝只退避，不熔断（请求本身会随下拍重拉） */
-const WRITE_ACTIONS = new Set(['team-create', 'team-apply', 'team-approve', 'team-march']);
+const WRITE_ACTIONS = new Set([
+  'team-create',
+  'team-apply',
+  'team-approve',
+  'team-march',
+  'team-go',
+]);
 /**
  * 终态类拒绝键（服务端 s≠0 时 header.d 的文案键，即 `Ret.reason`）：场次/报名冻结、战场封闭，
  * 窗口内不会自愈，首次即熔断；其余业务拒绝连续 2 次才熔断。字典表 references/字典表.txt。
@@ -82,8 +91,8 @@ function rejectKey(reason) {
 }
 /** 队长兜底轮询；入队申请/成员变化推送（21511/21512/21513）会主动唤醒 */
 const CAPTAIN_POLL_MS = 60 * 1000;
-/** 队员一轮 9476 无可加入队伍后的退避曲线，±10% 抖动防多端同相位 */
-const MEMBER_BACKOFF_MS = [5000, 10000, 15000, 20000, 25000, 30000, 40000, 50000, 60000];
+/** 队员一轮 9476 无可加入队伍后的退避曲线，±10% 抖动防多端同相位；起点 10s（12-05 问题1） */
+const MEMBER_BACKOFF_MS = [10000, 15000, 20000, 25000, 30000, 40000, 50000, 60000];
 
 /** 面板 UID 清单归一：保留精确字符串、按 UID 去重、排除取消勾选项。 */
 export function sanitizeTeamUids(raw) {
@@ -166,6 +175,9 @@ export class TeamEngine {
   #unknownMarch = new Set();
   #createPending = false;
   #createUncertainUntil = 0;
+  /** @type {number} 最近一次 9479 审批名单拉取时刻（毫秒；APPLY_LIST_MIN_MS 节流基准） */
+  #lastApplyListAt = 0;
+  /** 协议符号缺失告警闩：只在进入缺失态时打一行，恢复时再打一行（含缺失键名与解析值） */
   #warnedProtocols = false;
   /** 9470 最近一次拉取时刻（节流） */
   #infoGetAt = 0;
@@ -186,6 +198,12 @@ export class TeamEngine {
   #forceInfo = false;
   /** 成功派兵闩必须跨 pause/resume 的引擎重建；页面刷新自然清空。 */
   static #deployed = new Set();
+  /** 自动出发（9486）记账：键 = teamId+开战时刻，跨 pause/resume 不重发；页面刷新自然清空。 */
+  static #goSent = new Set();
+  /** 战斗阶段锚点（state=4 首次观测的 fightMs/now）：延迟出发从开战时刻起算，快照缺 fightMs 时固定不回退。 */
+  #goAnchorAt = 0;
+  /** 自动出发等待日志闩：延迟等待/等派兵各只打一行，防每拍刷屏。 */
+  #goWaitKey = '';
 
   constructor(env) {
     this.#env = env;
@@ -238,6 +256,8 @@ export class TeamEngine {
       day: c.day === 'sun' ? 'sun' : c.day === 'sat' ? 'sat' : '',
       uids: Array.isArray(c.uids) ? c.uids : [],
       autoMarch: c.autoMarch === true,
+      autoGo: c.autoGo === true,
+      goDelayMin: Math.max(0, Math.min(60, Math.floor(Number(c.goDelayMin) || 0))),
       presets: sanitizeTeamPresets(c.presets),
     };
   }
@@ -403,6 +423,12 @@ export class TeamEngine {
       snap = this.#snapshot();
       tc = this.#env.secret.teamContext(); // 9470 落地后重取：阶段换挡即时生效
     }
+    // 自动出发（12-05 问题2）：放在 !tc.ok 与场次闸之前——开战后（state=4）组队写包已全关，
+    //   但 9486 出发正要在此时由队长发（21512 status 0→1→2，全队进战场）。
+    if (c.autoGo && snap && Number(snap.state) === 4 && tc.team) {
+      const goSleep = await this.#autoGoStep(p, tc, snap, c);
+      if (goSleep > 0) return goSleep;
+    }
     if (!tc.ok) {
       this.#logGate(snap);
       const delay = this.#sleepDelay(snap);
@@ -415,12 +441,20 @@ export class TeamEngine {
     if (c.autoMarch) needed.push('march');
     if (needed.some((key) => !p[key])) {
       if (!this.#warnedProtocols) {
-        this.#env.log.warn('team: protocol symbols incomplete; idle until reprobe succeeds.');
+        const missing = needed.filter((key) => !p[key]);
+        this.#env.log.warn(
+          'team: protocol symbols incomplete (missing=%s, resolved=%s); idle until reprobe succeeds.',
+          missing.join(','),
+          needed.map((key) => key + '=' + (Number(p[key]) || 0)).join(','),
+        );
         this.#warnedProtocols = true;
       }
       return TEAM_SCAN_MS;
     }
-    this.#warnedProtocols = false;
+    if (this.#warnedProtocols) {
+      this.#env.log.info('team: protocol symbols recovered; team writes resumed.');
+      this.#warnedProtocols = false;
+    }
 
     // 场次闸（session.js）：报名场次必须等于配置场次且尚未开战，否则服务端按 FAQ10/FAQ23 拒绝；
     // 未报名(fightTime=0)游戏内连组队按钮都不出（PabTeamBtn），同样停写等玩家选场次。
@@ -560,51 +594,61 @@ export class TeamEngine {
     if (c.mode === 'leader') {
       // 已加入别人的队伍时只做派兵，不越权审批；切回队长模式也不会把它当自己的队。
       if (isLeader) {
-        const list = await this.#secret('sendPBV2', p.applyList, { teamId: team.id });
-        if (!this.#live()) return;
-        if (!isOk(list)) {
-          this.#reject('team-apply-list', list);
-          return;
-        }
-        const apply = list.data && Array.isArray(list.data.apply) ? list.data.apply : [];
-        // 审批成功只代表那一拍已处理；名单/成员均已不含该 UID 时允许离队后重新申请再审批。
-        // 仍出现在成员或待审批名单里的键继续保留，避免推送先后顺序造成重复审批。
-        const present = new Set([
-          ...apply.map((row) => uidText(row && row.uid)),
-          ...members.map((m) => uidText(m && m.uid)),
-        ]);
-        for (const key of this.#approved) {
-          const sep = key.indexOf(':');
-          if (key.slice(0, sep) === tid && !present.has(key.slice(sep + 1)))
-            this.#approved.delete(key);
-        }
-        // applyList 是权威快照：本轮到达即结束“审批结果未知”窗口，下一拍按新快照重判，
-        // 避免一次超时把该 UID 永久卡死；业务拒绝从未入闩，不受影响。
-        for (const key of this.#unknownApprove) {
-          const sep = key.indexOf(':');
-          if (key.slice(0, sep) === tid) this.#unknownApprove.delete(key);
-        }
-        for (const row of apply) {
-          const uid = uidText(row && row.uid);
-          if (!uid || uid === self || !allowed.has(uid)) continue;
-          if (members.some((m) => m && uidText(m.uid) === uid)) continue;
-          const key = tid + ':' + uid;
-          if (this.#approved.has(key) || this.#unknownApprove.has(key)) continue;
-          const r = await this.#secret('sendPBV2', p.approve, { uid: row.uid, op: 1 });
+        // 审批名单拉取限频（12-05 问题1）：推送风暴下每拍都敲 9479 会高频刷请求，
+        //   10s 内只拉一次；成员对账与派兵不受影响。
+        const now0 = Date.now();
+        if (!this.#lastApplyListAt || now0 - this.#lastApplyListAt >= APPLY_LIST_MIN_MS) {
+          this.#lastApplyListAt = now0;
+          const list = await this.#secret('sendPBV2', p.applyList, { teamId: team.id });
           if (!this.#live()) return;
-          if (!isOk(r)) {
-            if (isUncertain(r)) this.#unknownApprove.add(key); // 仅未发出/超时上闩
-            this.#reject('team-approve', r);
+          if (!isOk(list)) {
+            this.#reject('team-apply-list', list);
             return;
           }
-          if (!r.data || Number(r.data.ok) !== 1) {
-            this.#env.log.info('team: approve %s not accepted (ok=%s).', uid, r.data && r.data.ok);
-            return;
+          const apply = list.data && Array.isArray(list.data.apply) ? list.data.apply : [];
+          // 审批成功只代表那一拍已处理；名单/成员均已不含该 UID 时允许离队后重新申请再审批。
+          // 仍出现在成员或待审批名单里的键继续保留，避免推送先后顺序造成重复审批。
+          const present = new Set([
+            ...apply.map((row) => uidText(row && row.uid)),
+            ...members.map((m) => uidText(m && m.uid)),
+          ]);
+          for (const key of this.#approved) {
+            const sep = key.indexOf(':');
+            if (key.slice(0, sep) === tid && !present.has(key.slice(sep + 1)))
+              this.#approved.delete(key);
           }
-          this.#approved.add(key);
-          this.#rejectStreak.delete('team-approve');
-          this.#env.log.info('team: approved member %s.', uid);
-          break; // 一拍一个审批，下一轮按新成员快照继续
+          // applyList 是权威快照：本轮到达即结束“审批结果未知”窗口，下一拍按新快照重判，
+          // 避免一次超时把该 UID 永久卡死；业务拒绝从未入闩，不受影响。
+          for (const key of this.#unknownApprove) {
+            const sep = key.indexOf(':');
+            if (key.slice(0, sep) === tid) this.#unknownApprove.delete(key);
+          }
+          for (const row of apply) {
+            const uid = uidText(row && row.uid);
+            if (!uid || uid === self || !allowed.has(uid)) continue;
+            if (members.some((m) => m && uidText(m.uid) === uid)) continue;
+            const key = tid + ':' + uid;
+            if (this.#approved.has(key) || this.#unknownApprove.has(key)) continue;
+            const r = await this.#secret('sendPBV2', p.approve, { uid: row.uid, op: 1 });
+            if (!this.#live()) return;
+            if (!isOk(r)) {
+              if (isUncertain(r)) this.#unknownApprove.add(key); // 仅未发出/超时上闩
+              this.#reject('team-approve', r);
+              return;
+            }
+            if (!r.data || Number(r.data.ok) !== 1) {
+              this.#env.log.info(
+                'team: approve %s not accepted (ok=%s).',
+                uid,
+                r.data && r.data.ok,
+              );
+              return;
+            }
+            this.#approved.add(key);
+            this.#rejectStreak.delete('team-approve');
+            this.#env.log.info('team: approved member %s.', uid);
+            break; // 一拍一个审批，下一轮按新成员快照继续
+          }
         }
       }
     } else if (!mine && leader && allowed.has(leader)) {
@@ -672,6 +716,78 @@ export class TeamEngine {
       TeamEngine.#deployed.delete(TeamEngine.#deployed.values().next().value);
     }
     this.#env.log.info('team: deployed %d queues to team %s.', marchList.length, tid);
+  }
+
+  /**
+   * 自动出发（9486 TES_GO，12-05 问题2）：战斗中(state=4)由队长在「开战后延迟 X 分钟」按出发。
+   * 游戏口径：仅队长可按（PabTeamPanel.sendHuntMarchStart 发 {teamId}），成功后 21512 status 0→1→2、
+   *   换跨服 ws 进战场；status 非 0 说明已手动/已出发，本场不再发。
+   * 判据：本场未发过（static 闩，键=teamId+战斗锚点）、全员 sendTroops=true（未派兵的人会被落下）。
+   *   未到延迟点睡到点；未就绪 10s 复查（派兵/成员推送会主动唤醒）。
+   * @param {object} p teamProtocols
+   * @param {object} tc teamContext
+   * @param {object} snap activitySnapshot
+   * @param {object} c #cfg() 产物
+   * @returns {Promise<number>} 0=不适用（继续原流程）；>0=本拍睡多久
+   */
+  async #autoGoStep(p, tc, snap, c) {
+    if (!p.go) return 0;
+    const team = tc.team;
+    if (!team) return 0;
+    const isLeader = !!tc.selfUid && tc.selfUid === tc.leaderUid;
+    if (!isLeader) return 0;
+    const tid = uidText(team.id);
+    if (!tid) return 0;
+    // status 已推进（手动出发/已进战场）：本场不再发，等服务端换阶段后随新场次重判
+    if (Number(team.status || 0) !== 0) return 0;
+    const fightMs = Number(snap && snap.fightMs) || 0;
+    // 锚点优先取当前场次开战时刻（逐场变化）；快照缺 fightMs 时固定首次观测值，防“永远差 X 分钟”。
+    //   0 是未置位哨兵，兜底值避开 0（极端 mock 时钟下 Date.now() 可能为 0）。
+    if (fightMs > 0) this.#goAnchorAt = fightMs;
+    else if (!this.#goAnchorAt) this.#goAnchorAt = Date.now() || 1;
+    const key = tid + ':' + this.#goAnchorAt;
+    if (TeamEngine.#goSent.has(key)) return 0;
+    const goAt = this.#goAnchorAt + c.goDelayMin * 60000;
+    const now = Date.now();
+    if (now < goAt) {
+      if (this.#goWaitKey !== 'd' + key) {
+        this.#goWaitKey = 'd' + key;
+        this.#env.log.info(
+          'team: go scheduled in %ds (fight+%dmin, team %s).',
+          Math.round((goAt - now) / 1000),
+          c.goDelayMin,
+          tid,
+        );
+      }
+      return Math.min(goAt - now, IDLE_POLL_MS);
+    }
+    const members = Array.isArray(team.member) ? team.member : [];
+    const deployed = members.filter((m) => m && m.sendTroops).length;
+    if (!members.length || deployed < members.length) {
+      if (this.#goWaitKey !== 'w' + key) {
+        this.#goWaitKey = 'w' + key;
+        this.#env.log.info(
+          'team: go waits for all members deployed (%d/%d, team %s).',
+          deployed,
+          members.length,
+          tid,
+        );
+      }
+      return TEAM_SCAN_MS;
+    }
+    const r = await this.#secret('sendPBV2', p.go, { teamId: team.id });
+    if (!this.#live()) return OFFSCENE_MS;
+    if (!isOk(r)) {
+      this.#reject('team-go', r);
+      return TEAM_SCAN_MS;
+    }
+    TeamEngine.#goSent.add(key);
+    if (TeamEngine.#goSent.size > DEPLOY_KEEP) {
+      TeamEngine.#goSent.delete(TeamEngine.#goSent.values().next().value);
+    }
+    this.#goWaitKey = '';
+    this.#env.log.info('team: hunt march started (9486 go) for team %s.', tid);
+    return OFFSCENE_MS;
   }
 
   #reject(action, r) {

@@ -119,7 +119,7 @@ function mkRig(over = {}) {
       },
     },
     cfg: () => ({ team: cfg }),
-    log: silentLog,
+    log: over.log || silentLog,
   };
   return {
     env,
@@ -447,7 +447,7 @@ test('队员只申请白名单队长，跳过 applied/full 且下轮不重复申
   assert.equal(cmds(rig, P.create).length, 0);
 });
 
-test('无队伍先查 info 再 create；create 超时后宽限期内不立即重建', async (t) => {
+test('无队伍先查 info 再 create；超时后按 10s 节拍对账，每拍先读权威 info', async (t) => {
   const create = deferred();
   const rig = await boot(t, {
     handlers: {
@@ -461,10 +461,12 @@ test('无队伍先查 info 再 create；create 超时后宽限期内不立即重
   );
   create.resolve({ ok: false, code: -1, reason: 'timeout' });
   await flush();
-  await rig.step(2000);
-  await rig.step(2000);
-  assert.equal(cmds(rig, P.create).length, 1);
+  await rig.step(10000);
+  assert.equal(cmds(rig, P.info).length, 2, '第二拍先读权威 info');
+  assert.equal(cmds(rig, P.create).length, 1, '宽限期内（一拍）不重建');
+  await rig.step(10000);
   assert.equal(cmds(rig, P.info).length, 3, '每次对账都必须先读权威 info');
+  assert.equal(cmds(rig, P.create).length, 2, '宽限过后续拍（已读无队伍）才重建');
   assert.equal(cmds(rig, P.teams).length, 0);
 });
 
@@ -627,6 +629,109 @@ test('pause/stop 后迟到的 info/applyList 结果不再触发 create/approve �
   assert.equal(cmds(stopped, P.approve).length, 0, 'stop 后迟到 applyList 不得审批');
 });
 
+// ── 自动出发（9486 TES_GO，12-05 问题2）：战斗中队长发一次、延迟/齐员两闸 ──
+function goTeam(id, memberFlags) {
+  return {
+    id: long(id),
+    uid: long(SELF),
+    status: 0,
+    member: memberFlags.map((sendTroops, i) => ({
+      uid: long(i === 0 ? SELF : MEMBER),
+      sendTroops,
+    })),
+  };
+}
+
+test('自动出发：战斗中队长全员派兵后发一次 9486（Int64 teamId 透传），本场不重发', async (t) => {
+  const team = goTeam('920000000000000131', [true, true]);
+  const base = Date.now(); // boot 前的真实时钟
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'leader', autoGo: true, goDelayMin: 0 },
+    context: { ok: false, team, selfUid: SELF, leaderUid: SELF },
+    protocols: { ...P, go: 9486 },
+    handlers: { [9486]: OK },
+  });
+  t.mock.timers.setTime(base); // 拨到真实量级：开战时刻为正纪元（与线上快照同构）
+  const now = Date.now();
+  rig.snapshotRef.value = {
+    type: 1,
+    state: 4,
+    startMs: now - 7200e3,
+    endMs: now + 3600e3,
+    fightMs: now - 600e3,
+    stageEndMs: now + 3600e3,
+    battlesMs: [now - 600e3],
+    prepareSec: 1800,
+    fightDurSec: 3300,
+  };
+  await rig.wake();
+  assert.deepEqual(
+    rig.sent.map((row) => row.cmd),
+    [9486],
+  );
+  assert.equal(rig.sent[0].body.teamId, team.id, 'Int64 原对象透传，不得 Number 化');
+  await rig.step(60000);
+  assert.equal(cmds(rig, 9486).length, 1, '本场（teamId+fightMs）只发一次');
+});
+
+test('自动出发：延迟未到不发、队员未派兵不发，齐员到点后发', async (t) => {
+  const team = goTeam('920000000000000132', [true, false]);
+  const base = Date.now();
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'leader', autoGo: true, goDelayMin: 1 },
+    context: { ok: false, team, selfUid: SELF, leaderUid: SELF },
+    protocols: { ...P, go: 9486 },
+    handlers: { [9486]: OK },
+  });
+  t.mock.timers.setTime(base);
+  const now = Date.now();
+  rig.snapshotRef.value = {
+    type: 1,
+    state: 4,
+    startMs: now - 7200e3,
+    endMs: now + 3600e3,
+    fightMs: now - 30000,
+    stageEndMs: now + 3600e3,
+    battlesMs: [now - 30000],
+    prepareSec: 1800,
+    fightDurSec: 3300,
+  };
+  await rig.wake();
+  assert.equal(cmds(rig, 9486).length, 0, '延迟（开战+1min）未到不发');
+  await rig.step(30000); // 到点，但仍有队员未派兵
+  assert.equal(cmds(rig, 9486).length, 0, '全员未派兵不发');
+  team.member[1].sendTroops = true;
+  await rig.step(10000);
+  assert.equal(cmds(rig, 9486).length, 1, '齐员到点后发出发');
+});
+
+test('自动出发：非队长（含队员模式）一律不发 9486', async (t) => {
+  const team = goTeam('920000000000000133', [true]);
+  const base = Date.now();
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'member', autoGo: true, goDelayMin: 0 },
+    context: { ok: false, team, selfUid: SELF, leaderUid: UID_B },
+    protocols: { ...P, go: 9486 },
+    handlers: { [9486]: OK },
+  });
+  t.mock.timers.setTime(base);
+  const now = Date.now();
+  rig.snapshotRef.value = {
+    type: 1,
+    state: 4,
+    startMs: now - 7200e3,
+    endMs: now + 3600e3,
+    fightMs: now - 600e3,
+    stageEndMs: now + 3600e3,
+    battlesMs: [now - 600e3],
+    prepareSec: 1800,
+    fightDurSec: 3300,
+  };
+  await rig.wake();
+  await rig.step(60000);
+  assert.equal(cmds(rig, 9486).length, 0, '只有队长可发出发');
+});
+
 // 真实 teamContext 门控契约：假 PabController 驱动，不经 teamContext stub。
 // 组队协议是 TES/V1 族（9475-9487），仅联盟秘境 type=1、state 3（组队窗口）、活动未结束（endTime）
 // 且未过 currStageEndTimeMs 才放行；state 1（休赛）/2（匹配中）/4（战斗中）/5（本场结束）与普通秘境 type=0 均不放行。
@@ -755,7 +860,7 @@ test('开战前 5 分钟停写：不再扫列表/申请，睡到窗口边界', a
   assert.equal(rig.sent.length, 0, '止损窗内不得发 9475/9476/9478');
 });
 
-test('队员 9476 无可加入队伍：主动退避 5s→10s→15s（固定抖动系数）', async (t) => {
+test('队员 9476 无可加入队伍：主动退避 10s→15s→20s（固定抖动系数）', async (t) => {
   t.mock.method(Math, 'random', () => 0.5);
   const rig = await boot(t, {
     cfg: { mode: 'member', uids: [{ uid: UID_B, name: 'B', on: true }] },
@@ -768,21 +873,21 @@ test('队员 9476 无可加入队伍：主动退避 5s→10s→15s（固定抖�
     rig.sent.map((row) => row.cmd),
     [P.info, P.teams],
   );
-  await rig.step(4999);
-  assert.equal(cmds(rig, P.teams).length, 1, '首档退避 5s 内不重扫');
+  await rig.step(9999);
+  assert.equal(cmds(rig, P.teams).length, 1, '首档退避 10s 内不重扫');
   await rig.step(1);
   assert.equal(cmds(rig, P.teams).length, 2);
-  await rig.step(9999);
-  assert.equal(cmds(rig, P.teams).length, 2, '第二档 10s 内不重扫');
+  await rig.step(14999);
+  assert.equal(cmds(rig, P.teams).length, 2, '第二档 15s 内不重扫');
   await rig.step(1);
   assert.equal(cmds(rig, P.teams).length, 3);
-  await rig.step(14999);
-  assert.equal(cmds(rig, P.teams).length, 3, '第三档 15s 内不重扫');
+  await rig.step(19999);
+  assert.equal(cmds(rig, P.teams).length, 3, '第三档 20s 内不重扫');
   await rig.step(1);
   assert.equal(cmds(rig, P.teams).length, 4);
 });
 
-test('队长兜底 60s 轮询 + 21511 申请推送即时唤醒', async (t) => {
+test('队长兜底 60s 轮询；申请推送唤醒受 10s 审批名单限频约束', async (t) => {
   const team = ownTeam('920000000000000112', '180000000000112');
   const rows = [];
   const rig = await boot(t, {
@@ -805,8 +910,10 @@ test('队长兜底 60s 轮询 + 21511 申请推送即时唤醒', async (t) => {
   rig.cfg.uids.push({ uid: UID_B, name: 'B', on: true });
   rig.pushes.get(P.pushApply)();
   await flush();
-  assert.equal(cmds(rig, P.applyList).length, 3, '申请推送应立即唤醒对账');
-  assert.equal(cmds(rig, P.approve).length, 2, '新申请人不需等满 60s');
+  assert.equal(cmds(rig, P.applyList).length, 2, '推送唤醒但不突破 10s 审批名单限频');
+  await rig.step(60000);
+  assert.equal(cmds(rig, P.applyList).length, 3, '60s 兜底拉到新申请');
+  assert.equal(cmds(rig, P.approve).length, 2, '新申请人下一拍审批');
 });
 
 // ── 场次闸（session.js）：每周两场、一号一场，写包要求配置场次==报名场次且未开战 ──
@@ -863,9 +970,11 @@ test('场次闸：配置周日且报名周日，周六窗口允许提前建队',
     prepareSec: 1800,
     fightDurSec: 3300,
   };
-  // 首拍建队后 10s 宽限内不重建，步过宽限看放行路径
+  // 首拍建队后宽限一期（覆盖一拍扫描 + 余量）内不重建，步过宽限看放行路径
   await rig.step(10000);
-  assert.equal(cmds(rig, P.info).length, 1, '放行后应查权威队伍');
+  assert.equal(cmds(rig, P.create).length, 0, '宽限内不重建');
+  await rig.step(10000);
+  assert.equal(cmds(rig, P.info).length, 2, '放行后应查权威队伍');
   assert.equal(cmds(rig, P.create).length, 1, '无队时应建队');
 });
 
@@ -956,7 +1065,9 @@ test('拒绝防护：建队连续两次业务拒绝后熔断到阶段边界，�
     },
   });
   assert.equal(cmds(rig, P.create).length, 1, '首拍建队一次并被拒');
-  await rig.step(10000); // 越过建队 10s 宽限，第二次建队被拒 → 熔断
+  await rig.step(10000); // 宽限内：只对账不重建
+  assert.equal(cmds(rig, P.create).length, 1, '宽限内不重复建队');
+  await rig.step(10000); // 宽限过后重建，第二次被拒 → 熔断
   assert.equal(cmds(rig, P.create).length, 2, '第二次建队被拒');
   const before = rig.sent.length;
   await rig.step(60000);
@@ -1020,8 +1131,49 @@ test('拒绝防护：业务拒绝后下一拍强制补拉 9470 纠偏', async (t
   });
   assert.equal(cmds(rig, 9470).length, 0, '快照新鲜时不发 9470');
   assert.equal(cmds(rig, P.create).length, 1, '首拍建队被拒');
-  await rig.step(2000);
+  await rig.step(10000);
   assert.equal(cmds(rig, 9470).length, 1, '拒绝后下一拍强刷一次 9470 纠偏');
+});
+
+test('协议完整性：缺符号时零发包并报出缺项，补齐后记录恢复', async (t) => {
+  const now = Date.now();
+  const satMs = now + 3600e3;
+  const lines = [];
+  const log = {
+    info: (...args) => lines.push(['info', ...args]),
+    warn: (...args) => lines.push(['warn', ...args]),
+    debug() {},
+    error() {},
+  };
+  const protocols = { ...P, approve: 0 };
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'leader' },
+    context: { ok: true, team: null, selfUid: SELF },
+    snapshot: {
+      type: 1,
+      state: 3,
+      startMs: now - 6 * 3600e3,
+      endMs: now + 30 * 3600e3,
+      fightMs: satMs,
+      stageEndMs: satMs,
+      battlesMs: [satMs, satMs + 23 * 3600e3],
+      prepareSec: 1800,
+      fightDurSec: 3300,
+    },
+    protocols,
+    log,
+    handlers: { [P.info]: { ok: true, code: 0, data: {} } },
+  });
+  assert.equal(rig.sent.length, 0, '缺符号时不得发任何组队包');
+  const warn = lines.find(([lvl]) => lvl === 'warn');
+  assert.ok(warn, '必须打出缺失告警');
+  assert.equal(warn[2], 'approve', '告警必须点名缺的键');
+  assert.match(warn[3], /^info=\d+,create=\d+,applyList=\d+,approve=0$/);
+  protocols.approve = P.approve;
+  await rig.step(10000);
+  assert.equal(cmds(rig, P.info).length, 1, '符号补齐后恢复查询队伍');
+  const recovered = lines.find(([lvl, msg]) => lvl === 'info' && /recovered/.test(msg));
+  assert.ok(recovered, '恢复时必须记录一行');
 });
 
 test('场次闸：未报名停写，游戏内选好场次后 60s 内跟上', async (t) => {
