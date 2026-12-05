@@ -9,6 +9,11 @@
  *     currStageEndTimeMs 到点补拉 ENIGMA_SECRET_ACTIVITY_INFO_GET(8591→V1 9470)。本引擎同范式：
  *     快照缺失/过期/刚跨过边界才补拉 9470（body {uid}），其余时间睡到边界（封顶 6h），绝不 2s 空转。
  *   - 只有 state 3 且未过 stageEnd 才发写包（建队/申请/审批/派兵）；进秘境战场后 teamActive()=false 长睡。
+ *   - 场次闸（session.js）：每周两场（周六/周日）、一号一个周期只能打一场，写包还要求「配置场次 ==
+ *     本人报名场次(fightTime) 且该场未开战」——已参加/已错过周六的号在周日窗口不再发包（否则服务端按
+ *     FAQ10「所选时间的战场结束」/FAQ23「已进战场不可参与后续场次」拒绝，2s 重试即高频刷屏）；
+ *     未报名(fightTime=0)游戏内连组队按钮都不出（PabTeamBtn），同样停写等玩家在游戏内选场次。
+ *     报名周日场的号允许提前在周六窗口组队（游戏 getCreateOrJoinTeamTips 对 type=1 在 state 1/2/3 均不拦）。
  *
  * 报文实证 dashcam-rec-20261129T192914-夺宝.ndjson 等：
  *   9475 {}=>{} 或 {team}；9476 {}=>{team:[{id,uid,members,maxMembers,applied}]}；
@@ -31,6 +36,7 @@
  */
 import { Battle } from '../../../core/battle.js';
 import { createCycle } from '../../../core/cycle.js';
+import { sessionGate } from './session.js';
 
 /** 无队伍时建队/列表扫描间隔；队伍内对账间隔 */
 const TEAM_SCAN_MS = 2000;
@@ -51,6 +57,29 @@ const BOUNDARY_RETRY_MAX = 40;
 const MAX_SLEEP_MS = 6 * 3600 * 1000;
 /** 开战前停止建队/申请：审批与派兵来不及走完，且游戏入口随 state 进 4 关闭 */
 const APPLY_CUTOFF_MS = 5 * 60 * 1000;
+/** 未报名/场次不符时的重判间隔：玩家在游戏内改选场次后，本地面板/推送未必即时，60s 内跟上；期间不发包 */
+const SIGN_POLL_MS = 60 * 1000;
+/** 参与连续拒绝熔断的写动作：读包拒绝只退避，不熔断（请求本身会随下拍重拉） */
+const WRITE_ACTIONS = new Set(['team-create', 'team-apply', 'team-approve', 'team-march']);
+/**
+ * 终态类拒绝键（服务端 s≠0 时 header.d 的文案键，即 `Ret.reason`）：场次/报名冻结、战场封闭，
+ * 窗口内不会自愈，首次即熔断；其余业务拒绝连续 2 次才熔断。字典表 references/字典表.txt。
+ */
+const REJECT_TERMINAL = new Set([
+  'enigma_team_006', // 您未报名本次活动
+  'enigma_team_030', // 所选战场时间不一致
+  'enigma_team_031', // 已截止报名
+  'enigma_team_032', // 该战场已截止报名，请选择其他时间
+  'enigma_team_038', // 已进入战备阶段，无法修改报名时间
+  'enigma_realm17', // 战场即将封闭（收场期）
+]);
+
+/** 从 `键,参数` 形态的拒绝文案中取键部（参数按逗号分隔，判定只用键全等）。 */
+function rejectKey(reason) {
+  const s = String(reason == null ? '' : reason);
+  const i = s.indexOf(',');
+  return (i < 0 ? s : s.slice(0, i)).trim();
+}
 /** 队长兜底轮询；入队申请/成员变化推送（21511/21512/21513）会主动唤醒 */
 const CAPTAIN_POLL_MS = 60 * 1000;
 /** 队员一轮 9476 无可加入队伍后的退避曲线，±10% 抖动防多端同相位 */
@@ -147,6 +176,14 @@ export class TeamEngine {
   #backoffKey = '';
   /** 最近一次窗口闸日志的状态值（同状态不重复打，防 2s 拍刷屏） */
   #gateLogged = null;
+  /** 场次闸最近一次拦截原因（同原因不重复打，防 2s/60s 拍刷屏） */
+  #sessionLogged = null;
+  /** 各写动作连续业务拒绝计数：同动作连续 2 次拒绝即熔断到阶段边界，成功即清零 */
+  #rejectStreak = new Map();
+  /** 熔断截止时刻：到期前整拍睡，不发任何组队包（跨窗口自然过期） */
+  #rejectLockUntil = 0;
+  /** 业务拒绝后置位：下一拍强制补拉 9470，纠正本地陈旧的场次/阶段快照 */
+  #forceInfo = false;
   /** 成功派兵闩必须跨 pause/resume 的引擎重建；页面刷新自然清空。 */
   static #deployed = new Set();
 
@@ -197,6 +234,8 @@ export class TeamEngine {
     const c = this.#env.cfg().team || {};
     return {
       mode: c.mode === 'member' ? 'member' : 'leader',
+      // 参赛场次：空串=不设闸（旧装配兼容，退回原行为）；index.js 归一后恒为 sat/sun
+      day: c.day === 'sun' ? 'sun' : c.day === 'sat' ? 'sat' : '',
       uids: Array.isArray(c.uids) ? c.uids : [],
       autoMarch: c.autoMarch === true,
       presets: sanitizeTeamPresets(c.presets),
@@ -228,7 +267,11 @@ export class TeamEngine {
     if (!p.infoGet || typeof secret.noteActivityInfo !== 'function') return;
     const snap = this.#snapshot();
     const now = Date.now();
-    const stale = !snap || !(snap.endMs > now) || (snap.stageEndMs > 0 && now >= snap.stageEndMs);
+    // 业务拒绝后强制补拉一次（仍受 3s 节流）：场次/阶段可能已在服务端变化，
+    // 先用权威 info 纠偏，再让下一拍闸按新快照重判。
+    const force = this.#forceInfo;
+    const stale =
+      force || !snap || !(snap.endMs > now) || (snap.stageEndMs > 0 && now >= snap.stageEndMs);
     if (!stale) {
       this.#boundaryMisses = 0;
       return;
@@ -243,6 +286,7 @@ export class TeamEngine {
       return;
     }
     const data = r.data || {};
+    this.#forceInfo = false;
     secret.noteActivityInfo(data.info || data);
   }
 
@@ -289,6 +333,17 @@ export class TeamEngine {
     const d = wake - now;
     if (d <= 0) return BOUNDARY_RETRY_MS;
     return Math.min(Math.max(d, BOUNDARY_RETRY_MS), MAX_SLEEP_MS);
+  }
+
+  /** 场次闸日志：只在拦截原因变化时打一行（改配置/报名后原因翻转即重打）。 */
+  #logSession(reason, day) {
+    if (this.#sessionLogged === reason) return;
+    this.#sessionLogged = reason;
+    this.#env.log.info(
+      'team: session gate closed (day=%s, reason=%s); no team write until it resolves.',
+      day || '-',
+      reason,
+    );
   }
 
   /** 窗口闸日志：只在 state 变化时打一行，避免每秒一次的 `idle` 刷屏。 */
@@ -338,6 +393,9 @@ export class TeamEngine {
     const allowed = new Set(c.uids.map((r) => r.uid));
     const p = this.#env.secret.teamProtocols();
     let tc = this.#env.secret.teamContext();
+    // 连续业务拒绝熔断：到点前整拍睡，不发任何组队包；到期自然恢复并按最新快照重判。
+    if (this.#rejectLockUntil > Date.now()) return this.#rejectLockUntil - Date.now();
+    this.#rejectLockUntil = 0;
     let snap = this.#snapshot();
     if (p.infoGet) {
       await this.#refreshActivity(p, tc.selfUid);
@@ -363,6 +421,24 @@ export class TeamEngine {
       return TEAM_SCAN_MS;
     }
     this.#warnedProtocols = false;
+
+    // 场次闸（session.js）：报名场次必须等于配置场次且尚未开战，否则服务端按 FAQ10/FAQ23 拒绝；
+    // 未报名(fightTime=0)游戏内连组队按钮都不出（PabTeamBtn），同样停写等玩家选场次。
+    const gate = sessionGate(snap, c.day, Date.now());
+    if (!gate.ok) {
+      this.#logSession(gate.reason, c.day);
+      // 未报名/报名场次还在未来：玩家可能刚在游戏内改选，60s 重判一次；
+      // 报名场次已过（周六已参加/已错过且配置周日）：报名自战备阶段起冻结（FAQ4/17/19），
+      // 本窗口内不会再变，直接睡到阶段边界，窗口内不空转、不发包。
+      const cap = this.#sleepDelay(snap);
+      const fightMs = Number(snap && snap.fightMs) || 0;
+      const pollable =
+        gate.reason === 'not-signed' || (gate.reason === 'sign-mismatch' && fightMs > Date.now());
+      const want = pollable ? SIGN_POLL_MS : cap;
+      const delay = cap > 0 ? Math.min(want, cap) : want;
+      return delay > 0 ? delay : TEAM_SCAN_MS;
+    }
+    this.#sessionLogged = null;
 
     // 窗口内但已到开战前止损窗：建队/申请都来不及走完审批与派兵，停写等开战
     if (snap && snap.fightMs > 0 && Date.now() >= snap.fightMs - APPLY_CUTOFF_MS && !tc.team) {
@@ -447,6 +523,7 @@ export class TeamEngine {
     }
     this.#resetBackoff();
     this.#applied.add(tid);
+    this.#rejectStreak.delete('team-apply');
     this.#env.log.info('team: applied to leader %s.', uidText(target.uid));
     return 1200;
   }
@@ -464,7 +541,10 @@ export class TeamEngine {
     }
     const team = r.data && r.data.team;
     this.#createUncertainUntil = Date.now() + CREATE_UNCERTAIN_MS;
-    if (team) this.#env.log.info('team: created team %s.', uidText(team.id));
+    if (team) {
+      this.#rejectStreak.delete('team-create');
+      this.#env.log.info('team: created team %s.', uidText(team.id));
+    }
   }
 
   async #inTeam(tc, p, c, allowed) {
@@ -522,6 +602,7 @@ export class TeamEngine {
             return;
           }
           this.#approved.add(key);
+          this.#rejectStreak.delete('team-approve');
           this.#env.log.info('team: approved member %s.', uid);
           break; // 一拍一个审批，下一轮按新成员快照继续
         }
@@ -586,6 +667,7 @@ export class TeamEngine {
       return;
     }
     TeamEngine.#deployed.add(key);
+    this.#rejectStreak.delete('team-march');
     if (TeamEngine.#deployed.size > DEPLOY_KEEP) {
       TeamEngine.#deployed.delete(TeamEngine.#deployed.values().next().value);
     }
@@ -595,8 +677,31 @@ export class TeamEngine {
   #reject(action, r) {
     const code = r ? r.code : -1;
     const reason = r && r.reason;
-    if (code === -1)
+    if (code === -1) {
       this.#env.log.warn('team: %s was not sent or timed out; awaiting reconciliation.', action);
-    else this.#env.log.info('team: %s rejected (code=%s, reason=%s).', action, code, reason || '-');
+      return;
+    }
+    this.#env.log.info('team: %s rejected (code=%s, reason=%s).', action, code, reason || '-');
+    if (!WRITE_ACTIONS.has(action)) return;
+    // 业务拒绝：置位强制补拉，下一拍先用 9470 纠偏再按新快照重判；
+    // 终态文案键（场次/报名冻结、战场封闭）首次即熔断，纠偏顺延到熔断到期后的第一拍；
+    // 其余拒绝连续两次才熔断，避免固定节拍撞同一堵墙（建队 10s、审批/派兵 4s+）。
+    this.#forceInfo = true;
+    const key = rejectKey(reason);
+    const terminal = REJECT_TERMINAL.has(key);
+    const n = (this.#rejectStreak.get(action) || 0) + 1;
+    this.#rejectStreak.set(action, n);
+    if (!terminal && n < 2) return;
+    const cap = this.#sleepDelay(this.#snapshot());
+    this.#rejectLockUntil = Date.now() + (cap > 0 ? cap : MAX_SLEEP_MS);
+    this.#rejectStreak.clear();
+    this.#env.log.warn(
+      terminal
+        ? 'team: %s rejected (code=%s, reason=%s); terminal reject, team writes paused until next boundary.'
+        : 'team: %s rejected twice (code=%s, reason=%s); team writes paused until next boundary.',
+      action,
+      code,
+      key || '-',
+    );
   }
 }

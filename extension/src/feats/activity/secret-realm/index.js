@@ -48,7 +48,7 @@
  *   - **秘境隔离**：core/scene-watcher.js 的 world 门对 kind===pab 收口——秘境图内除显式声明 kinds:['pab'] 的
  *     本 feat 外一律 pause，故本 feat 无需声明 offInCombat，日常/战斗类 feat 也不用逐个声明。
  *
- * 分层：index.js 装配 + 七地图引擎（capture/pickup/heal/boss/shop/pilot/scout）+ 组队引擎 + constants.js 协议字典；
+ * 分层：index.js 装配 + 七地图引擎（capture/pickup/heal/boss/shop/pilot/scout）+ 组队引擎（team.js，写包前过 session.js 场次闸）+ constants.js 协议字典；
  *   feats 间不互 import。
  */
 import { reactor } from '../../../core/reactor.js';
@@ -65,6 +65,7 @@ import { PilotEngine } from './pilot.js';
 import { PLANS, planIds } from './plans.js';
 import { ScoutEngine } from './scout.js';
 import { TeamEngine, sanitizeTeamUids, sanitizeTeamPresets } from './team.js';
+import { sunLocked, sessionStatusText } from './session.js';
 import {
   CMD_MARCH_MOVE,
   TABLE_ITEM,
@@ -128,7 +129,7 @@ var offWorld = null;
  *     低保 type3 前置闸不受本总闸与 drive 约束——系统默认行为，队长/队员同权）；
  *   drive=自动驾驶 {enabled,warnStand,shopDwellMs,hopMaxSec,petLevel,planeLeadSec,drivePlan}（enabled=面板 driveEnabled 总闸（默关）；warnStand=driveWarnStand 攻击警告硬刚到底（缺省 false=验真后立即转移，勾=全点位原地应战不自动撤离，仅队长自动驾驶生效）；BOSS 窗上平台/大BOSS 前定点商店勤务归开车方案（plans.js 含 BOSS 档即上平台、default 方案 shopErrand 旗标即勤务）；战败复活/连输 2 场即逃为系统默认行为（无子闸）；shopDwellMs=到店驻留毫秒（面板秒×1000，默认 25000）；hopMaxSec=巡航单跳车程上限秒（面板 driveHopSec，默认 10；超限不长途直冲、就近资源/平台/野怪作跳板，见 pilot.js）；petLevel=drivePetLevel 抓宠等级 select（0=不抓宠：全程不去 172、已在 172 立即撤出且 capture 拒拍普通野宠窗；1~4=至少 N 星，喂给 #objective('beast') 的 minQ，见 pilot.js/plans.js beastOff）；planeLeadSec=drivePlaneLeadSec 大BOSS 开台前预置挪台窗口秒（夹 [0,600]，缺省 60=1 分钟，见 pilot.js #bossWindow lead 档）；drivePlan=开车方案 id（缺省 'default'，§15.8），见 pilot.js）。
  *   侦察无 modCfg 键：scout.js 直读 drive.enabled && drive.petLevel>0 派生闸（选抓宠即默认先侦察确认星级）。
- * @type {{pickItems:Object<string,{on:number,max:number,shop?:number}>, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:{enabled:boolean}, drive:{enabled:boolean,warnStand:boolean,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}}}
+ * @type {{pickItems:Object<string,{on:number,max:number,shop?:number}>, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:{enabled:boolean}, drive:{enabled:boolean,warnStand:boolean,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}, team:{mode:string,day:string,uids:Array<{uid:string,name:string,on:boolean}>,autoMarch:boolean,presets:number[]}}}
  */
 /**
  * BOSS 攻打固定档（面板不给开关）：攻打/投喂/石头恒开、轮次无限、就近选档，relocate（自动挪台，风险最高）恒关。
@@ -161,7 +162,7 @@ var modCfg = {
   },
   leave: { enabled: false },
   scout: { enabled: false },
-  team: { mode: 'leader', uids: [], autoMarch: false, presets: [1, 0, 0] },
+  team: { mode: 'leader', day: 'sat', uids: [], autoMarch: false, presets: [1, 0, 0] },
 };
 
 /**
@@ -708,7 +709,7 @@ function sanitizeDrive(raw) {
 /**
  * 面板配置 → 模块配置（registry 侧 toModuleCfg 的**唯一**归一化入口；configure 直接整体接收本函数产物，
  *   绝不再调一次，否则嵌套产物会被当成面板平铺配置二次归一，见 configure 的踩坑注释）。
- * 物品拾取/增益井/拍宠物/编队治疗无开关（恒生效），故只归一可配置子项 pickItems / pickOrder / buffEffects / boss / shop / drive。
+ * 物品拾取/增益井/拍宠物/编队治疗无开关（恒生效），故只归一可配置子项 pickItems / pickOrder / buffEffects / boss / shop / drive / team。
  * `pickRank` 由 pickOrder 预先摊平成 `{池 key: 下标}`：拾取排序每批候选都要查序，不在热路径上做 indexOf。
  * @param {object} c 面板原配置
  * @returns {{pickItems:object, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:object}}
@@ -730,6 +731,8 @@ function buildModuleCfg(c) {
     drive: sanitizeDrive(pickDriveRaw(raw)),
     team: {
       mode: raw.teamMode === 'member' ? 'member' : 'leader',
+      // 参赛场次：周六=本周期第一场、周日=第二场；旧档无此键时由 defaults 补 sat
+      day: raw.teamDay === 'sun' ? 'sun' : 'sat',
       uids: sanitizeTeamUids(raw.teamUids),
       autoMarch: raw.teamAutoMarch === true,
       presets: sanitizeTeamPresets([
@@ -900,6 +903,7 @@ reactor.register({
     drivePetLevel: 4,
     drivePlaneLeadSec: 60,
     drivePlan: 'default',
+    teamDay: 'sat',
     teamMode: 'leader',
     teamUids: [],
     teamAutoMarch: false,
@@ -908,6 +912,7 @@ reactor.register({
     teamMarchPreset3: 0,
   },
   // 配置版本 v3：组队模式/UID/三槽派兵字段；v2 的抓宠与侦察迁移仍保留。
+  // teamDay（参赛场次）为后加键：读盘时 assignDefaults 先给存量档补默认值，无需升版本。
   version: 3,
   /**
    * 旧档迁移：v0/v1 的 driveBeast(布尔)+driveBeastQuality(1~5) → v2 的 drivePetLevel(0~4)；v3 增加组队字段。
@@ -940,6 +945,34 @@ reactor.register({
     return out;
   },
   fields: [
+    {
+      key: '_teamSession',
+      type: 'text',
+      label: '本周期场次',
+      section: '自动组队',
+      get: function () {
+        return sessionStatusText(secretRealm.activitySnapshot(), Date.now());
+      },
+    },
+    {
+      key: 'teamDay',
+      type: 'select',
+      label: '参赛场次',
+      section: '自动组队',
+      options: function () {
+        // 周日置灰 = 周六场已开战且服务端没把报名顺延到周日（sunLocked 与写包闸同口径）：
+        // 已参加过周六的号服务端不会再允许参加周日（FAQ23），此时候选只剩周六（已过则等下周期）。
+        return [
+          { value: 'sat', label: '周六（第一场）' },
+          {
+            value: 'sun',
+            label: '周日（第二场）',
+            disabled: sunLocked(secretRealm.activitySnapshot(), Date.now()),
+          },
+        ];
+      },
+      hint: '每周两场一个号只能参加一场：周六=本周期第一场、周日=第二场。发建队/申请/审批/派兵前校验本号报名场次与该选择一致且尚未开战，不一致或已过即停写（未报名请先在游戏内选场次）。周日置灰=本周期已无法参加周日（周六场已开战且报名未顺延到周日）。',
+    },
     {
       key: 'teamMode',
       type: 'select',
