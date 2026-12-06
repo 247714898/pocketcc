@@ -73,8 +73,6 @@ import {
   TABLE_BEAST,
   TABLE_BEAST_TYPE,
   TABLE_EFFECT_BUFF,
-  TABLE_BOSS,
-  BOSS_REGION_CONQUEROR,
   ITEM_TYPE_PAB,
   DEFAULT_BUFF_EFFECTS,
   BUFF_SLOT_MAX,
@@ -125,9 +123,11 @@ var offWorld = null;
  *     on=拾取渠道、shop=商店补货渠道（仅货表在售道具可勾）、max=两渠道共用的目标持有量 T；
  *   pickOrder=拖拽得到的池 key 序（下标即优先级，未排过序为空数组）；pickRank=它的反查表 `{key: idx}`（引擎用）；
  *   buffEffects=要拿的增益类（effect_buff 数组，默认三类；空=不限即六类全要）；
- *   boss=BOSS 攻打档 {enabled,order,maxRounds,stone,relocate,feed,pickIds}：攻打/投喂/石头恒开、轮次无限、就近选档、
- *     relocate 恒关（不自动挪台）——大小BOSS 时间错开不同现，次序项不影响选目标；pickIds=面板「小BOSS 选择」
- *     （空=全打；大BOSS 表 region===21 恒打不受限）；仅队长可发（引擎内 isTeamLeader 已闸）；
+ *   boss=BOSS 攻打档 {enabled,order,maxRounds,stone,relocate,feed,smallBossMode,progress}：攻打/投喂/石头恒开、轮次无限、就近选档、
+ *     relocate 恒关（不自动挪台）——大小BOSS 时间错开不同现，次序项不影响选目标；smallBossMode=面板「小BOSS 攻打」
+ *     （0=不打 / 1=只打一只（就近，一局锁一次）/ 2=两只都打（左上先 1 刀→右下打到底））；
+ *     progress=运行时进度账（leftHits 左上已成行刀数、soloPick 就近锁定的位置、soloHits 锁定只已成行刀数，
+ *     场次键变化即清零，pilot 只读同账选平台）；大BOSS 表 region===21 恒打不受限；仅队长可发（引擎内 isTeamLeader 已闸）；
  *   shop=商店补货派生总闸 {enabled}（enabled 非用户勾选，而是 pickItems 是否存在 shop=1 项的派生态；且**只在队伍已停靠 161 商店点时**补货，见 shop.js；
  *     低保 type3 前置闸不受本总闸与 drive 约束——系统默认行为，队长/队员同权）；
  *   drive=自动驾驶 {enabled,warnStand,shopDwellMs,hopMaxSec,petLevel,planeLeadSec,drivePlan}（enabled=面板 driveEnabled 总闸（默关）；warnStand=driveWarnStand 攻击警告硬刚到底（缺省 false=验真后立即转移，勾=全点位原地应战不自动撤离，仅队长自动驾驶生效）；BOSS 窗上平台/大BOSS 前定点商店勤务归开车方案（plans.js 含 BOSS 档即上平台、default 方案 shopErrand 旗标即勤务）；战败复活/连输 2 场即逃为系统默认行为（无子闸）；shopDwellMs=到店驻留毫秒（面板秒×1000，默认 25000）；hopMaxSec=巡航单跳车程上限秒（面板 driveHopSec，默认 10；超限不长途直冲、就近资源/平台/野怪作跳板，见 pilot.js）；petLevel=drivePetLevel 抓宠等级 select（0=不抓宠：全程不去 172、已在 172 立即撤出且 capture 拒拍普通野宠窗；1~4=至少 N 星，喂给 #objective('beast') 的 minQ，见 pilot.js/plans.js beastOff）；planeLeadSec=drivePlaneLeadSec 大BOSS 开台前预置挪台窗口秒（夹 [0,600]，缺省 60=1 分钟，见 pilot.js #bossWindow lead 档）；drivePlan=开车方案 id（缺省 'default'，§15.8），见 pilot.js）。
@@ -135,11 +135,12 @@ var offWorld = null;
  * @type {{pickItems:Object<string,{on:number,max:number,shop?:number}>, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:{enabled:boolean}, drive:{enabled:boolean,warnStand:boolean,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}, team:{mode:string,day:string,uids:Array<{uid:string,name:string,on:boolean}>,autoMarch:boolean,autoGo:boolean,goDelayMin:number,presets:number[]}}}
  */
 /**
- * BOSS 攻打固定档（面板只留一项「小BOSS 选择」bossPickIds，其余无开关）：攻打/投喂/石头恒开、轮次无限、就近选档，relocate（自动挪台，风险最高）恒关。
+ * BOSS 攻打固定档（面板只留一项「小BOSS 攻打」smallBossMode，其余无开关）：攻打/投喂/石头恒开、轮次无限、就近选档，relocate（自动挪台，风险最高）恒关。
  *   仅队长可发——8521 驱动的是全队那一条行军（boss.js 内 isTeamLeader 已闸）；大小BOSS 时间错开、不同现，
  *   故次序项不影响选目标，order 保留 'guard' 仅因 boss.js #orderCmp 需要一个合法值。
- *   pickIds 由 buildModuleCfg 从面板 bossPickIds 归一注入（本常量里的空数组只是「不限」兜底形状）。
- * @type {{enabled:boolean,order:string,maxRounds:number,stone:boolean,relocate:boolean,feed:boolean,pickIds:number[]}}
+ *   smallBossMode 由 buildModuleCfg 从面板归一注入（本常量里的 0=不打小BOSS）；progress 运行时新建
+ *   （leftHits 记左上已成行刀数——两只都打时打满 1 刀即转右下；soloPick/soloHits 供只打一只锁定就近一只）。
+ * @type {{enabled:boolean,order:string,maxRounds:number,stone:boolean,relocate:boolean,feed:boolean,smallBossMode:number}}
  */
 const BOSS_AUTO = Object.freeze({
   enabled: true,
@@ -148,7 +149,7 @@ const BOSS_AUTO = Object.freeze({
   stone: true,
   relocate: false,
   feed: true,
-  pickIds: [],
+  smallBossMode: 0,
 });
 
 var modCfg = {
@@ -156,7 +157,9 @@ var modCfg = {
   pickOrder: [],
   pickRank: {},
   buffEffects: DEFAULT_BUFF_EFFECTS.slice(),
-  boss: BOSS_AUTO,
+  boss: Object.assign({}, BOSS_AUTO, {
+    progress: { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 },
+  }),
   shop: { enabled: false },
   drive: {
     enabled: false,
@@ -288,33 +291,6 @@ function beastLabel(row, cfgId) {
     }
   }
   return _beastTypeName[type] || '#pet:' + cfgId;
-}
-
-/**
- * 「小BOSS 选择」选项列表（面板 multiopts 数据源）：枚举 enigma_realm_boss 全表行，
- *   剔除 `region===BOSS_REGION_CONQUEROR` 的征服者（大BOSS 恒定攻打、不给开关），标签取行 `.name` loc 键译文 + `(#id)` 便于对账。
- * 表未就绪回空数组（面板显示暂无可选项，引擎按「不限」跑）。
- * @returns {Array<{value:number,label:string}>}
- */
-function buildBossPickOptions() {
-  const out = [];
-  try {
-    const rows = l10n.tableRows(TABLE_BOSS) || [];
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      if (!r) continue;
-      const id = Math.floor(Number(r.id));
-      if (!(id > 0)) continue;
-      if (Number(r.region) === BOSS_REGION_CONQUEROR) continue;
-      out.push({ value: id, label: rowLabel(r, id) + ' (#' + id + ')' });
-    }
-  } catch (e) {
-    /* 表未就绪 → 空选项（引擎按「不限」跑） */
-  }
-  out.sort(function (a, b) {
-    return a.value - b.value;
-  });
-  return out;
 }
 
 /**
@@ -747,23 +723,14 @@ function sanitizeDrive(raw) {
 }
 
 /**
- * 面板「小BOSS 选择」（multiopts，number[]）→ boss.pickIds 白名单：只留正整数、去重；非法/非数组回空数组（=不限）。
+ * 面板「小BOSS 攻打」→ boss.smallBossMode：只认 0=不打 / 1=只打一只（就近）/ 2=两只都打，其余回 0。
+ *   位置由本体坐标归属固定锚点（constants.pabSmallBossPick），与每场轮换的 bossId 无关。
  * @param {*} v 面板原值
- * @returns {number[]}
+ * @returns {number}
  */
-function sanitizeBossPickIds(v) {
-  if (!Array.isArray(v)) return [];
-  const out = [];
-  const seen = {};
-  for (let i = 0; i < v.length; i++) {
-    const n = Number(v[i]);
-    if (!Number.isFinite(n)) continue;
-    const id = Math.floor(n);
-    if (!(id > 0) || seen[id]) continue;
-    seen[id] = 1;
-    out.push(id);
-  }
-  return out;
+function sanitizeSmallBossMode(v) {
+  const n = Math.floor(Number(v));
+  return n === 1 || n === 2 ? n : 0;
 }
 
 /**
@@ -785,8 +752,12 @@ function buildModuleCfg(c) {
     pickOrder: order,
     pickRank: rank,
     buffEffects: sanitizeBuffEffects(c && c.buffEffects, BUFF_SLOT_MAX),
-    // boss.pickIds：面板「小BOSS 选择」→ 白名单（空=不限）；大BOSS（表 region===21）引擎侧恒打，不受本清单约束。
-    boss: Object.assign({}, BOSS_AUTO, { pickIds: sanitizeBossPickIds(raw.bossPickIds) }),
+    // boss.smallBossMode：面板「小BOSS 攻打」三档（0=不打 / 1=只打一只（就近）/ 2=两只都打）；
+    // progress 每次新对象（leftHits/soloPick/soloHits 由 boss.js 运行时记账、pilot 只读）。
+    boss: Object.assign({}, BOSS_AUTO, {
+      smallBossMode: sanitizeSmallBossMode(raw.smallBossMode),
+      progress: { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 },
+    }),
     // 商店无独立开关：只要持有清单里有任一行勾了「店」渠道就自动补货（enabled 为派生态，供 shop.js #tick 读）
     shop: { enabled: shopRestockWanted(pickItems) },
     drive: sanitizeDrive(pickDriveRaw(raw)),
@@ -966,13 +937,13 @@ reactor.register({
     drivePetLevel: 4,
     drivePlaneLeadSec: 60,
     drivePlan: 'default',
+    smallBossMode: 1,
     teamDay: 'sat',
     teamMode: 'leader',
     teamUids: [],
     teamAutoMarch: false,
     teamAutoGo: false,
     teamGoDelayMin: 0,
-    bossPickIds: [],
     teamMarchPreset1: 1,
     teamMarchPreset2: 0,
     teamMarchPreset3: 0,
@@ -1065,28 +1036,9 @@ reactor.register({
     {
       key: 'teamAutoMarch',
       type: 'checkbox',
-      label: '入队后自动派兵',
+      label: '自动派兵',
       section: '自动组队',
       hint: '默认关。仅给本人尚未派兵的队伍派出下面三槽预设；不自动准备、不开始战斗、不退出队伍。三槽共享兵力/英雄/军阵额度。',
-    },
-    {
-      key: 'teamAutoGo',
-      type: 'checkbox',
-      label: '自动出发',
-      section: '自动组队',
-      hint: '默认关。开战后（战斗阶段）由队长自动发「出发」全队进战场；仅队长生效、需全员已派兵；手动出发过不会重复发。',
-    },
-    {
-      key: 'teamGoDelayMin',
-      type: 'number',
-      label: '延迟出发(分钟)',
-      section: '自动组队',
-      min: 0,
-      step: 1,
-      showIf: function (cfg) {
-        return !!(cfg && cfg.teamAutoGo);
-      },
-      hint: '从开战时刻起延迟多少分钟发「出发」（0~60，默认 0=开战立即发）。',
     },
     ...[1, 2, 3].map(function (slot) {
       return {
@@ -1111,6 +1063,25 @@ reactor.register({
         hint: '三槽按顺序派出，可选同一预设；0=空槽。派兵前一次性重算三槽共享额度。',
       };
     }),
+    {
+      key: 'teamAutoGo',
+      type: 'checkbox',
+      label: '自动出发',
+      section: '自动组队',
+      hint: '默认关。开战后（战斗阶段）由队长自动发「出发」全队进战场；仅队长生效、需全员已派兵；手动出发过不会重复发。',
+    },
+    {
+      key: 'teamGoDelayMin',
+      type: 'number',
+      label: '延迟出发(分钟)',
+      section: '自动组队',
+      min: 0,
+      step: 1,
+      showIf: function (cfg) {
+        return !!(cfg && cfg.teamAutoGo);
+      },
+      hint: '从开战时刻起延迟多少分钟发「出发」（0~60，默认 0=开战立即发）。',
+    },
     {
       key: 'pickItems',
       type: 'itemlist',
@@ -1146,17 +1117,9 @@ reactor.register({
       hint: '空=六类全要；三槽不装同类、更强自动替换，每轮最多装一枚。仅队长生效。',
     },
     {
-      key: 'bossPickIds',
-      type: 'multiopts',
-      label: '小BOSS 选择',
-      section: 'BOSS 攻打',
-      options: buildBossPickOptions,
-      hint: '不勾=所有小BOSS 都打（默认）；勾选后只打勾中的小BOSS。大BOSS 恒定攻打、不受本清单影响；未勾的小BOSS 自动驾驶也不会开上去空等。',
-    },
-    {
       key: 'driveEnabled',
       type: 'checkbox',
-      label: '自动驾驶（自动开往资源点/BOSS/商店）',
+      label: '自动驾驶（异能井/商店/BOSS）',
       section: '自动驾驶',
       hint: '默认关（风险最高）：开启后自动驾驶统一决定去向——受击逃营帐、BOSS 窗上平台、缺料去商店、空闲巡航资源/掉落箱。仅队长生效。',
     },
@@ -1200,7 +1163,7 @@ reactor.register({
       label: '抓宠等级',
       section: '自动驾驶',
       options: [
-        { value: 0, label: '不抓宠' },
+        { value: 0, label: '不抓' },
         { value: 1, label: '至少1星' },
         { value: 2, label: '至少2星' },
         { value: 3, label: '至少3星' },
@@ -1209,12 +1172,24 @@ reactor.register({
       showIf: function (cfg) {
         return !!(cfg && cfg.driveEnabled);
       },
-      hint: '不抓宠=完全不打野（172 不当落脚/跳板；已停在野宠点立即撤出、拒拍）；≥N 星只抓不低于 N 星野宠，未侦察按 2 星计。选抓宠后侦察默认生效（先免费预检确认星级）。手动接管时本开关随自动驾驶自动取消，再勾即恢复。',
+      hint: '不抓=完全不打野（172 不当落脚/跳板；已停在野宠点立即撤出、拒拍）；≥N 星只抓不低于 N 星野宠，未侦察按 2 星计。选抓宠后侦察默认生效（先免费预检确认星级）。手动接管时本开关随自动驾驶自动取消，再勾即恢复。',
+    },
+    {
+      key: 'smallBossMode',
+      type: 'select',
+      label: '小BOSS 攻打',
+      section: '自动驾驶',
+      options: [
+        { value: 0, label: '不打' },
+        { value: 1, label: '只打一只' },
+        { value: 2, label: '两只都打' },
+      ],
+      hint: '不打=放弃小BOSS（大BOSS 恒打）；只打一只=按就近原则选中一只打到底；两只都打=先打左上 1 次、随即转右下打到底。仅队长生效。',
     },
     {
       key: 'drivePlaneLeadSec',
       type: 'number',
-      label: '大BOSS 开台前提前到场(秒)',
+      label: '大BOSS提前到场(秒)',
       section: '自动驾驶',
       min: 0,
       max: 600,

@@ -445,17 +445,37 @@ export const TILE_KEY_SET = 'sET';
  * 区域形状（实录实测，901 应答去重 260 个平台格）：176 平台散布在自家锚点周围 1.4~21.2 格的圆环内，
  *   三区互不重叠；「取最近锚点」判区与服务器 esrId 归属 **0/260 不一致** → 几何判区可完全替代 esr 对照
  *   （连 esr 编号都不依赖，服务端改编号也不影响）。
- * 历史用途（已废弃）：曾用于 #zoneAnchor 几何判区，但实测累积池 esrId 恒可用，几何从未触发，代码已删。
- *   保留本表仅作坐标参考（探针工具、未来换图改版时的备用记录）。
- * @type {Array<{x:number,y:number,big:boolean,label:string}>}
+ * 当前用途：面板「小BOSS 位置」的坐标锚点——小BOSS 位置固定（左上 A / 右下 B），玩家按位置勾选、
+ *   引擎用本体 pos 与锚点逐格比对归属（`pabSmallBossPick`），不依赖每场轮换的 bossId。
+ * @type {Array<{x:number,y:number,big:boolean,pick:number,label:string}>}
  */
 export const PAB_BOSS_ZONES = [
-  { x: 203, y: 203, big: true, label: '大BOSS' },
-  { x: 175, y: 177, big: false, label: '小BOSS-A' },
-  { x: 230, y: 234, big: false, label: '小BOSS-B' },
+  { x: 203, y: 203, big: true, pick: 0, label: '大BOSS' },
+  { x: 175, y: 177, big: false, pick: 1, label: '小BOSS-A' },
+  { x: 230, y: 234, big: false, pick: 2, label: '小BOSS-B' },
 ];
 /** @type {number} 判 BOSS 落在哪个区容差：本体 pos 就是锚点格本身，实测偏差 0，4 格防坐标取整/改版微动 */
 export const PAB_BOSS_ZONE_TOL = 4;
+/**
+ * 小BOSS 位置代号（面板「小BOSS 位置」的取值）：1=左上（小BOSS-A），2=右下（小BOSS-B），0=非小BOSS 锚点。
+ *   BOSS 本体坐标与锚点差 ≤ `PAB_BOSS_ZONE_TOL` 即归属该位置；大BOSS / 越界坐标一律 0。
+ * @param {number|string} x BOSS 本体 x
+ * @param {number|string} y BOSS 本体 y
+ * @returns {number} 1|2|0
+ */
+export function pabSmallBossPick(x, y) {
+  const nx = Number(x);
+  const ny = Number(y);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) return 0;
+  for (let i = 0; i < PAB_BOSS_ZONES.length; i++) {
+    const z = PAB_BOSS_ZONES[i];
+    if (z.big) continue;
+    if (Math.abs(nx - z.x) <= PAB_BOSS_ZONE_TOL && Math.abs(ny - z.y) <= PAB_BOSS_ZONE_TOL) {
+      return z.pick;
+    }
+  }
+  return 0;
+}
 /** @type {number} 判平台落在哪个区容差：实测平台距自家锚点最大 21.2，24 留余量；超出则不当本区候选（宁不挪不坐错区） */
 export const PAB_PLANE_ZONE_TOL = 24;
 
@@ -1400,8 +1420,8 @@ export const tuning = {
    */
   driveBeastPolicy: 0,
   /**
-   * pilot BOSS 挑选策略：0 跳过第 3 近的 BOSS / 1 跳过最近的 /
-   *   2 跳过「石头奖励已领过且我到场打过」的 / 3 跳过任何有石头记录的。
+   * pilot BOSS 挑选策略：2 跳过「石头奖励已领过且我到场打过」的 / 3 跳过任何有石头记录的。
+   *   0/1 档（按 x 序跳过第 3 近/最近）已废弃：目标由面板「小BOSS 位置」显式指定，不再按距离舍弃。
    */
   driveGuardPolicy: 0,
   /** @type {number} pilot 打野档的最小品质（enigma_beast 行 quality ≥ 本值才去）。作面板 drivePetLevel 的回落缺省 */
