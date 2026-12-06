@@ -952,6 +952,12 @@ export const tuning = {
    */
   getGapStepMs: 100,
   /**
+   * 拾取：未上线（NOT_SENT/超时）任务的批内有界重试轮数（首发之外再试几轮）。
+   * 每轮重发前复检 #tileGate（载荷年龄/判死/在位），陈旧即弃；受 staleMaxMs 约束实际能成的重试
+   *   至多一轮（首发超时已吃 4s），取 2 留一档余量，不致把频控窗越撞越密。
+   */
+  getRetryRounds: 2,
+  /**
    * 拾取：点位载荷的**最长可用年龄**（毫秒）。超出即作废整批，不再拿陈旧明细发 GET。
    * 必要性：点位明细吃满 62s 时队伍早已开走，继续发就撞 8527 `s=3 d=enigma_realm158`「小队尚未抵达目标点」；
    *   而客户端有坐标级在位判据（roomBaseInfo 带 `startPoint`/`targetPoint`，21521 载荷 +
