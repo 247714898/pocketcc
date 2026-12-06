@@ -427,7 +427,6 @@ function updateSysBody(s, r) {
   const fromZh = SOURCE_ZH[r.from] || r.from || SOURCE_ZH.none;
   // 安卓 App 的壳随 APK 冻结：版本号加标注，报障时「壳 v1.0.1」不再和扩展的同号壳混淆
   const nativeHost = hostKind() === 'android';
-  const shell = s.shellVer ? `v${s.shellVer}${nativeHost ? '（安卓）' : ''}` : '—';
   const shellUpd = shellUpdateView({
     shellVer: s.shellVer,
     shellId: s.shellId,
@@ -441,10 +440,17 @@ function updateSysBody(s, r) {
   const remind = nativeHost
     ? null
     : shellRemindView({ shellVer: s.shellVer, target: SHELL_REMIND });
-  // 三个版本读数统一走 identityOf：正式通道就是版本号（一字不变），快照通道挂上摘要前 8 位，
-  // 于是「1.0.0」不再等于「说不清是哪一份」，报障时念得出正文、也对得上 OSS 上的文件名。
-  const running = r.ver
-    ? `v${identityOf(r.ver, s.runningSha)}（${fromZh}${r.degraded ? '，本次已回退本地版本' : ''}）`
+  // 壳身份与远程体同一套发布身份策略：正式通道就是版本号（一字不变），快照通道挂壳包内容摘要前 8 位；
+  // 旧壳没有 dist/shell-id.json 时 identityOf 退化为纯版本号——宁可不标，也不猜。
+  const shellIdent = s.shellVer
+    ? `v${identityOf(s.shellVer, s.shellId)}${nativeHost ? '（安卓）' : ''}`
+    : '—';
+  const shellTarget = shellUpd ? shellUpd.ver : remind ? remind.ver : '';
+  // 本次页面执行的远程体：版本号 + 正文摘要。壳交接缺 r.ver 时回退正文自身的构建版本，
+  // 至少答得出「跑的是哪一版」；来源写「未知」，不把缺交接伪装成未就绪。
+  const runVer = r.ver || revision();
+  const running = runVer
+    ? `v${identityOf(runVer, s.runningSha)}（${r.ver ? fromZh : SOURCE_ZH.unknown}${r.degraded ? '，本次已回退本地版本' : ''}）`
     : SOURCE_ZH.none;
   const ready = s.readyVer ? `v${identityOf(s.readyVer, s.readySha)}` : SOURCE_ZH.none;
   const pending = s.pendingId ? `v${s.pendingId}（刷新即生效）` : '无';
@@ -462,29 +468,24 @@ function updateSysBody(s, r) {
       ? '壳随 APK 打包冻结，换壳须换 APK（应用内更新）；远程体照常热更'
       : '壳与远程体各自热更：壳走 shell.json / 内置提醒，远程体自动跟随',
   );
-  // 版本串在窄屏会被单行省略：title 放同一份全文，悬停可找回被截掉的尾部（说明文字另有独立行，不再占用 title）
-  const verLine = `壳 ${shell}${
-    shellUpd ? ` · 最新 v${shellUpd.ver}` : remind ? ` · 可升 v${remind.ver}` : ''
-  } · 远程体 v${revision()}`;
+  // 身份行可见值只留 8 位特征码（与比对口径同宽），完整摘要收进 title：窄屏被单行省略时悬停仍可核对全串。
+  const shellTitle =
+    '本机安装的扩展壳；快照通道以 版本号@壳包内容摘要前 8 位 标识（旧壳无 shell-id.json 时只显示版本号）';
+  const runTitle =
+    '本次页面正在执行的远程体；快照通道以 版本号@正文 sha256 前 8 位 标识' +
+    (s.runningSha ? `；完整摘要 ${s.runningSha}` : '');
+  const readyTitle =
+    '下次刷新会执行的远程体（缓存与基线取高）' + (s.readySha ? `；完整摘要 ${s.readySha}` : '');
   return (
-    row('版本', verLine, verLine) +
+    row('壳版本', shellIdent + (shellTarget ? ` · 可升 v${shellTarget}` : ''), shellTitle) +
     (shellUpd && shellUpd.notes ? noteRow('壳更新说明', shellUpd.notes) : '') +
     (remind && remind.notes ? noteRow('壳更新说明', remind.notes) : '') +
+    row('远程体版本', running, runTitle) +
     (s.pendingId && s.notes ? noteRow('远程体说明', s.notes) : '') +
+    row('本地已就绪', ready, readyTitle) +
+    row('待生效', pending, '与「远程体版本」不同时，刷新页面即切换') +
     chan +
     hostRow +
-    row('正在运行', running, '本次页面执行的远程体来源；快照通道另挂正文摘要前 8 位') +
-    row(
-      '本地已就绪',
-      ready,
-      '下次刷新会执行的版本（缓存与基线取高）；摘要与「正在运行」不同即为另一份正文',
-    ) +
-    row('待生效', pending) +
-    row(
-      '就绪包摘要',
-      s.readySha ? s.readySha.slice(0, 12) : '—',
-      '本地就绪那份正文的 sha256 前 12 位（排查用：与清单里的 sha256、正文文件名里那段同源）',
-    ) +
     row(
       '最近检查',
       `${fmtCheckedAt(s.checkedAt)}${s.lastErr ? ' · 失败：' + s.lastErr : ''}${fuse}`,

@@ -76,7 +76,7 @@ test('扩展宿主：内置提醒照常开口，系统卡写明浏览器扩展',
   const sys = buildUpdateSys(snap(), {});
   assert.ok(sys.includes('运行环境'), sys);
   assert.ok(sys.includes('浏览器扩展'), sys);
-  assert.match(sys, /壳 v1\.0\.0 · 可升 v1\.0\.1/);
+  assert.match(sys, /壳版本<\/span><span class="pc-uv"[^>]*>v1\.0\.0 · 可升 v1\.0\.1</);
   assert.ok(sys.includes('pc-upd-remind'), sys);
 });
 
@@ -86,7 +86,11 @@ test('安卓宿主：同号壳不弹扩展换壳提醒（更新走 APK），版�
   assert.equal(buildUpdateBanner(snap()), '');
   const sys = buildUpdateSys(snap(), {});
   assert.ok(sys.includes('安卓 App'), sys);
-  assert.match(sys, /壳 v1\.0\.0（安卓）/, '报障时一眼分清是 APK 里的壳');
+  assert.match(
+    sys,
+    /壳版本<\/span><span class="pc-uv"[^>]*>v1\.0\.0（安卓）</,
+    '报障时一眼分清是 APK 里的壳',
+  );
   assert.ok(!sys.includes('可升'), sys);
   assert.ok(!sys.includes('pc-upd-remind'), sys);
   delete globalThis.window.__pccNative;
