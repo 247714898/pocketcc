@@ -266,6 +266,68 @@ test('未知积分档类型保守跳过，重复 pt 去重', () => {
   assert.deepEqual(model.claimableScoreTiers(a), [40]);
 });
 
+test('循环盒按 box_score/base 计算且受 revice_box_num 上限约束', () => {
+  const a = activity('1', {
+    showUiType: 'ACTIVITY_EB_FIELD_DOUBLE_BP',
+    act_paras: { infinite_reward: '500|542949|300' },
+    extra: { box_score: 800, revice_box_num: 8 },
+  });
+  assert.equal(model.claimableLoopBoxCount(a), 1);
+  a.extra.box_score = 1300;
+  a.extra.revice_box_num = 5;
+  assert.equal(model.claimableLoopBoxCount(a), 2);
+  a.extra.revice_box_num = 300;
+  assert.equal(model.claimableLoopBoxCount(a), 0);
+  a.extra.revice_box_num = 299;
+  assert.equal(model.claimableLoopBoxCount(a), 1);
+  a.extra.box_score = 499;
+  a.extra.revice_box_num = 0;
+  assert.equal(model.claimableLoopBoxCount(a), 0);
+});
+
+test('循环盒拒绝缺失或畸形的 infinite_reward 与状态', () => {
+  const withParas = (paras, extra) => activity('1', { act_paras: paras, extra });
+  assert.equal(model.claimableLoopBoxCount(activity('1')), 0);
+  assert.equal(
+    model.claimableLoopBoxCount(withParas({}, { box_score: 600, revice_box_num: 0 })),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: '0|1|2' }, { box_score: 600, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: '500|1|bad' }, { box_score: 600, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: ['500|1|3'] }, { box_score: 600, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: '500|1|3' }, { box_score: -1, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: '500|1|3' }, { box_score: true, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(withParas({ infinite_reward: '500|1|3' }, { box_score: 600 })),
+    0,
+  );
+});
+
 test('联盟 BP 只返回 state=1 任务 ID，Int64 按字符串且去重', () => {
   const a = activity('9007199254740993', {
     showUiType: 'ActivityAllianceBP',
@@ -657,6 +719,62 @@ test('普通积分档按 1777/{id} 领取，并用 3103 重查确认后不重复
   assert.deepEqual(
     sent.map((item) => item.cmd),
     [841],
+  );
+});
+
+test('积分档领满但循环盒可领时仍发 1777，重查确认后不重复', async () => {
+  const a = activity('102', {
+    showUiType: 'ACTIVITY_EB_FIELD_DOUBLE_BP',
+    point: [tier(10)],
+    act_paras: { infinite_reward: '500|542949|300' },
+    extra: { sc: 10, rp: [10], box_score: 800, revice_box_num: 8 },
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 1777) {
+      a.extra.box_score = 300;
+      a.extra.revice_box_num = 9;
+      return ret({ items: [{ itemId: 2100002, itemCount: 1 }] });
+    }
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  assert.equal(await runRound(), 1000);
+  assert.deepEqual(sent, [
+    { cmd: 841, data: {}, protocol: 'send', gate: false },
+    { cmd: 1777, data: { id: '102' }, protocol: 'send', gate: true },
+    { cmd: 3103, data: { id: '102' }, protocol: 'send', gate: false },
+  ]);
+  sent = [];
+  assert.equal(await runRound(), 30 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+});
+
+test('1777 后循环盒未清零时按无进展退避重试', async () => {
+  const a = activity('103', {
+    act_paras: { infinite_reward: '500|542949|300' },
+    extra: { sc: 0, rp: [], box_score: 1300, revice_box_num: 5 },
+  });
+  activities = [a];
+  // 模拟服务端一次只领 1 盒：box_score 1300→800、revice_box_num 5→6，还剩 1 盒。
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 1777) {
+      a.extra.box_score = 800;
+      a.extra.revice_box_num = 6;
+      return ret({});
+    }
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  assert.equal(await runRound(), 20 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 1777, 3103],
   );
 });
 
