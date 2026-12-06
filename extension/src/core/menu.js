@@ -80,6 +80,7 @@ export const MENU = [
           },
           { id: 'birthdayBless', kind: 'feature', label: '生日祝福', inlineStatus: true },
           { id: 'heroRecruit', kind: 'feature', label: '英雄招募', inlineStatus: true },
+          { id: 'mailAutoRead', kind: 'feature', label: '邮件自动已读', inlineStatus: true },
         ],
       },
       { id: 'potionCraft', kind: 'feature', label: '机械制药', showFields: true },
