@@ -135,7 +135,7 @@ var offWorld = null;
  * @type {{pickItems:Object<string,{on:number,max:number,shop?:number}>, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:{enabled:boolean}, drive:{enabled:boolean,warnStand:boolean,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}, team:{mode:string,day:string,uids:Array<{uid:string,name:string,on:boolean}>,autoMarch:boolean,autoGo:boolean,goDelayMin:number,presets:number[]}}}
  */
 /**
- * BOSS 攻打固定档（面板只留一项「小BOSS 攻打」smallBossMode，其余无开关）：攻打/投喂/石头恒开、轮次无限、就近选档，relocate（自动挪台，风险最高）恒关。
+ * BOSS 攻打固定档（面板只留一项「小BOSS 攻打」smallBossMode，其余无开关；该行随自动驾驶开关显隐）：攻打/投喂/石头恒开、轮次无限、就近选档，relocate（自动挪台，风险最高）恒关。
  *   仅队长可发——8521 驱动的是全队那一条行军（boss.js 内 isTeamLeader 已闸）；大小BOSS 时间错开、不同现，
  *   故次序项不影响选目标，order 保留 'guard' 仅因 boss.js #orderCmp 需要一个合法值。
  *   smallBossMode 由 buildModuleCfg 从面板归一注入（本常量里的 0=不打小BOSS）；progress 运行时新建
@@ -1184,6 +1184,10 @@ reactor.register({
         { value: 1, label: '只打一只' },
         { value: 2, label: '两只都打' },
       ],
+      // 与抓宠等级/开车方案等自动驾驶子项同口径：driveEnabled 关时整行隐藏（值保留，重开后恢复）。
+      showIf: function (cfg) {
+        return !!(cfg && cfg.driveEnabled);
+      },
       hint: '不打=放弃小BOSS（大BOSS 恒打）；只打一只=按就近原则选中一只打到底；两只都打=先打左上 1 次、随即转右下打到底。仅队长生效。',
     },
     {
