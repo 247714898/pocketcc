@@ -625,11 +625,7 @@ function wakeCheck(opts) {
 }
 
 /** @type {Set<string>} page-boot 可代读/代注入的产物白名单：只放行引导所需的三份，拒绝任意扩展文件访问 */
-const BOOT_READ_ALLOW = new Set([
-  'dist/token-shim.js',
-  'dist/anti-throttle.js',
-  'dist/shell.js',
-]);
+const BOOT_READ_ALLOW = new Set(['dist/token-shim.js', 'dist/anti-throttle.js', 'dist/shell.js']);
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'pcc-wd-beat') {
