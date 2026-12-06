@@ -11,9 +11,49 @@ import { game } from './game.js';
 import { bus, EVT } from './bus.js';
 import { configs } from './registry.js';
 import { worldSignals } from './acl/world.js';
+import { worldState } from './world/state.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=NET，与网络层共用一个面） */
 const logNet = createLog('NET');
+
+/** @type {number} 秘境场景内的重连等待（毫秒）：秘境是限时玩法，沿用主城 300s 等待会把整场打没 */
+const REALM_RELOAD_DELAY_MS = 20 * 1000;
+/** @type {number} 秘境独立 socket 缺失多久（从进入秘境起算）判为连接未建立（毫秒） */
+const REALM_SOCKET_GRACE_MS = 15 * 1000;
+
+/**
+ * 当前是否在秘境地图（Kind=pab）。面板/门控与这里共用 worldState 单一真相。
+ * @returns {boolean}
+ */
+function inRealm() {
+  try {
+    return worldState.current().kind === worldState.KIND.pab;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 秘境独立 socket 探针（只读）：`known=false` 表示符号不可得（游戏版本漂移），调用方应完全跳过判定，
+ * 不能把「读不到」当成「已断开」——否则每次进秘境宽限期一过就误刷新。
+ * @returns {{known:boolean, hasSocket:boolean, states:number|null}}
+ */
+function realmSocketProbe() {
+  try {
+    const C = game.get('TMWatchNetMgr');
+    if (!C) return { known: false, hasSocket: false, states: null };
+    const inst = C.Instance;
+    const sock = inst && inst._socket;
+    let states = null;
+    if (sock) {
+      const s = sock.states != null ? sock.states : sock._states;
+      states = s != null ? Number(s) : null;
+    }
+    return { known: true, hasSocket: !!sock, states: states };
+  } catch (e) {
+    return { known: false, hasSocket: false, states: null };
+  }
+}
 
 // ─────────────────────────── 会话健康态（广播用，带翻转去重防刷） ───────────────────────────
 /** @type {boolean} 当前会话是否健康 */
@@ -123,7 +163,8 @@ function scheduleReload(reason) {
     return;
   }
   reloadLimitLogged = false;
-  const delay = rc.intervalSec * 1000;
+  // 秘境限时玩法不走用户给主城配的长等待：卡死 20s 内就刷新，避免整场被 300s 等待拖没。
+  const delay = inRealm() ? REALM_RELOAD_DELAY_MS : rc.intervalSec * 1000;
   logNet.info(`stuck detected: ${reason}, reloading in ${(delay / 1000).toFixed(0)}s`);
   reloadTimer = setTimeout(() => {
     pushReloadLog();
@@ -207,16 +248,45 @@ let livenessStarted = false;
 function startLivenessWatch() {
   const net = game.get('NetMgr').NET;
   const CONNECTED = game.get('SocketCore').SocketStates.CONNECTED;
+  /** @type {number} 进入秘境的时刻；0=不在秘境（独立 socket 宽限期基准） */
+  let realmSince = 0;
   setInterval(() => {
     const rc = configs.reconnect;
     if (!rc.enabled) return;
-    const disconnected = net.states !== CONNECTED;
-    const trafficStale = Date.now() - net.lastReceiveTime > rc.connectTimeoutSec * 1000;
+    const now = Date.now();
+    // 秘境独立通道探针：秘境 req 全走 TMWatchNetMgr._socket，主通道呼吸包正常不代表它活着；
+    //   连接时 new、断开时置 null，_states 已 CLOSED 同样判定。符号不可得（known=false）时不判，防误刷新。
+    const realm = inRealm();
+    if (realm) {
+      if (!realmSince) realmSince = now;
+    } else {
+      realmSince = 0;
+    }
+    let realmDisconnected = false;
+    let realmMissing = false;
+    if (realm) {
+      const probe = realmSocketProbe();
+      if (probe.known) {
+        if (probe.hasSocket) {
+          realmDisconnected = probe.states != null && probe.states !== CONNECTED;
+        } else if (now - realmSince > REALM_SOCKET_GRACE_MS) {
+          realmMissing = true; // 进图宽限期后仍无独立 socket：连接没建立
+        }
+      }
+    }
+    const disconnected = net.states !== CONNECTED || realmDisconnected || realmMissing;
+    const trafficStale = now - net.lastReceiveTime > rc.connectTimeoutSec * 1000;
     if (disconnected || trafficStale) {
-      if (!stuckSince) stuckSince = Date.now();
-      else if (Date.now() - stuckSince > rc.connectTimeoutSec * 1000) {
+      if (!stuckSince) stuckSince = now;
+      else if (now - stuckSince > rc.connectTimeoutSec * 1000) {
         scheduleReload(
-          disconnected ? `socket-not-connected(states=${net.states})` : 'no-server-traffic',
+          realmDisconnected
+            ? 'realm-socket-not-connected'
+            : realmMissing
+              ? 'realm-socket-missing'
+              : disconnected
+                ? `socket-not-connected(states=${net.states})`
+                : 'no-server-traffic',
         );
       }
     } else {
