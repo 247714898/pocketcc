@@ -709,7 +709,8 @@ export const PANEL_CSS = `
       font-size:var(--pc-fs-s1);border:1px dashed rgba(255,255,255,.4);background:transparent;color:#cfe8ff;}
     @media (hover:hover){.pc-sch-add:hover{background:rgba(255,255,255,.1);}}
     /* 全天扫描热力条（scansched 内）：0:00–24:00 按段间隔着色，暖色=高频、深蓝=低频、空底=不扫描；
-       白竖线=当前时刻游标（mountTrackTicker 每 30s 按渲染快照+时钟差推进，不带动画/拖动）。
+       白竖线=当前时刻游标（mountTrackTicker 每 30s 一拍、面板展开瞬间补一拍；优先实时求值
+       fd.track(c).nowSec，求值不可用才按渲染快照+时钟差外推，不带拖动）。
        色带由 .pc-sch-bar 上的单条 linear-gradient 画（段退化为透明热区），四档色变量兼作图例色源。 */
     .pc-sch-track{--pc-sch-hot:#ff5d5d;--pc-sch-warm:#f09a3e;--pc-sch-mid:#4da3e8;--pc-sch-low:#2b5f9e;
       display:flex;flex-direction:column;gap:3px;margin:8px 0 4px;}

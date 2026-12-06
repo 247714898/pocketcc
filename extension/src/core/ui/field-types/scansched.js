@@ -8,6 +8,9 @@
  * 模式按钮下方是全天扫描热力条（.pc-sch-track）：fd.track(c) 给出展开时段表与当前时刻，
  *   暖色=高频、深蓝=低频、空底=该时间不扫描，白色游标=当前时刻（当前所处时段只靠这条表达，
  *   不再在只读文本里重复）。不给 fd.track 的使用方不渲染该条（保持通用）。
+ *   游标每 30s 一拍，且面板由收起转展开时立即补一拍：每拍优先走 assemble 挂上的 ctx 实时求值
+ *   fd.track(c).nowSec（跨午夜/服务器校时/长时间收起后重开都自愈），求值不可用才退回
+ *   首次渲染快照 + 本地钟差外推。时钟不可用（nowSec 非有限数）不画游标；之后求值恢复则补建。
  * 控件仍是原生 <input type=time>（外观/上下键/校验不变），只在 mount 里补一层数字键入：
  *   自己攒 0-9 键、按 HHMM / HMM 解析后整体回写 value，解决原生分段输入要求两次按键间隔很短的问题
  *   （830 / 0830 都能慢敲，不要求连打速度）。
@@ -17,7 +20,7 @@
  * 只做编辑与提交：间隔下限（4s）与时段展开由 feat 侧 configure 统一钳制。
  * 自定义行最多 24 行（与 feat 侧 sanitizeScan 的截断上限同源，add 到顶即不再追加）。
  *
- * 依赖面 = dom.js（escAttr）+ ctx；不反查 fields.js/wire.js。
+ * 依赖面 = dom.js（escAttr）+ ctx（assemble 钩子挂装配级 ctx，供 ticker 实时求值）；不反查 fields.js/wire.js。
  */
 import { escAttr } from '../dom.js';
 
@@ -76,8 +79,8 @@ function toneVar(iv) {
  *   色带用单条 linear-gradient 画在 .pc-sch-bar 上：整条一次光栅化，段与段之间
  *   不会出现逐段元素布局造成的细缝/高矮差；每段只留一个透明热区 span 承载 hover 提示。
  *   数据全部来自 fd.track(c) = { segs:[{s,e,iv}], nowSec, atMs? }（秒偏移口径与 feat 调度同源）；
- *   data-now / data-at 留给 mountTrackTicker 按本地时钟差推进游标——
- *   atMs 是渲染时刻的本地钟（Date.now）口径；nowSec 非有限数（时钟不可用）时不画游标、不记锚点。
+ *   data-now / data-at 是 ticker 实时求值失败时的外推锚点（渲染时刻 nowSec + 本地钟 Date.now）；
+ *   nowSec 为 null 或非有限数（时钟不可用）时不画游标、不记锚点。
  * @param {object} c 该功能当前配置
  * @param {object} fd 字段描述符（track 提供者）
  * @returns {string}
@@ -87,7 +90,8 @@ function trackHTML(c, fd) {
   const t = fd.track(c) || {};
   const segs = (Array.isArray(t.segs) ? t.segs : []).filter((x) => x && x.e > x.s);
   const rawNow = Number(t.nowSec);
-  const hasNow = Number.isFinite(rawNow);
+  // nowSec 为 null（时钟不可用）时 Number(null)=0 仍是有限数，须先排除 null/undefined 再判有限
+  const hasNow = t.nowSec != null && Number.isFinite(rawNow);
   const now = hasNow ? ((Math.round(rawNow) % 86400) + 86400) % 86400 : 0;
   const at = Number(t.atMs);
   // 渐变 stops：段区间上色、未覆盖区间透明（透出条底色=不扫描），边界与热区同源
@@ -249,26 +253,80 @@ function digitInto(inp, d) {
 }
 
 /**
- * 时间条游标推进：每 30s 按「渲染快照 + 本地时钟差」重算一次位置（面板不可见时直接跳过）
- * 游标只表达「当前落在哪一段」，分钟级精度足够，不开更快的轮询。
+ * 单条时间条的游标推进（一拍）。
+ *   优先向 assemble 挂上的装配级 ctx 实时求值 fd.track(c).nowSec——跨午夜、服务器校时、面板收起
+ *   很久后重开都能一次归位；求值不可用（无 ctx / 时钟未就绪 / 求值抛错）则退回首次渲染快照
+ *   （data-now + data-at）按本地钟差外推。
+ *   首次渲染时时钟不可用而没画游标（无 .pc-sch-cur），本次求值有效则补建一根。
+ * @param {Element} track .pc-sch-track 元素
+ */
+function tickTrack(track) {
+  const bar = track.querySelector('.pc-sch-bar');
+  if (!bar) return;
+  let live = null;
+  const box = track.closest ? track.closest('.pc-sch') : null;
+  const ctx = box && box.__pcScanCtx;
+  if (ctx && ctx.fd && typeof ctx.fd.track === 'function') {
+    try {
+      const t = ctx.fd.track(ctx.c) || {};
+      const n = Number(t.nowSec);
+      if (t.nowSec != null && Number.isFinite(n)) live = n;
+    } catch (e) {
+      /* 求值异常：退回快照外推，不打断 ticker */
+    }
+  }
+  let sec;
+  if (live != null) {
+    sec = live;
+    // 回写锚点：下次求值不可用时从这个时刻继续外推
+    track.dataset.now = String(((Math.round(live) % 86400) + 86400) % 86400);
+    track.dataset.at = String(Date.now());
+  } else {
+    const now0 = Number(track.dataset.now);
+    const at = Number(track.dataset.at);
+    if (!isFinite(now0) || !isFinite(at)) return; // 时钟不可用且无锚点：不画也不推
+    sec = now0 + (Date.now() - at) / 1000;
+  }
+  sec = ((Math.round(sec) % 86400) + 86400) % 86400;
+  let cur = track.querySelector('.pc-sch-cur');
+  if (!cur) {
+    if (live == null) return;
+    const doc = track.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (!doc) return;
+    cur = doc.createElement('span');
+    cur.className = 'pc-sch-cur';
+    bar.appendChild(cur);
+  }
+  cur.style.left = pct(sec) + '%';
+}
+
+/**
+ * 时间条游标 ticker：每 30s 一拍（面板不可见时跳过），面板由 hidden 转可见时立即补一拍。
+ *   拍内推进逻辑见 tickTrack（优先实时求值、快照外推兜底）。
+ *   收起期间不跑是省开销，但重开必须立刻归位——否则跨午夜后第一眼看到的还是收起前的位置
+ *   （openPanel 只翻 hidden、不重建时间条，旧位置会一直显示到下个 30s 拍）。
  * @param {Element} panel 面板根
  */
 function mountTrackTicker(panel) {
   if (panel.__pcSchTicker) return;
   panel.__pcSchTicker = true;
-  const h = setInterval(() => {
+  const tickAll = () => {
     if (typeof panel.getClientRects === 'function' && !panel.getClientRects().length) return;
-    panel.querySelectorAll('.pc-sch-track').forEach((track) => {
-      const cur = track.querySelector('.pc-sch-cur');
-      const now0 = Number(track.dataset.now);
-      const at = Number(track.dataset.at);
-      if (!cur || !isFinite(now0) || !isFinite(at)) return;
-      const sec = (((now0 + (Date.now() - at) / 1000) % 86400) + 86400) % 86400;
-      cur.style.left = pct(sec) + '%';
-    });
-  }, 30000);
+    panel.querySelectorAll('.pc-sch-track').forEach(tickTrack);
+  };
+  const h = setInterval(tickAll, 30000);
   // node 测试环境：句柄带 unref 时不让常驻 ticker 拖住进程退出（浏览器 setInterval 返回数字，无此方法）
   if (h && typeof h.unref === 'function') h.unref();
+  // 收起→展开（openPanel 只翻 hidden 属性）：立即补一拍，不等下个 30s
+  if (typeof MutationObserver === 'function') {
+    try {
+      new MutationObserver(() => {
+        if (!panel.hidden) tickAll();
+      }).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
+    } catch (e) {
+      /* 观察器不可用：仅靠定时器 */
+    }
+  }
 }
 
 /**
@@ -322,6 +380,11 @@ export const scanschedType = {
     return modeHTML(c, fd);
   },
   mount: mount,
+  // 装配时把装配级 ctx 挂到容器上：ticker 每拍据此实时求值 fd.track(c).nowSec（跨午夜/校时自愈）
+  assembleSel: '.pc-sch',
+  assemble(box, ctx) {
+    box.__pcScanCtx = ctx;
+  },
   events: [
     {
       on: 'click',
