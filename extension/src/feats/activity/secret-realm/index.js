@@ -887,8 +887,9 @@ function run(ctx) {
   //   `pocketcc.secretRealmDrive.debugState()`。
   exposeDebug('secretRealmDrive', engines.drive);
   // 侦察囤情报引擎（无面板开关，派生闸＝drive.enabled && drive.petLevel>0：选抓宠即默认先侦察确认星级，
-  //   不抓宠/drive 关时情报无消费者且省勘察车）：对 10018 快照里就近野生点（172）先 8536 免费预检、无 beastId 且道具/冷却允许才 8537 花 41001 侦察；
-  //   品质攒进内存缓存喂抓宠品质闸、不改变任何行车/攻打行为（172 不在巡航档）；订阅 10018 需 ctx，仅本人背包动作不要求队长，见 scout.js 文件头
+  //   不抓宠/drive 关时情报无消费者）：候选双源＝10018 视口 push + 无候选时主动 901 扫图（只收单跳车程内野生点，
+  //   与打野派车同尺）；先 8536 免费预检、无 beastId 且库存/冷却允许才 8537 花 41001 侦察（产量巨大不设余量预算）；
+  //   品质攒进内存缓存喂抓宠品质闸、不改变任何行车/攻打行为（猎宠发车归 pilot 打野档）；仅本人背包动作不要求队长，见 scout.js 文件头
   engines.scout = new ScoutEngine(env);
   engines.scout.start(ctx);
   // 组队只在非秘境战场执行；TeamEngine 自复检 teamActive()，七地图引擎仍只认 realmActive()。

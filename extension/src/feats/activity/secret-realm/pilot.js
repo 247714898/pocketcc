@@ -8,7 +8,7 @@
  *   • 资源/平台：901 GET_WORLD_INFO 每 `tuning.driveViewMs`(3s) 以自己（或开台中的 BOSS）为中心主动拉
  *     `{x,y,k,rid:0,width:20,height:30,marchInfo:true}`，结果并入 `#tiles`（`src:'v'` 覆盖 push 的旧值）；
  *     空闲态（WORK 驻留/bossWait 让路/无候选）自适应降频到 `driveViewIdleMs`(12s)，kick 唤醒立即恢复（四-1，判据见 view-throttle.js）；
- *     连续失败 `driveViewOffAfter` 次 → `#viewOff` 降级（仍可开商店/BOSS，巡航选点本轮停选等快照恢复），`driveViewRetryMs`(60s) 后重试。
+ *     连续失败 `driveViewOffAfter` 次 → `#viewOff` 降级（仍可开商店/BOSS，巡航选点本轮停选等快照恢复），`driveViewRetryMs`(30s) 后重试。
  *   push 10018 是「镜头扫过才推」的增量包，只作兜底——候选池若只靠它，会被镜头位置限死在 2~3 个点上。
  *
  * 四层：S0 数据 `#syncAnchors`/`#awaitView`(串行 await 901→`#ingestView` 落账) → S1 阶段 `#bossWindow`（21 开打 / 22 开台读秒）/`#shopWant`
@@ -1341,7 +1341,7 @@ export class PilotEngine {
     if (
       this.#viewOff &&
       this.#viewAt &&
-      now - this.#viewAt < (Number(tuning.driveViewRetryMs) || 60000)
+      now - this.#viewAt < (Number(tuning.driveViewRetryMs) || 30000)
     )
       return;
     this.#viewAt = now;
@@ -3252,6 +3252,14 @@ export class PilotEngine {
         const minQ =
           Number.isFinite(bq) && bq >= 1 && bq <= 4 ? bq : Number(tuning.driveBeastMinQuality) || 4;
         const now = Date.now();
+        // 单跳车程封顶（用户拍板：秘境任何长途行军都易被设伏，打野也不例外）：与资源档同一把尺子
+        //   （cfg.drive.hopMaxSec 回落 tuning.driveHopMaxSec，× driveMapUPS）；scout.js 主动扫图半径同闸。
+        //   圈外四星不追：巡航把车带近后，缓存情报（本场终态）自然选中，不改最长车程限制。
+        const dCfg = this.#env.cfg().drive || {};
+        const hopSec = Number.isFinite(dCfg.hopMaxSec)
+          ? dCfg.hopMaxSec
+          : Number(tuning.driveHopMaxSec) || 10;
+        const hopMaxDist = hopSec * (Number(tuning.driveMapUPS) || 2.8);
         const pts = this.#viewPointsFresh(now);
         if (pts) {
           const env = this.#env;
@@ -3260,7 +3268,7 @@ export class PilotEngine {
           const sel = pickBeast(pts, {
             startPoint: snap.cur,
             minQuality: minQ,
-            maxDist: 99999,
+            maxDist: hopMaxDist,
             isRoundOpen: (id) => this.#roundOpen(id),
             myTeamIdNum: toNum(base && base.teamId),
             qualityFor: (x, y) => {
@@ -3273,6 +3281,7 @@ export class PilotEngine {
           this.#pickDbg = {
             src: 'view901',
             seen: pts.length,
+            hopMaxDist,
             best: sel ? tileKey(sel.x, sel.y) + ' q=' + sel.quality : '',
           };
           return sel ? { x: sel.x, y: sel.y } : null;
