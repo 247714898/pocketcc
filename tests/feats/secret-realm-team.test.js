@@ -29,6 +29,7 @@ const { game } = await import('../../extension/src/core/game.js');
 const { reprobe } = await import('../../extension/src/core/acl-engine.js');
 const { secretRealm } = await import('../../extension/src/feats/activity/secret-realm/api.js');
 
+const CMD_PLAYER_INFO = 630;
 const P = Object.freeze({
   info: 9475,
   teams: 9476,
@@ -435,9 +436,20 @@ test('队员只申请白名单队长，跳过 applied/full 且下轮不重复申
       [P.apply]: OK,
     },
   });
+  // 三个队长：区初始化逐拍各试一个，未全部试过前不发 9476
   assert.deepEqual(
     rig.sent.map((row) => row.cmd),
-    [P.info, P.teams, P.apply],
+    [P.info, CMD_PLAYER_INFO],
+  );
+  await rig.step(2000);
+  assert.deepEqual(
+    rig.sent.map((row) => row.cmd),
+    [P.info, CMD_PLAYER_INFO, P.info, CMD_PLAYER_INFO],
+  );
+  await rig.step(2000);
+  assert.deepEqual(
+    rig.sent.map((row) => row.cmd),
+    [P.info, CMD_PLAYER_INFO, P.info, CMD_PLAYER_INFO, P.info, CMD_PLAYER_INFO, P.teams, P.apply],
   );
   assert.deepEqual(cmds(rig, P.apply)[0].body, { teamId: 'team-target', op: 1 });
 
@@ -871,7 +883,7 @@ test('队员 9476 无可加入队伍：主动退避 10s→15s→20s（固定抖�
   });
   assert.deepEqual(
     rig.sent.map((row) => row.cmd),
-    [P.info, P.teams],
+    [P.info, CMD_PLAYER_INFO, P.teams],
   );
   await rig.step(9999);
   assert.equal(cmds(rig, P.teams).length, 1, '首档退避 10s 内不重扫');
@@ -885,6 +897,113 @@ test('队员 9476 无可加入队伍：主动退避 10s→15s→20s（固定抖�
   assert.equal(cmds(rig, P.teams).length, 3, '第三档 20s 内不重扫');
   await rig.step(1);
   assert.equal(cmds(rig, P.teams).length, 4);
+});
+
+test('队员按队长区查询：630 解析 sid 后 9476 带区过滤，缓存内不重查', async (t) => {
+  const rig = await boot(t, {
+    cfg: { mode: 'member', uids: [{ uid: UID_B, name: 'B', on: true }] },
+    handlers: {
+      [P.info]: { ok: true, code: 0, data: {} },
+      [CMD_PLAYER_INFO]: { ok: true, code: 0, data: { serverId: 4336 } },
+      [P.teams]: { ok: true, code: 0, data: { team: [] } },
+    },
+  });
+  assert.deepEqual(
+    rig.sent.map((row) => row.cmd),
+    [P.info, CMD_PLAYER_INFO, P.teams],
+  );
+  assert.deepEqual(cmds(rig, CMD_PLAYER_INFO)[0].body, { uid: UID_B });
+  assert.deepEqual(cmds(rig, P.teams)[0].body, { sid: 4336 });
+  await rig.wake();
+  assert.equal(cmds(rig, CMD_PLAYER_INFO).length, 1, '缓存有效期内不重查 630');
+  assert.deepEqual(cmds(rig, P.teams)[1].body, { sid: 4336 });
+});
+
+test('多队长分队：逐拍解析各自区，9476 按区轮换', async (t) => {
+  const zones = { [UID_A]: 4336, [UID_B]: 4400 };
+  const rig = await boot(t, {
+    cfg: {
+      mode: 'member',
+      uids: [
+        { uid: UID_A, name: 'A', on: true },
+        { uid: UID_B, name: 'B', on: true },
+      ],
+    },
+    handlers: {
+      [P.info]: { ok: true, code: 0, data: {} },
+      [CMD_PLAYER_INFO]: (cmd, body) => ({
+        ok: true,
+        code: 0,
+        data: { serverId: zones[body.uid] },
+      }),
+      [P.teams]: { ok: true, code: 0, data: { team: [] } },
+    },
+  });
+  assert.equal(cmds(rig, P.teams).length, 0, '区初始化未完成不发 9476');
+  assert.deepEqual(cmds(rig, CMD_PLAYER_INFO)[0].body, { uid: UID_A });
+  await rig.step(2000); // 第二拍：解析第二个队长，试完一圈后开始按区遍历
+  assert.equal(cmds(rig, CMD_PLAYER_INFO).length, 2, '第二拍解析第二个队长的区');
+  assert.deepEqual(cmds(rig, P.teams)[0].body, { sid: 4336 });
+  await rig.wake();
+  assert.equal(cmds(rig, CMD_PLAYER_INFO).length, 2, '两区均已解析，不再查 630');
+  assert.deepEqual(cmds(rig, P.teams)[1].body, { sid: 4400 }, '分区轮转');
+});
+
+test('630 查区失败：9476 回退全服列表，下拍重试', async (t) => {
+  const rig = await boot(t, {
+    cfg: { mode: 'member', uids: [{ uid: UID_B, name: 'B', on: true }] },
+    handlers: {
+      [P.info]: { ok: true, code: 0, data: {} },
+      [CMD_PLAYER_INFO]: { ok: false, code: 5000 },
+      [P.teams]: { ok: true, code: 0, data: { team: [] } },
+    },
+  });
+  assert.deepEqual(cmds(rig, P.teams)[0].body, {}, '查不到区时回全服列表');
+  await rig.step(3000);
+  await rig.wake();
+  assert.equal(cmds(rig, CMD_PLAYER_INFO).length, 2, '失败不缓存，退避后重试');
+  assert.deepEqual(cmds(rig, P.teams)[1].body, {});
+});
+
+test('应答 leaderSid 校正缓存区：下一拍改用服务端分区', async (t) => {
+  let round = 0;
+  const rig = await boot(t, {
+    cfg: { mode: 'member', uids: [{ uid: UID_B, name: 'B', on: true }] },
+    handlers: {
+      [P.info]: { ok: true, code: 0, data: {} },
+      [CMD_PLAYER_INFO]: { ok: true, code: 0, data: { serverId: 4336 } },
+      [P.teams]: () => ({
+        ok: true,
+        code: 0,
+        data: {
+          team:
+            round++ === 0
+              ? [{ id: 'team-b', uid: long(UID_B), members: 5, maxMembers: 5, leaderSid: 4400 }]
+              : [],
+        },
+      }),
+    },
+  });
+  assert.deepEqual(cmds(rig, P.teams)[0].body, { sid: 4336 });
+  await rig.wake();
+  assert.deepEqual(cmds(rig, P.teams)[1].body, { sid: 4400 }, '以应答 leaderSid 为准');
+});
+
+test('按区连续无果自愈：三拍后清缓存重查 630', async (t) => {
+  const rig = await boot(t, {
+    cfg: { mode: 'member', uids: [{ uid: UID_B, name: 'B', on: true }] },
+    handlers: {
+      [P.info]: { ok: true, code: 0, data: {} },
+      [CMD_PLAYER_INFO]: { ok: true, code: 0, data: { serverId: 4336 } },
+      [P.teams]: { ok: true, code: 0, data: { team: [] } },
+    },
+  });
+  for (let i = 0; i < 3; i++) {
+    await rig.step(3000);
+    await rig.wake();
+  }
+  assert.equal(cmds(rig, CMD_PLAYER_INFO).length, 2, '连续三拍无果后清缓存重查 630');
+  assert.deepEqual(cmds(rig, P.teams)[3].body, { sid: 4336 });
 });
 
 test('队长兜底 60s 轮询；申请推送唤醒受 10s 审批名单限频约束', async (t) => {

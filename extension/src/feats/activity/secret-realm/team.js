@@ -22,8 +22,10 @@
  * 审批 9479/9480 与申请推送 21511 由游戏源码确认（录制未覆盖），仍按同一 ACL/协议解析路径接入。
  *
  * 节拍：
- *   - 队员：一轮 9476 找不到可加入的白名单队伍即主动退避 5s→10s→…→60s（±10% 抖动）；
+ *   - 队员：一轮 9476 找不到可加入的白名单队伍即主动退避 10s→60s（±10% 抖动）；
  *     早醒（推送/切图）不清零，配置或窗口变化、申请成功才归零。开战前 5min 停写。
+ *     9476 默认带 sid（白名单队长的区，630 解析并缓存；应答 leaderSid 校正），
+ *     无缓存/解析失败回全服列表；多队长分拍轮换分区，按区连续无果自动重查。
  *   - 队长：审批/成员对账以 21511/21512/21513 推送唤醒为主，60s 定时轮询兜底。
  *
  * 安全约束：
@@ -93,6 +95,12 @@ function rejectKey(reason) {
 const CAPTAIN_POLL_MS = 60 * 1000;
 /** 队员一轮 9476 无可加入队伍后的退避曲线，±10% 抖动防多端同相位；起点 10s（12-05 问题1） */
 const MEMBER_BACKOFF_MS = [10000, 15000, 20000, 25000, 30000, 40000, 50000, 60000];
+/** 630 PLAYER_INFO：按 uid 查玩家资料（应答顶层 serverId=对方基地所在区；读包，失败只降级不阻断） */
+const CMD_PLAYER_INFO = 630;
+/** 队长区初始化阶段的重拍间隔：白名单 UID 尚未全部试过时只解析、不发 9476，尽快试完一圈 */
+const ZONE_PROBE_MS = 2000;
+/** 按区查询连续未见到该队长的容忍拍数：达到后清区重解析（迁服/换区自愈） */
+const ZONE_MISS_MAX = 3;
 
 /** 面板 UID 清单归一：保留精确字符串、按 UID 去重、排除取消勾选项。 */
 export function sanitizeTeamUids(raw) {
@@ -204,6 +212,18 @@ export class TeamEngine {
   #goAnchorAt = 0;
   /** 自动出发等待日志闩：延迟等待/等派兵各只打一行，防每拍刷屏。 */
   #goWaitKey = '';
+  /** @type {Map<string,number>} 队长 uid → 所在区（630 serverId；仅本场次有效，换场次清空重查） */
+  #leaderZone = new Map();
+  /** @type {Map<string,number>} 队长 uid → 按区查询连续未见到该队长的拍数（到 ZONE_MISS_MAX 清区重查） */
+  #zoneMiss = new Map();
+  /** @type {Set<string>} 本场次已尝试解析过区的队长 uid（成功或失败；全部试过一圈后才开始发 9476） */
+  #zoneTried = new Set();
+  /** 区解析轮转游标：多个队长分摊到不同拍，不在一拍里连打 630 */
+  #zoneLearnCursor = 0;
+  /** 已缓存区的轮转游标：9476 的 sid 是单值，多队长分拍轮换分区查询 */
+  #zoneCursor = 0;
+  /** 区初始化窗口键 = 白名单 + 场次；变化即清空 UID→区表，本场次从头解析 */
+  #zoneWindowKey = '';
 
   constructor(env) {
     this.#env = env;
@@ -384,13 +404,31 @@ export class TeamEngine {
     return c.mode === 'leader' && !!self && self === uidText(tc.team && tc.team.uid);
   }
 
-  /** 队员退避键 = 白名单 + 当前窗口；变化即归零（换窗口/改名单重新从 5s 起）。 */
+  /** 队员退避键 = 白名单 + 当前窗口；变化即归零（换窗口/改名单重新从 10s 起）。 */
   #syncBackoffKey(c, snap) {
     const key =
       c.uids.map((r) => r.uid).join(',') + '|' + (snap ? snap.stageEndMs || snap.fightMs : 0);
     if (key === this.#backoffKey) return;
     this.#backoffKey = key;
     this.#backoffIdx = 0;
+  }
+
+  /**
+   * 区初始化窗口：白名单或场次变化时清空 UID→区表，本场次从头解析。
+   *   区不跨场次缓存（630 一次读包即可重建），避免迁服/换区后沿用陈旧分区。
+   * @param {object} c #cfg() 产物
+   * @param {object|null} snap activitySnapshot
+   */
+  #syncZoneWindow(c, snap) {
+    const key =
+      c.uids.map((r) => r.uid).join(',') + '|' + (snap ? snap.fightMs || snap.stageEndMs : 0);
+    if (key === this.#zoneWindowKey) return;
+    this.#zoneWindowKey = key;
+    this.#leaderZone.clear();
+    this.#zoneMiss.clear();
+    this.#zoneTried.clear();
+    this.#zoneLearnCursor = 0;
+    this.#zoneCursor = 0;
   }
 
   #resetBackoff() {
@@ -403,6 +441,59 @@ export class TeamEngine {
     const idx = Math.min(this.#backoffIdx, MEMBER_BACKOFF_MS.length - 1);
     if (this.#backoffIdx < MEMBER_BACKOFF_MS.length - 1) this.#backoffIdx += 1;
     return Math.round(MEMBER_BACKOFF_MS[idx] * (0.9 + Math.random() * 0.2));
+  }
+
+  /**
+   * 队员模式：逐拍解析白名单队长的所在区（630 PLAYER_INFO → data.serverId）。
+   *   待解析名单 = 本场次还没试过的 uid（游标轮转，一拍最多查一个）；
+   *   全部试过一圈后，失败的 uid 留在重试队列，每拍补查一个，直到解析成功或场次结束。
+   *   查不到不写区表，只记失败（下拍继续）；只读包失败不影响找队主流程。
+   * @param {object} c #cfg() 产物
+   */
+  async #learnLeaderZone(c) {
+    const all = c.uids.map((row) => uidText(row && row.uid)).filter(Boolean);
+    if (!all.length) return;
+    const fresh = all.filter((uid) => !this.#zoneTried.has(uid));
+    const retry = all.filter((uid) => this.#zoneTried.has(uid) && !this.#leaderZone.has(uid));
+    const pool = fresh.length ? fresh : retry;
+    if (!pool.length) return;
+    const uid = pool[this.#zoneLearnCursor % pool.length];
+    this.#zoneLearnCursor += 1;
+    this.#zoneTried.add(uid);
+    const r = await this.#env.net.sendGuarded(CMD_PLAYER_INFO, { uid: uid }, { gate: false });
+    if (!this.#live()) return;
+    let d = isOk(r) ? r.data : null;
+    // 应答 data 可能是 JSON 文本（报文实证），解析后取顶层 serverId
+    if (typeof d === 'string') {
+      try {
+        d = JSON.parse(d);
+      } catch (e) {
+        d = null;
+      }
+    }
+    const sid = d && Number(d.serverId) > 0 ? Math.floor(Number(d.serverId)) : 0;
+    if (!sid) return;
+    this.#leaderZone.set(uid, sid);
+    this.#zoneMiss.delete(uid);
+    this.#env.log.info('team: leader zone resolved (uid=%s, sid=%s).', uid, sid);
+  }
+
+  /**
+   * 本拍 9476 用哪个 sid：已解析区的队长按游标轮换；无区回 0（全服列表兜底）。
+   * @param {object} c #cfg() 产物
+   * @returns {number} 区号（0=全服）
+   */
+  #pickZone(c) {
+    const zones = [];
+    for (const row of c.uids) {
+      const uid = uidText(row && row.uid);
+      const sid = uid ? this.#leaderZone.get(uid) : 0;
+      if (sid && zones.indexOf(sid) < 0) zones.push(sid);
+    }
+    if (!zones.length) return 0;
+    const sid = zones[this.#zoneCursor % zones.length];
+    this.#zoneCursor += 1;
+    return sid;
   }
 
   async #tick() {
@@ -509,9 +600,27 @@ export class TeamEngine {
       return TEAM_SCAN_MS;
     }
 
-    // 队员：一轮 9476 找不到可加入的白名单队伍即升档退避（5s→60s，±10% 抖动）。
+    // 队员：一轮 9476 找不到可加入的白名单队伍即升档退避（10s→60s，±10% 抖动）。
+    this.#syncZoneWindow(c, snap);
     this.#syncBackoffKey(c, snap);
-    const list = await this.#secret('sendPBV2', p.teams, {});
+    // 先解析白名单队长 uid→区：本场次尚未全部试过时不发 9476（初始化优先，尽快试完一圈）；
+    //   全部试过一圈后有区的按 sid 轮转查询，全失败的退回全服列表兜底；
+    //   失败的 uid 每拍补查一个（游标重试），直到解析成功或场次结束。
+    await this.#learnLeaderZone(c);
+    if (!this.#live()) return OFFSCENE_MS;
+    const probing = c.uids.some((row) => {
+      const uid = uidText(row && row.uid);
+      return !!uid && !this.#zoneTried.has(uid);
+    });
+    if (probing) return ZONE_PROBE_MS;
+    const zone = this.#pickZone(c);
+    const zoneUids =
+      zone > 0
+        ? c.uids
+            .map((row) => uidText(row && row.uid))
+            .filter((uid) => this.#leaderZone.get(uid) === zone)
+        : [];
+    const list = await this.#secret('sendPBV2', p.teams, zone > 0 ? { sid: zone } : {});
     if (!this.#live()) return OFFSCENE_MS;
     if (!isOk(list)) {
       this.#reject('team-list', list);
@@ -521,6 +630,7 @@ export class TeamEngine {
     // 9476 列表是权威快照：上一轮超时的申请闩到此对账，若目标仍未 applied 则下一拍可重试。
     this.#unknownApply.clear();
     const present = new Set();
+    const seenLeaders = new Set();
     let target = null;
     for (const t of teams) {
       if (!t) continue;
@@ -528,6 +638,17 @@ export class TeamEngine {
       if (!tid0) continue;
       present.add(tid0);
       const leaderUid = uidText(t.uid);
+      if (leaderUid) seenLeaders.add(leaderUid);
+      // 应答 leaderSid 是队伍分区权威：白名单队长的缓存区与之不符时以服务端为准
+      const lsid = Math.floor(Number(t.leaderSid) || 0);
+      const known = allowed.has(leaderUid) ? this.#leaderZone.get(leaderUid) : 0;
+      if (lsid > 0 && allowed.has(leaderUid) && known !== lsid) {
+        this.#leaderZone.set(leaderUid, lsid);
+        this.#zoneMiss.delete(leaderUid);
+        if (known) {
+          this.#env.log.info('team: leader zone corrected (uid=%s, sid=%s).', leaderUid, lsid);
+        }
+      }
       if (!allowed.has(leaderUid) || leaderUid === tc.selfUid) continue;
       if (t.applied) {
         this.#applied.add(tid0);
@@ -536,6 +657,19 @@ export class TeamEngine {
       if (Number(t.members) >= Number(t.maxMembers)) continue;
       target = t;
       break;
+    }
+    // 按区查询未见到该队长：连续 ZONE_MISS_MAX 拍视为缓存区过期（迁服/换区），清缓存重查 630；
+    //   列表里出现过（哪怕满员/已申请）即视为区正确。
+    for (const uid of zoneUids) {
+      if (seenLeaders.has(uid)) continue;
+      const misses = (this.#zoneMiss.get(uid) || 0) + 1;
+      if (misses >= ZONE_MISS_MAX) {
+        this.#leaderZone.delete(uid);
+        this.#zoneMiss.delete(uid);
+        this.#env.log.info('team: leader zone stale (uid=%s); re-resolving.', uid);
+      } else {
+        this.#zoneMiss.set(uid, misses);
+      }
     }
     // 已消失的队伍释放记账，避免跨窗口闩死
     for (const key of this.#applied) {
@@ -557,6 +691,7 @@ export class TeamEngine {
     }
     this.#resetBackoff();
     this.#applied.add(tid);
+    this.#zoneMiss.delete(uidText(target.uid));
     this.#rejectStreak.delete('team-apply');
     this.#env.log.info('team: applied to leader %s.', uidText(target.uid));
     return 1200;
