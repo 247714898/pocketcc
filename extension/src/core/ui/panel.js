@@ -722,6 +722,8 @@ export function rerenderFeatureCard(root, fid, rewire) {
  *   （.pc-hlstat ← fd.todayText）、itemlist「总数量/已抢」（.pc-istock/.pc-ibought ← fd.stockText/boughtText）各由所属 module 自持；
  *   无 module/无钩子的子描述符（ctrlrow text cell 走 text module、rallygrid count 无 type）落 fd.get 兜底。
  * 清单页脚汇总（.pc-isummary ← fd.summary(items,state,cfg)）单列一条通路（汇总跟快照/额度走）。
+ * 函数式 options 的下拉（select.pc-fsel）同拍重算选项集/置灰并保留已选值：选项随活动数据变
+ *   （如异能秘境「参赛场次」周日置灰），只刷文本会让面板开着时置灰永不自愈。
  * 这些都是「值随数据变、行结构不变」的格：只改文本，绝不整块重刷（itemlist 的拖拽/勾选监听绑在行节点上）。
  * 面板打开 / 卡片展开 / 切 TAB / 功能侧 ui.refresh 时调用，无需定时器（避免常驻轮询）。
  * @param {Element} root 扫描范围（面板或单个 pane/body）
@@ -744,6 +746,18 @@ export function refreshTexts(root) {
     if (!fd.get) return;
     const next = String(fd.get(configs[f.id]) || '');
     if (span.textContent !== next) span.textContent = next;
+  });
+  // 函数式 options 的下拉：按当前配置重算选项集/文案/disabled，保留已选值（静态数组是常量，跳过）。
+  //   子下拉（.pc-ftri）由所属容器整块重刷，不在此列；正在操作的下拉不打断（与 rerenderFeatureCard 焦点闸同口径）。
+  const activeEl = root.getRootNode && root.getRootNode().activeElement;
+  root.querySelectorAll('select.pc-fsel:not(.pc-ftri)').forEach((sel) => {
+    if (sel === activeEl) return;
+    const f = findFeature(sel.dataset.id);
+    if (!f) return;
+    const fd = findFieldDescriptor(f, sel.dataset.key);
+    if (!fd || typeof fd.options !== 'function') return;
+    const mod = getTypeModule(fd.type);
+    if (mod && typeof mod.refresh === 'function') mod.refresh(sel, { f, fd, c: configs[f.id] });
   });
   // 清单页脚汇总：快照/额度变了就要重算（勾选变更时 itemlist module 走同一个 fd.summary，两条通路同口径）
   root.querySelectorAll('.pc-isummary').forEach((div) => {

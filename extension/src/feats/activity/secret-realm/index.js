@@ -411,6 +411,29 @@ function buildPickPool() {
 }
 
 /**
+ * 活动快照的「场次相关」指纹：面板状态行与「参赛场次」置灰只依赖这四项。
+ * @returns {string} 无快照回空串
+ */
+function sessionRevision() {
+  const s = secretRealm.activitySnapshot();
+  if (!s) return '';
+  return [s.state, s.fightMs, s.stageEndMs, (s.battlesMs || []).join(',')].join('|');
+}
+
+/**
+ * 落一次活动快照（9470 应答 / 21538 推送的统一入口）：场次相关字段翻转时推一次面板刷新。
+ *   select 的函数式 options 只在渲染时求值一次，不播报则面板开着时「周日」置灰不会自愈
+ *   （服务端 19:30 自动登记 fightTime 后仍灰）。只发 ui.refresh（重算只读文本与函数式下拉），
+ *   不 rebuild 卡片，避免打断用户正在操作的面板。
+ * @param {object|null} info 服务端 info
+ */
+function noteActivityAndRefresh(info) {
+  const before = sessionRevision();
+  secretRealm.noteActivityInfo(info);
+  if (sessionRevision() !== before) bus.emit(EVT.UI_REFRESH);
+}
+
+/**
  * 装配注入两引擎的运行底座（全走 getter 惰性读实时态，引擎不反向 import 本文件避免循环依赖）。
  * 引擎自己 import 的 constants（tuning/specId/表名）不经 env 透。
  * @returns {object} env
@@ -444,6 +467,8 @@ function buildEnv() {
     //   不再白等满 4s 超时窗；其余只读方法原样透传。引擎侧 18 处调用点零改动。
     //   8521 双口（sendSecret/sendMarch）额外记 intent（手动接管检测，见 buildEnv 头部队列注）。
     secret: Object.assign({}, secretRealm, {
+      // 引擎自己拉的 9470 也走统一入口：落地后场次翻转即时刷面板（与 21538 推送同口径）
+      noteActivityInfo: noteActivityAndRefresh,
       sendSecret: function (cmd, data) {
         if (cmd === CMD_MARCH_MOVE) noteMarchIntent(data);
         return secretRealm.sendSecret(cmd, data, ctxRef && ctxRef.signal);
@@ -875,7 +900,7 @@ function run(ctx) {
   if (tp.pushInfo > 0) {
     ctx.on.push(tp.pushInfo, (ev) => {
       const body = ev && ev.data ? ev.data.info || ev.data : null;
-      if (body) secretRealm.noteActivityInfo(body);
+      if (body) noteActivityAndRefresh(body);
       const t = engines.team;
       if (t && typeof t.kick === 'function') t.kick();
     });
@@ -1025,7 +1050,7 @@ reactor.register({
           },
         ];
       },
-      hint: '每周两场一个号只能参加一场：周六=本周期第一场、周日=第二场。发建队/申请/审批/派兵前校验本号报名场次与该选择一致且尚未开战，不一致或已过即停写（未报名请先在游戏内选场次）。周日置灰=本周期已无法参加周日（周六场已开战且报名未顺延到周日）。',
+      hint: '每周两场一个号只能参加一场：周六=本周期第一场、周日=第二场。发建队/申请/审批/派兵前校验本号报名场次与该选择一致且尚未开战，不一致或已过即停写。配置场次已过而另一场未开战、且本号未报名或已顺延到该场时，自动跟随当日场（周日 19:30 战备开始服务端自动登记，无需在游戏内选）。周日置灰=本周期已用掉（报名指向已过的周六场）或周日场已开战。',
     },
     {
       key: 'teamMode',
