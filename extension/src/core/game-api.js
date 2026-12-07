@@ -41,6 +41,7 @@ import { battlePreset } from './acl/battle-preset.js';
 import { avatar } from './acl/avatar.js';
 import { nav } from './acl/nav.js';
 import { march } from './acl/march.js';
+import { mecha } from './acl/mecha.js';
 import { gameData, gameConf } from './acl/game-data.js';
 
 // 引擎 re-export：reactor.js 等既有消费方仍从本文件取 checkCap 与各能力对象，import 路径不破；
@@ -58,6 +59,7 @@ export { battlePreset };
 export { avatar };
 export { nav };
 export { march };
+export { mecha };
 export { gameData };
 export { gameConf };
 
@@ -95,6 +97,7 @@ export const debug = {
   l10n,
   nav,
   march,
+  mecha,
   gameData,
   gameConf,
   bits,

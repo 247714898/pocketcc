@@ -56,6 +56,11 @@ export default [
       },
       {
         name: 'CMD_ITEM_USE',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+      {
+        name: 'CMD_ITEM_USE',
         feat: 'quick-repair',
         file: 'feats/player/quick-repair/constants.js',
       },
@@ -86,6 +91,11 @@ export default [
         name: 'CMD_GET_ALL_MY_MARCH_INFO',
         feat: 'march',
         file: 'core/march.js',
+      },
+      {
+        name: 'CMD_GET_ALL_MY_MARCH_INFO',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
     ],
   },
@@ -334,6 +344,11 @@ export default [
         name: 'CMD_USER_MARCH_INFO',
         feat: 'march',
         file: 'core/march.js',
+      },
+      {
+        name: 'PUSH_USER_MARCH_INFO',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
       {
         name: 'CMD_USER_MARCH_INFO',
