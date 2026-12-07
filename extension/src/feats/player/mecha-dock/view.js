@@ -8,7 +8,7 @@
  *   - 图标右上角标：出征=蓝箭头 / 损坏可修=金扳手 / 损坏无手段=灰扳手；
  *   - 点击损坏机甲弹确认气泡（四种维修手段列在一处，选择后「确认维修」才发包）；点击其他状态只 toast 状态；
  *   - 可拖拽：按住坞内任意位置拖动（>4px 才算拖拽，不与图标点击冲突），位置以三带吸附模型保存——
- *     水平分「贴左 / 居中 / 贴右」三带（左带存坞左缘距屏幕左边距、右带存右缘距右边距、中间带贴中线），
+ *     水平分「贴左 / 居中 / 贴右」三带（左带存坞左缘距屏幕左边距、右带存右缘距右边距、中间带贴中线并向右微偏），
  *     跨带拖动时按落点所在 1/3 带归类，resize 时贴边保持贴边、居中保持居中；竖直存中心距底部比例；
  *     坞整体按实际尺寸贴边（左缘=视口左缘即 leftGap=0，不再留固定 80px 边距）；
  *     拖拽结束经 onGeomChange 交上层落盘。
@@ -44,12 +44,18 @@ const DRAG_THRESHOLD = 4;
 /** @type {number} 吸附带边界（归一化）：坞中心落在 [0,1/3) 归左带、[1/3,2/3] 归中带、(2/3,1] 归右带 */
 const BAND_SPLIT = 1 / 3;
 
-/** @type {number} 图标直径（px）：贴边折行宽度的下限（单列），与 CSS .mecha 宽高同步 */
-const MECHA_SIZE = 56;
+/** @type {number} 图标直径上限（px，桌面/平板；与 CSS --ms 缺省值同步） */
+const MECHA_SIZE_MAX = 56;
 
-/** @type {number} 折行提前量（px）：坞中心距屏幕边还剩半图标时就开始收窄折行
- * （纯 ×2 公式要拖到坞贴边才折，手感生硬；左右同公式，无左右边距差异） */
-const EDGE_BIAS = MECHA_SIZE / 2;
+/** @type {number} 图标直径下限（px，最小屏手机，防止缩到看不清） */
+const MECHA_SIZE_MIN = 40;
+
+/** @type {number} 图标直径随视口宽的系数：0.105×411≈43px，与小屏原生侧栏按钮同量级 */
+const MECHA_SIZE_RATIO = 0.105;
+
+/** @type {number} 居中带向右视觉偏移（px）：严格贴中线时坞左缘紧贴小地图右上角，
+ * 右偏少许让小屏两侧留白均衡（用户定稿「向右稍微偏一点，视觉上好看点」） */
+const CENTER_OFFSET_PX = 16;
 
 /** @type {number} 折行宽度最大滑动速度（px/秒）：快速甩到边缘时宽度以恒速滑过
  * 4→3+1→2+2→1×N 各阈值（相邻折行间隔 ~117ms，整段 ~450ms 收敛），而非瞬间重排；
@@ -77,7 +83,7 @@ const STYLE = `
 .dock.dragging { cursor: grabbing; }
 .dock.dragging .mecha:hover { transform: none; }
 .mecha {
-  position: relative; width: 56px; height: 56px; border: 0; padding: 0;
+  position: relative; width: var(--ms, 56px); height: var(--ms, 56px); border: 0; padding: 0;
   background: transparent; cursor: pointer; transition: transform .12s ease;
 }
 .mecha:focus-visible { outline: 2px solid #ffd166; outline-offset: 2px; border-radius: 50%; }
@@ -88,20 +94,21 @@ const STYLE = `
 .ring .bg { stroke: rgba(6, 16, 26, .62); stroke-width: 4; }
 .ring .fill { stroke-width: 4; stroke-linecap: round; transition: stroke-dashoffset .45s linear, stroke .2s linear; }
 .disc {
-  position: absolute; inset: 6px; border-radius: 50%; overflow: hidden;
+  position: absolute; inset: calc(var(--ms, 56px) * .107); border-radius: 50%; overflow: hidden;
   background: radial-gradient(circle at 35% 30%, #2c4c6e, #0e2238 72%);
   border: 1px solid rgba(255, 255, 255, .14);
   display: grid; place-items: center; color: rgba(232, 244, 255, .85);
-  font-size: 18px; font-weight: 600;
+  font-size: calc(var(--ms, 56px) * .32); font-weight: 600;
 }
 .disc img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .mecha.damaged .disc { filter: grayscale(.85) brightness(.72); }
 .badge {
-  position: absolute; right: -3px; top: -3px; width: 20px; height: 20px;
+  position: absolute; right: calc(var(--ms, 56px) * -.054); top: calc(var(--ms, 56px) * -.054);
+  width: calc(var(--ms, 56px) * .357); height: calc(var(--ms, 56px) * .357);
   border-radius: 50%; display: grid; place-items: center;
   border: 1.5px solid rgba(8, 18, 30, .85); box-shadow: 0 1px 4px rgba(0, 0, 0, .5);
 }
-.badge svg { width: 12px; height: 12px; }
+.badge svg { width: calc(var(--ms, 56px) * .214); height: calc(var(--ms, 56px) * .214); }
 .badge:empty { display: none; }
 .badge.march { background: #2f7fd6; color: #eaf5ff; }
 .badge.fix { background: linear-gradient(180deg, #ffe08a, #e8a93c); color: #3a2403; }
@@ -205,7 +212,7 @@ export function createView(opts) {
   var mechas = [];
   /** @type {object|null} 最近一次 update 的维修资源 */
   var repairers = null;
-  /** @type {Object<number, {el:HTMLElement, fill:SVGCircleElement, disc:HTMLElement, iconPath:string}>} 机甲元素缓存（按 mechaId） */
+  /** @type {Object<number, {el:HTMLElement, fill:SVGCircleElement, disc:HTMLElement, iconPath:string, img:HTMLImageElement|null, imgPath:string}>} 机甲元素缓存（按 mechaId；imgPath=已成功解码挂载的图标路径） */
   var nodes = Object.create(null);
   /** @type {Object<number, number>} mechaId → 图标下一拍可重试时刻（毫秒） */
   var iconRetryAt = Object.create(null);
@@ -259,16 +266,40 @@ export function createView(opts) {
     return { w: (r && r.width) || 0, h: (r && r.height) || 0 };
   }
 
+  /** @type {number} 上一次写入的图标直径（px；-1=未写），避免每秒重摆时重复写样式 */
+  var mechaPx = -1;
+
   /**
-   * 贴边折行宽度 clamp：下限一个图标宽（单列），上限 46vw；缺省 56（旧存档无 edgeW 时单列）。
+   * 当前视口下的图标直径（px）：小屏手机按视口宽收缩（40~56），桌面/平板封顶 56。
+   * 贴边折行下限与 CSS --ms 共用同一口径，避免尺寸与折行换算脱节。
+   * @param {number} [vw] 视口宽（缺省现取）
+   * @returns {number}
+   */
+  function mechaSize(vw) {
+    var w = vw || viewport().w;
+    var n = Math.round(w * MECHA_SIZE_RATIO);
+    return Math.max(MECHA_SIZE_MIN, Math.min(MECHA_SIZE_MAX, n));
+  }
+
+  /** 应用图标直径到 CSS 变量 --ms（窄屏收缩；只写变化值） */
+  function applyMechaSize() {
+    var px = mechaSize();
+    if (px === mechaPx) return;
+    mechaPx = px;
+    if (dockEl) dockEl.style.setProperty('--ms', px + 'px');
+  }
+
+  /**
+   * 贴边折行宽度 clamp：下限一个图标宽（单列），上限 46vw；缺省按当前图标尺寸（旧存档无 edgeW 时单列）。
    * @param {number} v 折行宽度候选
    * @param {number} vw 视口宽
    * @returns {number}
    */
   function clampEdgeW(v, vw) {
+    var size = mechaSize(vw);
     var n = Number(v);
-    if (!isFinite(n) || n <= 0) n = MECHA_SIZE;
-    return Math.round(Math.max(MECHA_SIZE, Math.min(n, (vw || 1) * 0.46)));
+    if (!isFinite(n) || n <= 0) n = size;
+    return Math.round(Math.max(size, Math.min(n, (vw || 1) * 0.46)));
   }
 
   /**
@@ -294,7 +325,7 @@ export function createView(opts) {
    * @returns {number}
    */
   function dragEdgeW(cx, vw) {
-    return clampEdgeW(Math.round(Math.min(cx, vw - cx) * 2) - EDGE_BIAS, vw);
+    return clampEdgeW(Math.round(Math.min(cx, vw - cx) * 2) - mechaSize(vw) / 2, vw);
   }
 
   /**
@@ -398,7 +429,8 @@ export function createView(opts) {
 
   /**
    * 按当前几何计算坞中心 x：贴左/贴右按存档的边距与坞实际宽度换算（贴边时坞边=视口边，
-   * 整坞可见），中带贴中线；resize 时按新视口重算——贴边的保持贴边、居中的保持居中。
+   * 整坞可见），中带贴中线+右微偏（避开小地图右上角）；resize 时按新视口重算——
+   * 贴边的保持贴边、居中的保持居中。
    * @returns {number}
    */
   function anchorLeft() {
@@ -412,7 +444,7 @@ export function createView(opts) {
     } else if (geom.anchor === 'right') {
       left = vw - Math.max(0, Math.min(maxGap, geom.rightGap)) - half;
     } else {
-      left = vw / 2;
+      left = vw / 2 + CENTER_OFFSET_PX;
     }
     return Math.max(half, Math.min(left, vw - half));
   }
@@ -426,6 +458,7 @@ export function createView(opts) {
    */
   function placeDock() {
     if (!dockEl || coveredState) return;
+    applyMechaSize(); // 先定尺寸再算折行/居中（小屏收缩后自然宽同步变化）
     var vw = viewport().w;
     // 折行宽度目标：拖拽中随指针、停靠后贴边用存档 edgeW、居中回 46vw（像素值与 CSS 一致）
     var target = Math.round(vw * 0.46);
@@ -667,7 +700,11 @@ export function createView(opts) {
     }
   }
 
-  /** 载入图标（dataURL；失败露名字首字，tick 退避补试；retry 路径不落 heroIcon 失败缓存） */
+  /**
+   * 载入图标（dataURL；失败露名字首字，tick 退避补试；retry 路径不落 heroIcon 失败缓存）。
+   * dataURL 先由游离 Image 解码验证，成功后才把 disc 的文字占位换成 <img>——引擎产物偶发
+   * 解码失败/空帧时，坏图绝不顶掉首字占位（真机曾出现空图覆盖文字的「黑圆」实证 20261208）。
+   */
   function loadIcon(m, disc) {
     var path = m.iconPath || '';
     if (!path) return;
@@ -675,7 +712,6 @@ export function createView(opts) {
     heroIcon.load(
       path,
       function (url) {
-        if (!disc.isConnected) return;
         if (!url) {
           iconRetryAt[m.mechaId] = Date.now() + ICON_RETRY_MS; // 失败退避，tick 补试
           if (!iconWarned[m.mechaId]) {
@@ -685,15 +721,33 @@ export function createView(opts) {
           return;
         }
         iconRetryAt[m.mechaId] = 0;
-        var img = disc.querySelector('img');
-        if (!img) {
-          img = document.createElement('img');
-          img.alt = '';
-          img.draggable = false;
-          disc.innerHTML = '';
-          disc.appendChild(img);
-        }
-        img.src = url;
+        var probe = new Image(); // dataURL 解码验证（同一 URL 浏览器缓存命中，代价可忽略）
+        probe.onload = function () {
+          var cur = nodes[m.mechaId];
+          if (!cur || cur.disc !== disc || !disc.isConnected) return;
+          if (cur.iconPath !== path) return; // 路径已更新，旧结果作废
+          var img = cur.img;
+          if (!img) {
+            img = document.createElement('img');
+            img.alt = '';
+            img.draggable = false;
+            cur.img = img;
+          }
+          if (!img.parentNode) {
+            disc.innerHTML = ''; // 解码通过才替换文字占位
+            disc.appendChild(img);
+          }
+          img.src = url;
+          cur.imgPath = path; // 记成功路径：retryIcon 据此停试（路径变更后仍会补试）
+        };
+        probe.onerror = function () {
+          iconRetryAt[m.mechaId] = Date.now() + ICON_RETRY_MS;
+          if (!iconWarned[m.mechaId]) {
+            iconWarned[m.mechaId] = true;
+            log.warn('mecha icon decode failed. mechaId=%s;path=%s', m.mechaId, path);
+          }
+        };
+        probe.src = url;
       },
       { retry: true },
     );
@@ -707,8 +761,8 @@ export function createView(opts) {
   function retryIcon(m) {
     var n = nodes[m.mechaId];
     if (!n) return;
+    if (n.img && n.imgPath === (m.iconPath || '')) return; // 当前路径已成功挂载
     if ((iconTries[m.mechaId] || 0) >= ICON_MAX_TRIES) return;
-    if (n.disc.querySelector('img')) return;
     if (Date.now() < (iconRetryAt[m.mechaId] || 0)) return;
     loadIcon(m, n.disc);
   }
@@ -748,6 +802,8 @@ export function createView(opts) {
       fill: el.querySelector('.fill'),
       disc: disc,
       iconPath: m.iconPath || '',
+      img: null,
+      imgPath: '',
     };
     loadIcon(m, disc);
     return el;
@@ -1004,7 +1060,7 @@ export function createView(opts) {
           n.iconPath = m.iconPath;
           loadIcon(m, n.disc);
         }
-        if (m.name && !n.disc.querySelector('img')) {
+        if (m.name && !n.img) {
           n.disc.textContent = m.name.charAt(0) || '?';
         }
       }
@@ -1136,6 +1192,7 @@ export function createView(opts) {
     animTarget = -1;
     animLast = 0;
     naturalW = 0;
+    mechaPx = -1;
     window.removeEventListener('resize', onViewportChange);
     window.removeEventListener('pointermove', onDragMove);
     window.removeEventListener('pointerup', onDragUp);
