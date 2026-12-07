@@ -347,10 +347,13 @@ export const heroIcon = {
    * 在途重入只挂回调不重复加载；bundle 未就绪本次回调 '' 且不落缓存（下次 load 自愈重探）。
    * @param {string} path bundle 资源路径
    * @param {(url:string)=>void} onReady
+   * @param {{retry?:boolean}} [opt] retry=true：失败（含转 dataURL 失败）不落终态缓存，
+   *   调用方可反复补试——用于资源包晚就绪场景（如未进过机库时的机甲图标）
    */
-  load(path, onReady) {
+  load(path, onReady, opt) {
     var p = String(path == null ? '' : path);
     if (!p || typeof onReady !== 'function') return;
+    var keepFail = !(opt && opt.retry);
     if (waiters[p]) {
       waiters[p].push(onReady); // 在途：只挂回调
       return;
@@ -376,10 +379,11 @@ export const heroIcon = {
             : err && typeof err.getRect === 'function'
               ? err
               : null;
-        settle(p, frame ? frameToDataURL(frame) : '', true);
+        var url = frame ? frameToDataURL(frame) : '';
+        settle(p, url, url ? true : keepFail);
       });
     } catch (e) {
-      settle(p, '', true); // 收口本身抛错：真失败，落缓存
+      settle(p, '', keepFail); // 收口本身抛错：默认落缓存，retry 调用方留待补试
     }
   },
 };

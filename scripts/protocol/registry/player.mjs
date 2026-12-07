@@ -710,6 +710,11 @@ export default [
         feat: 'city-skill',
         file: 'feats/player/city-skill/constants.js',
       },
+      {
+        name: 'CMD_USE_CITY_SKILL',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
     ],
   },
   {
@@ -965,6 +970,34 @@ export default [
         name: 'CMD_SHOPPING_CAR_INFO',
         feat: 'shopping-cart',
         file: 'feats/player/shopping-cart/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 5501,
+    dir: 'C2S',
+    note: '拉取全部机甲（{} → mechas[] 全量；机甲坞首拉与 30s 对账）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_MECHA_GET_ALL',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 5531,
+    dir: 'C2S',
+    note: '机甲特殊（修理）技能（PBV2 {skillId,targetMechaId} → {skill:{skillId,useCount}}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_MECHA_USE_SPECIAL_SKILL',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
     ],
   },
@@ -1330,6 +1363,20 @@ export default [
         name: 'CMD_ALLIANCE_REWARD',
         feat: 'mine-cave',
         file: 'feats/player/mine-cave/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 7585,
+    dir: 'C2S',
+    note: '圣杯修复机甲（PBV1 {header:{},crossTreasureGrailCureMecha:{mechaSpecId}}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_CROSS_TREASURE_GRAIL_CURE_MECHA',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
     ],
   },
@@ -1803,6 +1850,48 @@ export default [
         name: 'PUSH_DAYGROUP_CHANGE',
         feat: 'radar-task',
         file: 'feats/player/radar-task/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 20032,
+    dir: 'S2C',
+    note: '单台机甲变更推送（{data:{mechaId,cureCd,marching,level,skinId,armyType,exp},isDelete}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_MECHA_ONE_CHANGE',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 20033,
+    dir: 'S2C',
+    note: '单台机甲部件变更推送（载荷不解析，收到即全量刷新）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_MECHA_PART_CHANGE',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 20059,
+    dir: 'S2C',
+    note: '机甲特殊技能次数推送（{skills:[{skillId,useCount}]}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_MECHA_SKILL_INFOS',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
     ],
   },

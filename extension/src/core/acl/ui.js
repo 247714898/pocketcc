@@ -4,10 +4,15 @@
  * 只触游戏原生开窗/关窗，不改写游戏数据（只读+调用红线）。
  */
 import { createLog } from '../log.js';
+import { game } from '../game.js';
 import { SYM, uiMgrClass, uiRegistry } from '../acl-engine.js';
 
 /** @type {ReturnType<createLog>} 沿用拆分前 tag=GAMEAPI，日志口径零漂移 */
 const log = createLog('GAMEAPI');
+
+/** @type {object|null|undefined} MsgBox 模块缓存（undefined=未探测；null=缺失，此后不重探——
+ * 模块注册表页生命周期稳定，且遮挡查询每秒调用，避免每拍 __require 失败刷 debug） */
+var msgBoxMod;
 
 /**
  * 触发面板"回退"：在面板脚本组件上调用 close()（+ closeBtnClick()），
@@ -41,6 +46,8 @@ function backPanel(mgr, name) {
 }
 
 export const ui = {
+  /** 原生 UI 开闭事件名表（feat 经 ctx.on.event 订阅；符号名收口 SYM.uiEvents） */
+  events: SYM.uiEvents,
   /**
    * 按语义面板名打开面板（semantic 经 SYM.uiPanels 映射到 UIDataInfo 注册表成员名）。
    * @param {string} semantic 语义名（如 'bag'）
@@ -177,5 +184,51 @@ export const ui = {
     }
     if (topName && backPanel(mgr, topName)) return { ok: true, name: topName };
     return { ok: false, err: 'nothing' };
+  },
+  /**
+   * 原生浮层在场查询（DOM HUD 让位判据）：当前是否有游戏原生面板/模态框盖在画布上。
+   * 判据三源（UIManagerImpl 同口径，缺一即误判）：
+   *   1) DataPool[name] 非空——已 ShowUI 且未 Close（全屏弹窗把底下面板压成 opacity=0 时仍算在场）；
+   *   2) LoadingPanel[name] 真值——dealOpenUI 已登记、预制体加载中（即将盖上来，提前让位防闪露）；
+   *   3) MsgBox.isMsgBoxShowing()——fws 系统模态框（不入 DataPool；UIManagerImpl.currUIHasUpperUI 同款判据）。
+   * 符号缺失一律按「未遮挡」保守返回（不误藏坞）；本查询纯只读，不改任何游戏状态。
+   * @returns {{covered:boolean, names:string[]}} names=在场面板名（日志诊断用，截断 6 个）
+   */
+  covered() {
+    var out = { covered: false, names: [] };
+    var C = uiMgrClass();
+    var mgr = C && typeof C.Instance === 'function' ? C.Instance() : null;
+    if (!mgr) return out;
+    var pool = mgr.DataPool;
+    if (pool && typeof pool === 'object') {
+      var keys = Object.keys(pool);
+      for (var i = 0; i < keys.length && out.names.length < 6; i++) {
+        if (pool[keys[i]]) out.names.push(keys[i]);
+      }
+    }
+    var loading = mgr.LoadingPanel;
+    if (loading && typeof loading === 'object') {
+      var lk = Object.keys(loading);
+      for (var j = 0; j < lk.length && out.names.length < 6; j++) {
+        if (loading[lk[j]] && out.names.indexOf(lk[j]) === -1) out.names.push(lk[j]);
+      }
+    }
+    if (out.names.length) {
+      out.covered = true;
+      return out;
+    }
+    // 系统模态不入 DataPool：MsgBox 是 fws 确认框栈（isMsgBoxShowing=栈非空），单独判；
+    // 模块晚于核心包加载（未进过相关界面时 game.get 返回 null）按未遮挡处理
+    try {
+      if (msgBoxMod === undefined) msgBoxMod = game.get(SYM.modules.msgBox) || null;
+      var M = msgBoxMod;
+      if (M && typeof M.isMsgBoxShowing === 'function' && M.isMsgBoxShowing()) {
+        out.covered = true;
+        out.names.push('MsgBox');
+      }
+    } catch (e) {
+      // 符号漂移/内部抛错按未遮挡降级（不误藏坞）
+    }
+    return out;
   },
 };
