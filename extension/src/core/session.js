@@ -8,6 +8,7 @@
 //   connectTimeoutSec 只作卡死判定阈值，不参与等待时长。等待期间会话恢复由 markConnected 撤销排队。
 import { createLog } from './log.js';
 import { game } from './game.js';
+import { ns } from './acl-engine.js';
 import { bus, EVT } from './bus.js';
 import { configs } from './registry.js';
 import { worldSignals } from './acl/world.js';
@@ -40,7 +41,8 @@ function inRealm() {
  */
 function realmSocketProbe() {
   try {
-    const C = game.get('TMWatchNetMgr');
+    // TMWatchNetMgr 是 __esModule+default 形态，Instance 挂在 .default 上，必须先 ns() 解包
+    const C = ns(game.get('TMWatchNetMgr'));
     if (!C) return { known: false, hasSocket: false, states: null };
     const inst = C.Instance;
     const sock = inst && inst._socket;

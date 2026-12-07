@@ -268,6 +268,34 @@ export default [
     ],
   },
   {
+    cmd: 936,
+    dir: 'C2S',
+    note: 'Mail_nReadedAllMails：整组「全部已读」{group:1..7[, subGroups]}；应答 {rewardResult, mailIds} 顺带领奖励。feat 只调原生 NMailModel.markReadedAllShowType，不直发',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_MAIL_READ_ALL',
+        feat: 'mail-auto-read',
+        file: 'feats/player/mail-auto-read/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 938,
+    dir: 'C2S',
+    note: 'MAIL_nUnreadCount_Now：全组未读/未领奖/总量权威快照（req {} → resp 7 组计数 + all_unread），回写 mailGroupMap 并刷新游戏红点。feat 只调原生 loadUnreadMailCountByServer',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_MAIL_UNREAD_COUNT',
+        feat: 'mail-auto-read',
+        file: 'feats/player/mail-auto-read/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 999,
     dir: 'C2S',
     note: '查询一支编队实际战力（旧 send 链路，ret.data 字符串需 parse）',
@@ -1302,6 +1330,20 @@ export default [
         name: 'CMD_ALLIANCE_REWARD',
         feat: 'mine-cave',
         file: 'feats/player/mine-cave/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 8000,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_DEBOUNCE_MS',
+        feat: 'mail-auto-read',
+        file: 'feats/player/mail-auto-read/index.js',
       },
     ],
   },

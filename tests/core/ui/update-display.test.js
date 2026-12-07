@@ -129,6 +129,8 @@ test('系统 tab 升级区：快照与来源都缺失时照常摆事实，不抛
   const html = buildUpdateSys();
   assert.match(html, /软件更新/);
   assert.match(html, /data-upd-body="1"/, '重绘要锚这块壳内的 body');
+  assert.match(html, /壳版本/);
+  assert.match(html, /远程体版本/);
   assert.match(html, /从未/, '没检查过就明说从未');
   assert.match(html, /未就绪/);
   assert.ok(html.includes('id="pc-upd-check"') && html.includes('id="pc-upd-clear"'));
@@ -140,8 +142,9 @@ test('系统 tab 升级区：来源口径中文化，熔断暂停与失败原因
   const src = { ver: '1.4.0', from: 'cache', degraded: false, shellVer: '1.3.0' };
   const ok = buildUpdateSys(snap(), src);
   assert.ok(ok.includes('v1.4.0（已下载的新版）'), ok);
-  assert.ok(ok.includes('9f2c1b7ad4e8'), 'sha 只展示前 12 位');
-  assert.ok(!ok.includes('9f2c1b7ad4e80635'), '不铺满整串摘要');
+  assert.ok(ok.includes('完整摘要 9f2c1b7ad4e80635'), '完整 sha256 只在悬停提示里');
+  assert.ok(!ok.includes('就绪包摘要'), '身份串已含特征码，不再单列 12 位摘要行');
+  assert.ok(!ok.includes('v1.4.0@'), '正式通道的身份串不带摘要');
   assert.ok(ok.includes('2026-04-18 09:30'), '检查时刻到分钟');
   const fused = buildUpdateSys(
     snap({

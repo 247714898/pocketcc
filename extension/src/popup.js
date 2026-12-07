@@ -49,7 +49,12 @@ function captureMain() {
     }
   };
   var flow = read('app_loginFlowArgs');
-  if (flow && typeof flow === 'object' && typeof flow.serverInfoToken === 'string' && flow.serverInfoToken) {
+  if (
+    flow &&
+    typeof flow === 'object' &&
+    typeof flow.serverInfoToken === 'string' &&
+    flow.serverInfoToken
+  ) {
     out.token = flow.serverInfoToken;
     out.source = 'loginFlowArgs';
   }
@@ -350,7 +355,9 @@ function buildEmpty() {
   const btn = el('button', 'primary');
   btn.textContent = '打开游戏页登录';
   btn.addEventListener('click', () => {
-    openGamePage().catch((e) => setStatus('打开游戏页失败：' + String((e && e.message) || e), true));
+    openGamePage().catch((e) =>
+      setStatus('打开游戏页失败：' + String((e && e.message) || e), true),
+    );
   });
   box.append(ico, title, sub, btn);
   return box;
@@ -708,7 +715,9 @@ async function probe() {
   const tabs = await listGameTabs();
   const active = await getActiveTab();
   const activeIsGame = !!active && isGameUrl(active.url || active.pendingUrl);
-  activeGameTab = activeIsGame ? active : tabs.find((t) => t.status === 'complete') || tabs[0] || null;
+  activeGameTab = activeIsGame
+    ? active
+    : tabs.find((t) => t.status === 'complete') || tabs[0] || null;
   currentUid = '';
   let newNote = '';
 
@@ -784,7 +793,11 @@ async function probe() {
   );
 
   if (currentUid && doc.entries[currentUid]) {
-    setStatusLoggedIn(activeIsGame ? '当前页：游戏页 · ' : '后台游戏标签 · ', doc.entries[currentUid].name, newNote);
+    setStatusLoggedIn(
+      activeIsGame ? '当前页：游戏页 · ' : '后台游戏标签 · ',
+      doc.entries[currentUid].name,
+      newNote,
+    );
   } else if (activeIsGame) {
     setStatus('当前页：游戏页 · 未登录（登录后回到本窗口自动记录）', true);
   } else if (tabs.length) {
@@ -843,7 +856,9 @@ async function doImport(text) {
  * @returns {void}
  */
 function bindEvents() {
-  document.getElementById('btn-import').addEventListener('click', () => showScreen('screen-import'));
+  document
+    .getElementById('btn-import')
+    .addEventListener('click', () => showScreen('screen-import'));
   document.getElementById('btn-back').addEventListener('click', () => {
     showScreen('screen-list');
     probe().catch(() => {});
@@ -863,7 +878,9 @@ function bindEvents() {
     doImport(text).catch((e) => showResult('导入异常：' + String((e && e.message) || e), false));
   });
   document.getElementById('btn-open-game').addEventListener('click', () => {
-    openGamePage().catch((e) => showResult('打开游戏页失败：' + String((e && e.message) || e), false));
+    openGamePage().catch((e) =>
+      showResult('打开游戏页失败：' + String((e && e.message) || e), false),
+    );
   });
 
   // 拖放导入：原生文件对话框会抢焦点导致 popup 被销毁，拖拽不弹任何原生窗，popup 全程存活。

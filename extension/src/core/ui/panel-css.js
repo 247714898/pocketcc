@@ -274,15 +274,23 @@ export const PANEL_CSS = `
     /* 槽位网格字段（type:'slotgrid'，快捷战斗触屏条的按钮布局）：左侧金色九宫格 = 已装配，
        右侧中性九宫格 = 未装配（无文字标签，全靠边框颜色区分）。项只能拖拽（pointer 绑定在
        type module 里，见 slotgrid.js）：右格拖进左格即启用、左格换位、左格拖回右侧即移除；
-       格子/网格上 touch-action:none 防面板滚动抢手势。 */
-    .pc-slotgrid{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}
+       格子/网格上 touch-action:none 防面板滚动抢手势。
+       两栏之间一条实心浅蓝双向箭头（纯装饰，SVG 一条 path 填充，描边在窄尺寸下显细）：
+       自身宽 clamp(15~18px)、两侧间距 5px，中缝 25~28px，整组居中，富余留白落在面板两侧；
+       窄屏格子 40→36/32px 给它腾位，否则 320 视口两栏会横向溢出。 */
+    .pc-slotgrid{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;
+      --pc-sg-cell:clamp(32px,10vw,40px);}
     .pc-sgtitle{display:flex;align-items:center;justify-content:space-between;gap:8px;}
-    .pc-sgcols{display:flex;align-items:flex-start;gap:8px;width:100%;}
+    .pc-sgcols{display:flex;align-items:center;justify-content:center;gap:5px;width:100%;}
     .pc-sggrid,.pc-sgpoolgrid{flex:0 0 auto;display:grid;gap:3px;padding:2px;border-radius:10px;
       -webkit-user-select:none;user-select:none;}
     .pc-sggrid{border:1px solid rgba(232,197,106,.9);background:rgba(232,197,106,.07);}
     .pc-sgpoolgrid{border:1px dashed rgba(255,255,255,.3);}
-    .pc-sgcell{display:flex;align-items:center;justify-content:center;height:40px;border-radius:7px;
+    .pc-sgswap{flex:0 0 clamp(15px,3.6vw,18px);display:flex;align-items:center;pointer-events:none;
+      color:rgba(127,196,255,.95);}
+    .pc-sgvec{display:block;width:100%;height:18px;filter:drop-shadow(0 0 2.5px rgba(127,196,255,.38));}
+    .pc-sgvec path{fill:currentColor;}
+    .pc-sgcell{display:flex;align-items:center;justify-content:center;height:var(--pc-sg-cell);border-radius:7px;
       border:1px dashed rgba(255,255,255,.22);font-weight:700;font-size:var(--pc-fs-l1);color:#e8eef7;}
     .pc-sggrid .pc-sgcell{border-color:rgba(232,197,106,.45);}
     .pc-sgcell.pc-sgon{border-style:solid;border-color:#e8c56a;background:rgba(232,197,106,.16);cursor:grab;touch-action:none;}

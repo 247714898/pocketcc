@@ -146,11 +146,9 @@ import { CRED_KEY } from './core/constants.js';
     document.addEventListener('DOMContentLoaded', () => keepUid(wantedUid), { once: true });
     window.addEventListener('load', () => keepUid(wantedUid), { once: true });
     // 游戏路由可能在 load 之后才改写 query，再校验一次（越晚越可能撞上游戏自己的跳转）
-    window.addEventListener(
-      'load',
-      () => setTimeout(() => keepUid(wantedUid), 3000),
-      { once: true },
-    );
+    window.addEventListener('load', () => setTimeout(() => keepUid(wantedUid), 3000), {
+      once: true,
+    });
   }
 
   /**

@@ -114,6 +114,32 @@ export function claimableScoreTiers(activity, inAlliance = null) {
 }
 
 /**
+ * 客户端 DoubleBpModel.getLoopBoxRedNum 的循环盒可领数。DoubleBp 系活动（双倍 BP / BP merge）
+ * 除积分档外还有一套循环盒红点：box_score 每 baseScore 分可领 1 盒，封顶
+ * act_paras.infinite_reward 第三段（实测 500|542949|300 = 500 分/盒、奖励 id、上限 300）。
+ * 该红点与积分档红点并列参与 getBPRedNum，UI 的 1777 一键领取会把循环盒一并领掉：
+ * 报文实证 dashcam-rec-20261206T141124，38015416 的 rp/rap/rsa 全部领满时，手动 1777
+ * 仍把 box_score 800 → 300、revice_box_num 8 → 9 并返回盒内奖励；feat 只看积分档导致漏领。
+ * 配置缺失或状态非法时 fail-closed 返回 0，与客户端「无红点」等价。
+ * @param {object} activity 活动快照
+ * @returns {number} 可领盒数（0 表示无）
+ */
+export function claimableLoopBoxCount(activity) {
+  if (!activity) return 0;
+  const paras = activity.act_paras;
+  if (!paras || typeof paras !== 'object' || Array.isArray(paras)) return 0;
+  const cfg = typeof paras.infinite_reward === 'string' ? paras.infinite_reward.split('|') : [];
+  const base = finiteNumber(cfg[0]);
+  const max = finiteCount(cfg[2]);
+  if (!Number.isFinite(base) || base <= 0 || !Number.isFinite(max) || max < 0) return 0;
+  const extra = extraObject(activity);
+  const boxScore = finiteCount(extra.box_score);
+  const received = finiteCount(extra.revice_box_num);
+  if (!Number.isFinite(boxScore) || !Number.isFinite(received)) return 0;
+  return Math.max(0, Math.min(Math.floor(boxScore / base), max - received));
+}
+
+/**
  * 提取指定任务列表中已完成的原始任务 ID；保留数字/字符串线路类型，不做 Number/String 转换。
  * 公开客户端 842/3140 都直接发送快照中的 id；数字 ID 转字符串会触发服务端参数校验。
  * @param {object} activity 841/3103 活动快照
