@@ -13,7 +13,9 @@
  *     驻防/采集/到达态取目标点=驻防点）；其他状态只 toast；
  *   - 推送：20032（单机甲变更）/20033（部件变更）/20059（特殊技能次数）到达即全量刷新；
  *     5501（全量）应答同刷；30s 兜底对账（推送缺失时环不会停住）；
- *   - 维修（用户拍板四种手段全做，点击机房图标弹确认气泡，选手段后「确认维修」才发包）：
+ *   - 维修（用户拍板四种手段全做 + 全自动择优；点击损坏机甲弹确认气泡——默认只显示「将使用：X」，
+ *     「确认维修」即发，被服务器明确拒绝时自动降一级换下一种（仅一次）；
+ *     「手动选择」展开四手段自行挑选，手动选定即契约，被拒不自动换）：
  *       ① 修理技能 5531（PBV2）：走原生 MechaController.useMechaRepairSkill(skillId,targetMechaId,cb)，
  *          保证游戏实例 specialSkillInfo 同步（成功回调回写 useCount）；应答由 ctx.on.resp(5531) 兜底刷新，
  *          4s 无应答按「已发送」收口（原生回调仅成功时触发）；
@@ -60,6 +62,21 @@ const log = createLog('MECHA_DOCK');
 /** @type {number} 兜底全量对账间隔（毫秒）：错过 20032/10019 推送时环会停住，30s 重读一次 */
 const REFRESH_EVERY_MS = 30000;
 
+/** @type {string[]} 自动维修手段默认顺序（面板 autoOrder 的默认值/补尾来源：可再生优先，
+ * 圣杯期额度次之，齐套一次性修理技能兜底） */
+const AUTO_KIND_DEFAULT_ORDER = ['castle', 'item', 'grail', 'skill'];
+
+/** @type {Object<string, string>} 手段 kind → 面板行名（sortlist resolve 用） */
+const AUTO_KIND_LABELS = {
+  castle: '城防技能',
+  item: '维修道具',
+  grail: '圣杯修复',
+  skill: '修理技能',
+};
+
+/** @type {number} 自动维修被拒后的降级次数上限（用户拍板「降级一次」：只换一级，避免连环消耗） */
+const AUTO_FAILOVER_MAX = 1;
+
 /** @type {number} 损坏总时长首见兜底（秒）：未观察到「非损坏→损坏」转变时按 10 分钟画环 */
 const RING_TOTAL_FALLBACK_SEC = 600;
 
@@ -100,6 +117,10 @@ var marchFull = Object.create(null);
 var marchHp = Object.create(null);
 /** @type {number[]} 面板白名单 showIds（空=全部显示；非空=只显所选，按勾选顺序） */
 var showIds = [];
+/** @type {string[]} 自动维修手段顺序（面板 autoOrder 归一，顺序即优先级） */
+var autoOrder = AUTO_KIND_DEFAULT_ORDER.slice();
+/** @type {Object<string, boolean>} 不参与自动的手段 kind 集合（面板 autoOff） */
+var autoOff = Object.create(null);
 /** @type {boolean} 原生浮层遮挡态（邮件/活动/系统确认框打开时整坞隐藏让位，关完恢复） */
 var covered = false;
 
@@ -384,7 +405,15 @@ function refresh() {
   mechas = next;
   repairers = rep;
   lastRefreshMs = Date.now();
-  if (view) view.update({ mechas: mechas, repairers: repairers, now: now });
+  if (view) {
+    view.update({
+      mechas: mechas,
+      repairers: repairers,
+      now: now,
+      autoOrder: autoOrder,
+      autoOff: normAutoOff(Object.keys(autoOff)),
+    });
+  }
 }
 
 /**
@@ -486,8 +515,10 @@ function focusMarch(m) {
 
 /**
  * 修理技能（5531）：走原生 useMechaRepairSkill 保证游戏实例 specialSkillInfo 同步。
+ * 原生回调仅成功时触发，4s 无应答按「已发送」收口（不确定态，外层不降级以免重复消耗）。
  * @param {object} m 机甲投影
  * @param {object} opt 选项 {skillId}
+ * @returns {Promise<{ok:boolean, code:number, reason?:string}>}
  */
 function sendSkill(m, opt) {
   var inst = mecha.native();
@@ -497,54 +528,52 @@ function sendSkill(m, opt) {
       m.mechaId,
       opt.skillId,
     );
-    if (view) view.toast('修理技能不可用（需先打开机库加载）', true);
-    return;
+    return Promise.resolve({ ok: false, code: -1, reason: 'native-missing' });
   }
-  var ctx = ctxRef;
   sending.skill = true;
   var settled = false;
-  var settle = function (ok, msg) {
-    if (settled) return;
-    settled = true;
-    sending.skill = false;
-    if (!ctxRef || !ctxRef.alive()) return;
-    if (view) view.toast(msg, !ok);
-    refresh();
-    if (ok) scheduleAckRefresh();
-  };
-  try {
-    inst.useMechaRepairSkill(opt.skillId, m.mechaId, function () {
-      log.info('skill repair ack. mecha=%s;skill=%s', m.mechaId, opt.skillId);
-      settle(true, '维修已使用');
-    });
-  } catch (e) {
-    log.warn(
-      'skill repair send threw. mecha=%s;skill=%s;err=%s',
-      m.mechaId,
-      opt.skillId,
-      e && e.message,
-    );
-    settle(false, '发送失败');
-    return;
-  }
-  // 原生回调仅成功时触发（RealMechaController 源码）：超时按「已发送」收口，拒绝原因由服务端应答体现
-  if (ctx) {
-    ctx.setTimeout(function () {
-      settle(true, '已发送维修请求');
-    }, SKILL_ACK_TIMEOUT_MS);
-  }
+  return new Promise(function (resolve) {
+    var settle = function (res) {
+      if (settled) return;
+      settled = true;
+      sending.skill = false;
+      if (ctxRef && ctxRef.alive()) refresh();
+      resolve(res);
+    };
+    try {
+      inst.useMechaRepairSkill(opt.skillId, m.mechaId, function () {
+        log.info('skill repair ack. mecha=%s;skill=%s', m.mechaId, opt.skillId);
+        settle({ ok: true, code: 0 });
+      });
+    } catch (e) {
+      log.warn(
+        'skill repair send threw. mecha=%s;skill=%s;err=%s',
+        m.mechaId,
+        opt.skillId,
+        e && e.message,
+      );
+      settle({ ok: false, code: -1 });
+      return;
+    }
+    if (ctxRef) {
+      ctxRef.setTimeout(function () {
+        settle({ ok: true, code: 0, uncertain: true });
+      }, SKILL_ACK_TIMEOUT_MS);
+    }
+  });
 }
 
 /**
  * 城防技能（1753）：req {skinId,mechaId}（MechaMainPanel.repairBtnClick 同款组装）。
  * @param {object} m 机甲投影
  * @param {object} opt 选项 {skinId}
+ * @returns {Promise<{ok:boolean, code:number}>}
  */
 function sendCastle(m, opt) {
   var net = ctxRef && ctxRef.net;
-  if (!net || !net.sendGuarded) return;
+  if (!net || !net.sendGuarded) return Promise.resolve({ ok: false, code: -1 });
   sending.castle = true;
-  net
+  return net
     .sendGuarded(
       CMD_USE_CITY_SKILL,
       { skinId: opt.skinId, mechaId: m.mechaId },
@@ -556,30 +585,28 @@ function sendCastle(m, opt) {
     )
     .then(function (ret) {
       sending.castle = false;
-      if (!ctxRef || !ctxRef.alive()) return;
-      if (ret && ret.code === 0) {
+      var code = ret ? ret.code : -1;
+      if (!ctxRef || !ctxRef.alive()) return { ok: code === 0, code: code };
+      if (code === 0) {
         log.info('castle repair ok. mecha=%s;skin=%s', m.mechaId, opt.skinId);
-        if (view) view.toast('城防技能已使用');
-        refresh();
-        scheduleAckRefresh();
       } else {
-        var code = ret ? ret.code : -1;
         log.info('castle repair rejected. code=%s;reason=%s', code, (ret && ret.reason) || '-');
-        if (view) view.toast('城防技能被拒（' + code + '）', true);
-        refresh();
       }
+      refresh();
+      return { ok: code === 0, code: code };
     });
 }
 
 /**
  * 圣杯修复（7585）：req {header:{},crossTreasureGrailCureMecha:{mechaSpecId}}（PBV1）。
  * @param {object} m 机甲投影
+ * @returns {Promise<{ok:boolean, code:number}>}
  */
 function sendGrail(m) {
   var net = ctxRef && ctxRef.net;
-  if (!net || !net.sendGuarded) return;
+  if (!net || !net.sendGuarded) return Promise.resolve({ ok: false, code: -1 });
   sending.grail = true;
-  net
+  return net
     .sendGuarded(
       CMD_CROSS_TREASURE_GRAIL_CURE_MECHA,
       { header: {}, crossTreasureGrailCureMecha: { mechaSpecId: m.mechaId } },
@@ -592,19 +619,16 @@ function sendGrail(m) {
     )
     .then(function (ret) {
       sending.grail = false;
-      if (!ctxRef || !ctxRef.alive()) return;
-      if (ret && ret.code === 0) {
+      var code = ret ? ret.code : -1;
+      if (!ctxRef || !ctxRef.alive()) return { ok: code === 0, code: code };
+      if (code === 0) {
         grailSpent += 1; // 控制器读数未刷新前先本地扣减
         log.info('grail repair ok. mecha=%s', m.mechaId);
-        if (view) view.toast('圣杯修复已使用');
-        refresh();
-        scheduleAckRefresh();
       } else {
-        var code = ret ? ret.code : -1;
         log.info('grail repair rejected. code=%s;reason=%s', code, (ret && ret.reason) || '-');
-        if (view) view.toast('圣杯修复被拒（' + code + '）', true);
-        refresh();
       }
+      refresh();
+      return { ok: code === 0, code: code };
     });
 }
 
@@ -612,12 +636,13 @@ function sendGrail(m) {
  * 维修道具（815）：req {itemid,amount:1,param:String(mechaId)}（ItemUtils.useItem 同款）。
  * @param {object} m 机甲投影
  * @param {object} opt 选项 {itemId}
+ * @returns {Promise<{ok:boolean, code:number}>}
  */
 function sendItem(m, opt) {
   var net = ctxRef && ctxRef.net;
-  if (!net || !net.sendGuarded) return;
+  if (!net || !net.sendGuarded) return Promise.resolve({ ok: false, code: -1 });
   sending.item = true;
-  net
+  return net
     .sendGuarded(
       CMD_ITEM_USE,
       { itemid: opt.itemId, amount: 1, param: String(m.mechaId) },
@@ -629,32 +654,223 @@ function sendItem(m, opt) {
     )
     .then(function (ret) {
       sending.item = false;
-      if (!ctxRef || !ctxRef.alive()) return;
-      if (ret && ret.code === 0) {
+      var code = ret ? ret.code : -1;
+      if (!ctxRef || !ctxRef.alive()) return { ok: code === 0, code: code };
+      if (code === 0) {
         log.info('item repair ok. mecha=%s;item=%s', m.mechaId, opt.itemId);
-        if (view) view.toast('维修道具已使用');
-        refresh();
-        scheduleAckRefresh();
       } else {
-        var code = ret ? ret.code : -1;
         log.info(
           'item repair rejected. code=%s;reason=%s;item=%s',
           code,
           (ret && ret.reason) || '-',
           opt.itemId,
         );
-        if (view) view.toast('维修道具被拒（' + code + '）', true);
-        refresh();
       }
+      refresh();
+      return { ok: code === 0, code: code };
     });
 }
 
 /**
- * 确认气泡提交入口：发送前权威复核一次（已不损坏/已消失则不动作）。
- * @param {object} m 机甲投影
- * @param {object} opt 手段选项 {kind, skillId?, skinId?, itemId?}
+ * 归一自动维修手段顺序：只收已知 kind、去重；缺失项按默认序补尾（老存档/脏数据自愈）。
+ * @param {any} v 面板配置里的 autoOrder
+ * @returns {string[]}
  */
-function onRepairSubmit(m, opt) {
+function normAutoOrder(v) {
+  var seen = Object.create(null);
+  var out = [];
+  var arr = Array.isArray(v) ? v : [];
+  for (var i = 0; i < arr.length; i++) {
+    var k = String(arr[i] || '');
+    if (AUTO_KIND_DEFAULT_ORDER.indexOf(k) < 0 || seen[k]) continue;
+    seen[k] = 1;
+    out.push(k);
+  }
+  for (var j = 0; j < AUTO_KIND_DEFAULT_ORDER.length; j++) {
+    var d = AUTO_KIND_DEFAULT_ORDER[j];
+    if (!seen[d]) out.push(d);
+  }
+  return out;
+}
+
+/**
+ * 归一「不参与自动」集合：只收已知 kind、去重。
+ * @param {any} v 面板配置里的 autoOff
+ * @returns {string[]}
+ */
+function normAutoOff(v) {
+  var out = [];
+  var arr = Array.isArray(v) ? v : [];
+  for (var i = 0; i < arr.length; i++) {
+    var k = String(arr[i] || '');
+    if (AUTO_KIND_DEFAULT_ORDER.indexOf(k) >= 0 && out.indexOf(k) < 0) out.push(k);
+  }
+  return out;
+}
+
+/**
+ * 自动维修候选链（顺序 = 面板 autoOrder，可勾选排除；同 kind 内沿用 repairers 快照顺序）：
+ * 默认 城防（每日限次+CD，可再生）→ 维修道具（可囤）→ 圣杯（夺宝期额度）→ 修理技能（齐套一次性）。
+ * @param {object|null} rep repairers 快照
+ * @returns {object[]} {key,kind,label,skillId?,skinId?,itemId?}[]
+ */
+function autoCandidates(rep) {
+  var byKind = { castle: [], item: [], grail: [], skill: [] };
+  var out = [];
+  if (!rep) return out;
+  if (rep.castle && rep.castle.active) {
+    byKind.castle.push({
+      key: 'castle',
+      kind: 'castle',
+      skinId: rep.castle.skinId || 0,
+      label: '城防技能',
+    });
+  }
+  (rep.items || []).forEach(function (it) {
+    if (it.amount > 0) {
+      byKind.item.push({
+        key: 'item:' + it.itemId,
+        kind: 'item',
+        itemId: it.itemId,
+        label: it.name || '道具 ' + it.itemId,
+      });
+    }
+  });
+  if (rep.grail && rep.grail.times > 0) {
+    byKind.grail.push({ key: 'grail', kind: 'grail', label: '圣杯修复' });
+  }
+  (rep.skills || []).forEach(function (s) {
+    if (s.times > 0) {
+      byKind.skill.push({
+        key: 'skill:' + s.skillId,
+        kind: 'skill',
+        skillId: s.skillId,
+        label: s.name || '修理技能 ' + s.skillId,
+      });
+    }
+  });
+  autoOrder.forEach(function (k) {
+    if (autoOff[k]) return;
+    out = out.concat(byKind[k]);
+  });
+  return out;
+}
+
+/**
+ * 降级候选：候选链里跳过已试过的手段与正在发送中的通道。
+ * @param {Object<string, boolean>} tried 已尝试手段 key 集合
+ * @returns {object|null}
+ */
+function nextCandidate(tried) {
+  var list = autoCandidates(repairers);
+  for (var i = 0; i < list.length; i++) {
+    if (!tried[list[i].key] && !sending[list[i].kind]) return list[i];
+  }
+  return null;
+}
+
+/**
+ * 按选项分派到四个发送函数。
+ * @param {object} m 机甲投影（已复核）
+ * @param {object} opt 手段选项
+ * @returns {Promise<{ok:boolean, code:number, reason?:string}>}
+ */
+function dispatch(m, opt) {
+  if (opt.kind === 'skill') return sendSkill(m, opt);
+  if (opt.kind === 'castle') return sendCastle(m, opt);
+  if (opt.kind === 'grail') return sendGrail(m);
+  if (opt.kind === 'item') return sendItem(m, opt);
+  return Promise.resolve({ ok: false, code: -1 });
+}
+
+/**
+ * 失败文案：原生不可用单独提示，服务器拒绝带码，未发出/超时按「未确认」。
+ * @param {{ok:boolean, code:number, reason?:string}} res 发送结果
+ * @param {object} opt 手段选项
+ * @returns {string}
+ */
+function failText(res, opt) {
+  if (res.reason === 'native-missing') return '修理技能不可用（需先打开机库加载）';
+  if (res.code > 0) return opt.label + '被拒（' + res.code + '）';
+  return '请求未确认，请稍后查看';
+}
+
+/**
+ * 自动维修：首选被服务器明确拒绝（code>0）时降一级换下一可用手段，最多 AUTO_FAILOVER_MAX 次；
+ * code<=0（未发出/超时/在途）可能已生效，不换手段（避免重复消耗）。
+ * @param {object} m 机甲投影（已复核）
+ * @param {object} first 首选手段（view 的自动选择）
+ */
+function runAuto(m, first) {
+  var tried = Object.create(null);
+  tried[first.key] = true;
+  var failovers = 0;
+
+  function attempt(cur, opt) {
+    dispatch(cur, opt).then(function (res) {
+      if (!ctxRef || !ctxRef.alive()) return;
+      if (res.ok) {
+        if (view) view.toast(opt.label + '已使用');
+        scheduleAckRefresh();
+        return;
+      }
+      if (res.code <= 0) {
+        log.info(
+          'auto repair uncertain. mecha=%s;opt=%s;code=%s;reason=%s',
+          m.mechaId,
+          opt.key,
+          res.code,
+          res.reason || '-',
+        );
+        if (view) view.toast(failText(res, opt));
+        return;
+      }
+      var now = reread(m.mechaId);
+      if (!now || now.state !== 5) {
+        if (view) view.toast('该机甲已不再损坏');
+        return;
+      }
+      if (failovers >= AUTO_FAILOVER_MAX) {
+        log.info(
+          'auto repair aborted: failover exhausted. mecha=%s;opt=%s;code=%s',
+          m.mechaId,
+          opt.key,
+          res.code,
+        );
+        if (view) view.toast(failText(res, opt), true);
+        return;
+      }
+      var next = nextCandidate(tried);
+      if (!next) {
+        log.info('auto repair aborted: no candidate left. mecha=%s;code=%s', m.mechaId, res.code);
+        if (view) view.toast(failText(res, opt), true);
+        return;
+      }
+      failovers++;
+      tried[next.key] = true;
+      log.info(
+        'auto repair failover. mecha=%s;from=%s;to=%s;code=%s',
+        m.mechaId,
+        opt.key,
+        next.key,
+        res.code,
+      );
+      if (view) view.toast(opt.label + '被拒（' + res.code + '），改用' + next.label);
+      attempt(now, next);
+    });
+  }
+
+  attempt(m, first);
+}
+
+/**
+ * 确认气泡提交入口：发送前权威复核一次（已不损坏/已消失则不动作）。
+ * 自动模式（默认）被拒降一级；手动选择即契约，被拒不换手段。
+ * @param {object} m 机甲投影
+ * @param {object} opt 手段选项 {key,kind,label,skillId?,skinId?,itemId?}
+ * @param {'auto'|'manual'} [mode] 选择方式（view 传入；缺省按手动处理，不降级）
+ */
+function onRepairSubmit(m, opt, mode) {
   if (!ctxRef || !ctxRef.alive()) return;
   if (!opt) return;
   if (sending[opt.kind]) {
@@ -668,10 +884,19 @@ function onRepairSubmit(m, opt) {
     refresh();
     return;
   }
-  if (opt.kind === 'skill') return sendSkill(cur, opt);
-  if (opt.kind === 'castle') return sendCastle(cur, opt);
-  if (opt.kind === 'grail') return sendGrail(cur);
-  if (opt.kind === 'item') return sendItem(cur, opt);
+  if (mode === 'auto') {
+    runAuto(cur, opt);
+    return;
+  }
+  dispatch(cur, opt).then(function (res) {
+    if (!ctxRef || !ctxRef.alive()) return;
+    if (res.ok) {
+      if (view) view.toast(opt.label + '已使用');
+      scheduleAckRefresh();
+      return;
+    }
+    if (view) view.toast(failText(res, opt), res.code > 0);
+  });
 }
 
 /**
@@ -712,7 +937,7 @@ function tick() {
 }
 
 /**
- * 面板配置变更（reactor setConfig 调用）：白名单变化即时生效（运行中重投影一次）。
+ * 面板配置变更（reactor setConfig 调用）：白名单/自动手段顺序即时生效（运行中重投影一次）。
  * @param {object} cfg 面板配置（已由 toModuleCfg 归一）
  */
 function configure(cfg) {
@@ -722,6 +947,10 @@ function configure(cfg) {
     var id = Number(ids[i]) || 0;
     if (id > 0) showIds.push(id);
   }
+  autoOrder = normAutoOrder(cfg && cfg.autoOrder);
+  autoOff = Object.create(null);
+  var off = normAutoOff(cfg && cfg.autoOff);
+  for (var j = 0; j < off.length; j++) autoOff[off[j]] = 1;
   if (ctxRef && ctxRef.alive()) refresh();
 }
 
@@ -827,7 +1056,7 @@ reactor.register({
   // 世界地图全部战场形态（天梯/盟决/征服者/无双各族）都显示；秘境由 world 门控隔离统一拦
   kinds: ['homeland', 'cross'],
   places: ['world'],
-  defaults: { enabled: false, showIds: [] },
+  defaults: { enabled: false, showIds: [], autoOrder: AUTO_KIND_DEFAULT_ORDER.slice(), autoOff: [] },
   fields: [
     {
       key: 'showIds',
@@ -851,6 +1080,21 @@ reactor.register({
       },
       hint: '不勾选 = 全部显示；勾选后只显示所选机甲（按勾选顺序排列）。列表与坞内数据同源。',
     },
+    {
+      key: 'autoOrder',
+      type: 'sortlist',
+      checkable: true,
+      offKey: 'autoOff',
+      label: '自动维修手段（越靠上越优先）',
+      // 全量源：新版本新增手段时，老存档自动补到末尾（sortlist all 追加语义）
+      all: function () {
+        return AUTO_KIND_DEFAULT_ORDER.slice();
+      },
+      resolve: function (kind) {
+        return [{ id: kind, name: AUTO_KIND_LABELS[kind] || String(kind) }];
+      },
+      hint: '勾选 = 允许自动使用；拖手柄或按 ↑↓ 调整优先级。未勾选的手段仍可在手动列表里选。',
+    },
   ],
   toModuleCfg: function (c) {
     var ids = c && Array.isArray(c.showIds) ? c.showIds : [];
@@ -859,7 +1103,12 @@ reactor.register({
       var id = Number(ids[i]) || 0;
       if (id > 0) picked.push(id);
     }
-    return { enabled: !!(c && c.enabled), showIds: picked };
+    return {
+      enabled: !!(c && c.enabled),
+      showIds: picked,
+      autoOrder: normAutoOrder(c && c.autoOrder),
+      autoOff: normAutoOff(c && c.autoOff),
+    };
   },
   configure: configure,
   run: run,

@@ -43,6 +43,22 @@ function isValidId(value) {
 }
 
 /**
+ * 发往服务端的活动 ID 形态。服务端按 JSON 参数类型校验，不是只比数值相等：
+ * 3135 传字符串必被 common_159995（param error）拒——全仓 72 次 3135 中字符串 69 次全拒、
+ * 数字 3 次全成；同会话同活动 9 分钟内直接对照（dashcam 12-06T205738，账号 14179309129759）：
+ * seq 79277 发 "973000" 得 s=3，seq 88715 发 973000 得 s=0 并领到 gold:10。
+ * 841/3103 快照的 id 恒为 number（1590/1590），故安全整数内一律下发 number；
+ * 超出 2^53 的 string id 转 Number 会丢精度，保持原值（无实证场景，优先不猜错 ID）。
+ * @param {*} value 快照原始 ID
+ * @returns {number|string}
+ */
+function wireActivityId(value) {
+  if (typeof value === 'number') return value;
+  const n = Number(value);
+  return Number.isSafeInteger(n) ? n : value;
+}
+
+/**
  * 活动是否处于客户端使用的严格开放窗口。
  * @param {object} activity 841/3103 原始活动对象
  * @param {number} now 服务器时间（秒）
@@ -284,7 +300,7 @@ function isUnrewarded(rewarded) {
  */
 export function claimableSpecialRewards(activity, inAlliance = null) {
   if (!activity || !isValidId(activity.id)) return [];
-  const aid = String(activity.id);
+  const aid = wireActivityId(activity.id);
   const extra = extraObject(activity);
   const type = activity.showUiType;
 

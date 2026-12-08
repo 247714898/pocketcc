@@ -6,7 +6,9 @@
  *     56px 圆形图标 + 4px 外环；
  *   - 环语义：损坏=维修剩余时间比例（橙红）、出征=当前血量比例（蓝，暂无数据源按满环）、可战=满环绿、不可战=灰；
  *   - 图标右上角标：出征=蓝箭头 / 损坏可修=金扳手 / 损坏无手段=灰扳手；
- *   - 点击损坏机甲弹确认气泡（四种维修手段列在一处，选择后「确认维修」才发包）；点击其他状态只 toast 状态；
+ *   - 点击损坏机甲弹确认气泡：默认按面板配置的手段顺序自动择优（默认可再生优先：城防 → 道具 →
+ *     圣杯 → 修理技能；面板可勾选参与项并拖拽排序），「确认维修」即发，被拒由上层自动换下一种；
+ *     「手动选择」展开原四手段列表；点击其他状态只 toast 状态；
  *   - 可拖拽：按住坞内任意位置拖动（>4px 才算拖拽，不与图标点击冲突），位置以三带吸附模型保存——
  *     水平分「贴左 / 居中 / 贴右」三带（左带存坞左缘距屏幕左边距、右带存右缘距右边距、中间带贴中线并向右微偏），
  *     跨带拖动时按落点所在 1/3 带归类，resize 时贴边保持贴边、居中保持居中；竖直存中心距底部比例；
@@ -122,6 +124,9 @@ const STYLE = `
 .pop[hidden] { display: none; }
 .pop .tt { font-size: 13px; font-weight: 600; margin-bottom: 2px; }
 .pop .sub { color: #8fa8c0; font-size: 11px; margin-bottom: 8px; }
+.pop .auto { font-size: 12px; color: #d8e7f7; background: rgba(255, 255, 255, .06);
+  border: 1px solid rgba(255, 255, 255, .12); border-radius: 7px; padding: 7px 9px; margin-bottom: 2px; }
+.pop .auto b { color: #ffd166; font-weight: 600; }
 .pop .opts { display: grid; gap: 6px; max-height: 46vh; overflow: auto; }
 .opt {
   display: flex; justify-content: space-between; gap: 8px; align-items: center;
@@ -135,6 +140,11 @@ const STYLE = `
 .opt .nm { font-size: 12px; }
 .opt .cnt { font-size: 11px; color: #9fc0e0; white-space: nowrap; }
 .acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+.acts .link {
+  font: inherit; font-size: 12px; border: 0; background: transparent; color: #7fb8e6;
+  cursor: pointer; padding: 6px 2px; margin-right: auto;
+}
+.acts .link:hover { color: #a9d1f2; }
 .acts button {
   font: inherit; font-size: 12px; border-radius: 7px; padding: 6px 12px; cursor: pointer;
   border: 1px solid rgba(255, 255, 255, .18); background: rgba(255, 255, 255, .08); color: #e8f2ff;
@@ -186,7 +196,8 @@ function fmtRemain(sec) {
  * 创建机甲坞视图。
  * @param {object} opts 回调
  * @param {(mecha:object)=>void} opts.onRepairClick 点击损坏机甲的图标（上层决定是否弹确认）
- * @param {(mecha:object, option:object)=>void} opts.onSubmit 确认气泡中提交一项维修手段
+ * @param {(mecha:object, option:object, mode:'auto'|'manual')=>void} opts.onSubmit 确认气泡中提交一项维修手段
+ *   （mode=auto 时上层被拒可自动降一级；manual 为手动选定，即契约不换手段）
  * @param {(mecha:object)=>void} [opts.onIdleClick] 点击非损坏机甲的图标（上层 toast 状态用）
  * @param {(geom:{anchor:string,leftGap:number,rightGap:number,bottomRatio:number,edgeW:number})=>void} [opts.onGeomChange] 拖拽落点变化（上层持久化）
  * @returns {{show:function, destroy:function, update:function, tick:function, toast:function, setGeom:function, setCovered:function}}
@@ -882,42 +893,89 @@ export function createView(opts) {
     return out;
   }
 
-  /** 渲染确认气泡内容（打开时与选中变化时重绘选项区） */
+  /** @type {string[]} 自动修复手段默认顺序（面板 autoOrder 未同步时的兜底：可再生优先，
+   * 圣杯期额度次之，齐套一次性修理技能兜底） */
+  var AUTO_KIND_ORDER = ['castle', 'item', 'grail', 'skill'];
+
+  /** @type {string[]} 运行时自动手段顺序（index 经 update 同步面板配置，顺序即优先级） */
+  var autoKindOrder = AUTO_KIND_ORDER.slice();
+  /** @type {Object<string, boolean>} 不参与自动的手段 kind 集合（面板 autoOff） */
+  var autoKindOff = Object.create(null);
+
+  /**
+   * 自动首选手段：按面板配置顺序取第一个可用项（跳过未勾选参与的 kind）。
+   * @param {object[]} options buildOptions 产物
+   * @returns {object|null} 无可用手段时 null（气泡退手动列表展示置灰项）
+   */
+  function pickAutoOption(options) {
+    for (var k = 0; k < autoKindOrder.length; k++) {
+      var kind = autoKindOrder[k];
+      if (autoKindOff[kind]) continue;
+      for (var i = 0; i < options.length; i++) {
+        if (options[i].kind === kind && !options[i].disabled) return options[i];
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 渲染确认气泡：auto 模式只显示「将使用」摘要（手动列表折叠，点「手动选择」展开）；
+   * manual 模式显示原四手段列表自行挑选。打开时与选中变化时重绘。
+   * @param {number} nowSec 服务器秒
+   */
   function renderPop(nowSec) {
     if (!popEl || !confirm) return;
     var m = confirm.mecha;
     var remain = Math.max(0, (m.cureCd || 0) - nowSec);
+    var sel = confirm.selected;
+    var body;
+    if (confirm.manual) {
+      body =
+        '<div class="opts" role="radiogroup" aria-label="维修手段">' +
+        confirm.options
+          .map(function (o) {
+            var checked = sel && sel.key === o.key;
+            return (
+              '<button type="button" class="opt" role="radio" aria-checked="' +
+              (checked ? 'true' : 'false') +
+              '" data-key="' +
+              esc(o.key) +
+              '"' +
+              (o.disabled ? ' disabled' : '') +
+              '><span class="nm">' +
+              esc(o.label) +
+              '</span><span class="cnt">' +
+              esc(o.sub) +
+              '</span></button>'
+            );
+          })
+          .join('') +
+        '</div>';
+    } else {
+      body =
+        '<div class="auto">将使用：<b>' +
+        esc(sel ? sel.label : '暂无可用手段') +
+        '</b>' +
+        (sel ? ' · ' + esc(sel.sub) : '') +
+        '</div>';
+    }
     popEl.innerHTML =
       '<div class="tt">维修「' +
       esc(m.name) +
       '」</div>' +
       '<div class="sub">剩余 ' +
       fmtRemain(remain) +
-      ' · 维修消耗珍贵，请确认</div>' +
-      '<div class="opts" role="radiogroup" aria-label="维修手段">' +
-      confirm.options
-        .map(function (o) {
-          var checked = confirm.selected && confirm.selected.key === o.key;
-          return (
-            '<button type="button" class="opt" role="radio" aria-checked="' +
-            (checked ? 'true' : 'false') +
-            '" data-key="' +
-            esc(o.key) +
-            '"' +
-            (o.disabled ? ' disabled' : '') +
-            '><span class="nm">' +
-            esc(o.label) +
-            '</span><span class="cnt">' +
-            esc(o.sub) +
-            '</span></button>'
-          );
-        })
-        .join('') +
+      ' · ' +
+      (confirm.manual ? '手动选择，不自动换手段' : '自动择优，被拒自动换下一种') +
       '</div>' +
+      body +
       '<div class="acts">' +
+      '<button type="button" class="link">' +
+      (confirm.manual ? '收起列表' : '手动选择') +
+      '</button>' +
       '<button type="button" class="cancel">取消</button>' +
       '<button type="button" class="ok"' +
-      (confirm.selected ? '' : ' disabled') +
+      (sel ? '' : ' disabled') +
       '>确认维修</button></div>';
     popEl.querySelectorAll('.opt').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -931,18 +989,24 @@ export function createView(opts) {
         renderPop(nowSec);
       });
     });
+    var link = popEl.querySelector('.link');
+    if (link) {
+      link.addEventListener('click', function () {
+        confirm.manual = !confirm.manual;
+        renderPop(nowSec);
+      });
+    }
     var cancel = popEl.querySelector('.cancel');
     if (cancel) cancel.addEventListener('click', closePop);
     var ok = popEl.querySelector('.ok');
     if (ok) {
       ok.addEventListener('click', function () {
         if (!confirm || !confirm.selected) return;
-        var payload = {
-          mecha: confirm.mecha,
-          option: confirm.selected,
-        };
+        var mechaArg = confirm.mecha;
+        var option = confirm.selected;
+        var mode = confirm.manual ? 'manual' : 'auto';
         closePop();
-        onSubmit(payload.mecha, payload.option);
+        onSubmit(mechaArg, option, mode);
       });
     }
   }
@@ -958,7 +1022,9 @@ export function createView(opts) {
       toast('暂无可用维修手段');
       return;
     }
-    confirm = { mecha: mechaArg, options: options, selected: null };
+    var auto = pickAutoOption(options);
+    // 默认自动模式直接选中首选；四种手段全不可用时退手动列表（置灰项可见，确认按钮禁用）
+    confirm = { mecha: mechaArg, options: options, selected: auto, manual: !auto };
     popEl.hidden = false;
     renderPop(nowSec);
     positionPop();
@@ -1031,6 +1097,16 @@ export function createView(opts) {
    */
   function update(state) {
     if (!host) return;
+    // 自动手段顺序/参与集（面板配置，index 每次 refresh 同步）：顺序即自动首选优先级
+    if (Array.isArray(state.autoOrder) && state.autoOrder.length) {
+      autoKindOrder = state.autoOrder.slice();
+    }
+    autoKindOff = Object.create(null);
+    if (Array.isArray(state.autoOff)) {
+      state.autoOff.forEach(function (k) {
+        autoKindOff[k] = 1;
+      });
+    }
     var prevById = Object.create(null);
     var i;
     for (i = 0; i < mechas.length; i++) prevById[mechas[i].mechaId] = mechas[i];
@@ -1090,6 +1166,18 @@ export function createView(opts) {
       if (!cur || cur.state !== 5) closePop();
       else {
         confirm.mecha = cur;
+        // 资源快照可能已变（推送/上一发维修）：重建选项，保留仍可用的原选择，否则回落自动首选
+        var prevKey = confirm.selected && confirm.selected.key;
+        confirm.options = buildOptions(repairers);
+        confirm.selected = null;
+        for (var oi = 0; oi < confirm.options.length; oi++) {
+          var o = confirm.options[oi];
+          if (o.key === prevKey && !o.disabled) {
+            confirm.selected = o;
+            break;
+          }
+        }
+        if (!confirm.selected && !confirm.manual) confirm.selected = pickAutoOption(confirm.options);
         renderPop(nowSec);
       }
     }
@@ -1110,7 +1198,12 @@ export function createView(opts) {
       var target = confirm.mecha;
       var remain = Math.max(0, (target.cureCd || 0) - nowSec);
       var sub = popEl && popEl.querySelector('.sub');
-      if (sub) sub.textContent = '剩余 ' + fmtRemain(remain) + ' · 维修消耗珍贵，请确认';
+      if (sub)
+        sub.textContent =
+          '剩余 ' +
+          fmtRemain(remain) +
+          ' · ' +
+          (confirm.manual ? '手动选择，不自动换手段' : '自动择优，被拒自动换下一种');
     }
     // canvas 尺寸变化（进出地图/窗口缩放）时重摆（隐藏期间跳过，恢复时统一重摆）
     if (!coveredState) placeDock();

@@ -1306,6 +1306,123 @@ export const gameData = {
     }
   },
   /**
+   * 联盟技能（Alliance Skill）本地态快照：联盟科技面板第二个 TAB，全盟共享的「充能技能」。
+   * 成员捐金币给技能充能（1198 ALLIANCE_SKILL_DONATE），能量满后由有权限的官员释放（1105，脚本不碰），释放后进入冷却。
+   * 数据源 Alliance.AllianceSkillData：1197 GET_ALLIANCE_SKILL 应答的 stateArr 填充、push 10363 增量刷新；
+   * 本方法只读内存、不发包，静态配置（charge_energy / cd_times / singletime_energy）读 alliance_skill 表。
+   *
+   * 可捐口径逐条复刻 AllianceSkillitem.onSetData + cpnUpdate1000MS 的捐赠按钮分支：
+   *   ① 已解锁：getSkillData(id) 命中；服务器未下发 stateId 但 checkIsOpen(id) 通过时，游戏会就地造
+   *      {energy:0,startTime:0} 默认态（该态同样可捐），此处同构复刻，不把「服务器没下发」误判成未解锁；
+   *   ② 能量未满：energy < charge_energy（满了按钮换成「释放技能」，只能官员点，脚本无从代劳）；
+   *   ③ 不在冷却中：startTime/1000 + 60*cd_times <= serverTime()（冷却中整个 btnNode 隐藏）。
+   * donateTarget：玩家经 1199 设的「荐」（state.recommend）须自身可捐才采纳，否则回退首个可捐项；皆无返回 null。
+   * budget：目标在「不把能量捐溢出」前提下还能捐几枚（ceil((charge-energy)/singletime_energy)）——
+   *   本地 skillData.energy 只靠 push 10363 刷新（实证 1198 应答后约 1.4 秒才到），单 tick 连捐期间不重读，
+   *   不设此闸会在推送到达前把能量捐溢出、白挨服务端拒。
+   *   singletime_energy 配 0 时无法预估单枚增量，回 null（=不预判，调用方按池子余量走、交服务端裁决）。
+   * nextDonateableTs：全部技能都不可捐时最早解禁的服务器秒（冷却结束时刻），供 feat 精准唤醒；可捐时为 0。
+   *   能量满的技能要等官员释放，没有可预测的解禁时间，不计入。
+   * costCoin 与科技共用 scienceData.getCostCoin()（PLAYER_LEVEL.donation_gold，弹窗实证同一单价）。
+   * emptyReason：无可捐目标的空因（'' = 正常有目标；'table-empty' = ALLIANCE_SKILL 表未加载；
+   *   'no-unlocked' = 表有行但无已解锁技能）。让上层日志能区分「配置没就绪」与「技能还没解锁」，
+   *   而不都是一个笼统的 no target（本链有 4 道闸，静默早退会让人误判脚本没跑）。
+   * @returns {object|null} {items,firstDonateable,donateTarget,donateRecommended,budget,costCoin,nextDonateableTs,emptyReason}；数据源缺失返回 null
+   */
+  allianceSkill() {
+    var u = userData();
+    var a = u && u.Alliance;
+    var src = a && a[SYM.dataProps.allianceSkill];
+    if (!src || typeof src.getSkillData !== 'function') return null;
+    // 降级返回统一出口：表空与无已解锁技能都降为一个带空因的空快照，不返回 null
+    var emptySnap = function (reason) {
+      return {
+        items: [],
+        firstDonateable: null,
+        donateTarget: null,
+        donateRecommended: false,
+        budget: 0,
+        costCoin: 0,
+        nextDonateableTs: 0,
+        emptyReason: reason,
+      };
+    };
+    try {
+      var rows = l10n.tableRows('ALLIANCE_SKILL');
+      if (!rows.length) return emptySnap('table-empty');
+      var now = gameData.serverTime();
+      var sd = a[SYM.dataProps.allianceScience];
+      var costCoin = sd && typeof sd.getCostCoin === 'function' ? Number(sd.getCostCoin()) || 0 : 0;
+      var items = [];
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        var id = Number(row && row.id) || 0;
+        if (id <= 0) continue;
+        var st = src.getSkillData(id);
+        if (!st && typeof src.checkIsOpen === 'function' && src.checkIsOpen(id)) {
+          st = { stateId: id, energy: 0, startTime: 0, recommend: false };
+        }
+        if (!st) continue; // 未解锁（表行存在但前置科技等级/联盟成就等级不足）
+        var need = Number(row.charge_energy) || 0;
+        var energy = Number(st.energy) || 0;
+        var cdEnd = Number(st.startTime) / 1000 + 60 * (Number(row.cd_times) || 0);
+        var full = need > 0 && energy >= need;
+        var cooling = now > 0 && cdEnd > now;
+        items.push({
+          id: id,
+          name: l10n.text(String(row.name || '')),
+          energy: energy,
+          chargeEnergy: need,
+          singletimeEnergy: Number(row.singletime_energy) || 0,
+          cdEndTs: cdEnd,
+          full: full,
+          cooling: cooling,
+          donateable: !full && !cooling,
+          recommended: !!st.recommend,
+        });
+      }
+      if (!items.length) return emptySnap('no-unlocked');
+      items.sort(function (x, y) {
+        return x.id - y.id;
+      });
+      // 目标合成放在排序之后：回退首项按 id 升序取，保证与表行原始顺序无关
+      var first = null,
+        recTarget = null,
+        nextTs = 0;
+      for (var j = 0; j < items.length; j++) {
+        var it = items[j];
+        if (!it.donateable) {
+          if (it.cooling && (!nextTs || it.cdEndTs < nextTs)) nextTs = it.cdEndTs;
+          continue;
+        }
+        if (!first) first = { id: it.id, name: it.name };
+        if (it.recommended && !recTarget) recTarget = { id: it.id, name: it.name };
+      }
+      var target = recTarget || first;
+      var budget = 0;
+      if (target) {
+        var hit = null;
+        for (var k = 0; k < items.length; k++) {
+          if (items[k].id === target.id) hit = items[k];
+        }
+        var gap = hit ? hit.chargeEnergy - hit.energy : 0;
+        budget = hit && gap > 0 ? (hit.singletimeEnergy > 0 ? Math.ceil(gap / hit.singletimeEnergy) : null) : 0;
+      }
+      return {
+        items: items,
+        firstDonateable: first,
+        donateTarget: target,
+        donateRecommended: !!recTarget,
+        budget: budget,
+        costCoin: costCoin,
+        nextDonateableTs: target ? 0 : nextTs,
+        emptyReason: '',
+      };
+    } catch (e) {
+      return null;
+    }
+  },
+  /**
    * 联盟守卫（巨兽，AllianceBehemoth）本地态快照：只读守卫养成数据，产出可捐列表供 feat 逐条判定。
    * 数据由游戏登录/联盟刷新链（UserData.getAllianceBehemothData → 7101）填充，本方法不发包、只读内存。
    * open：功能开启闸（在盟 && FunctionOn(alliance_behemoth) && UserData.behemothIsOpen）；关则不披露 items。

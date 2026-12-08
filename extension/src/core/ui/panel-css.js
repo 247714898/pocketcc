@@ -466,12 +466,15 @@ export const PANEL_CSS = `
     @media (hover:hover){.pc-moptall:hover,.pc-moptnone:hover{background:rgba(255,255,255,.1);}}
     .pc-moptgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:4px 8px;width:100%;}
     .pc-mopt{display:flex;align-items:flex-start;gap:4px;font-size:var(--pc-fs-s1);min-width:0;cursor:pointer;line-height:1.3;}
-    .pc-mopt input[type=checkbox]{width:14px;height:14px;cursor:pointer;flex:0 0 auto;margin-top:1px;}
+    /* checkbox 左右外边距收窄到 2px（浏览器默认 4/3px 会白吃掉窄列宽度，间距统一交给 gap） */
+    .pc-mopt input[type=checkbox]{width:14px;height:14px;cursor:pointer;flex:0 0 auto;margin:1px 2px 0;}
     /* 达勾选上限后的未选项（fd.maxSelect）：置灰不可点，与已选项拉开对比 */
     .pc-mopt.pc-moptdis{opacity:.42;cursor:default;}
     .pc-mopt input[type=checkbox]:disabled{cursor:default;}
     /* 选项名超列宽时换行完整显示，不截断（机甲/场地等长名）；anywhere 让 min-content 可收缩，窄列也能断行 */
     .pc-mopt span,.pc-mopt{white-space:normal;overflow-wrap:anywhere;}
+    /* 短标签字段（fd.nowrap）：禁止折字，列宽不够时由 grid track 的 min-content 撑开列而不是把两字拆两行 */
+    .pc-mopt.pc-moptnw{white-space:nowrap;overflow-wrap:normal;}
     /* 矩阵布局（fd.matrix）：原生 table，border-spacing:0 + 单侧边框避免双线，圆角生效 */
     table.pc-mmtx{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--pc-fs-s2);
       border:1px solid rgba(255,255,255,.15);border-radius:6px;overflow:hidden;}

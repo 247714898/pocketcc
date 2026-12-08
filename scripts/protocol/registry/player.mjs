@@ -685,6 +685,20 @@ export default [
     ],
   },
   {
+    cmd: 1646,
+    dir: 'C2S',
+    note: '军火库材料合成（4 低级→1 高级，免费；ARMYEQUIP_NEW_MATERIAL_COMPOSE，V1 JSON）',
+    src: '公开 H5 客户端 game-subpack.js _onCompose（NET.send {itemId,num}，num=合成次数；应答 JSON 非空即受理）',
+    fields: 'req {itemId:材料id, num:合成次数} → resp 受理后队列/背包由刷新读取',
+    usages: [
+      {
+        name: 'CMD_COMPOSE',
+        feat: 'armory-material',
+        file: 'feats/player/armory-material/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1752,
     dir: 'C2S',
     note: '拉城市皮肤技能冷却数据（{} → d.skinSkills[]）',

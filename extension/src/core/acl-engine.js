@@ -94,6 +94,9 @@ export const SYM = {
   dataProps: {
     allianceBoss: 'AllianceBossData',
     allianceScience: 'scienceData',
+    // 联盟技能（Alliance Skill，联盟科技面板第二个 TAB）：AllianceSkillData 实例，内部 _skillData 是
+    // Map<stateId,{stateId,energy,startTime,recommend}>；由 1197 应答的 stateArr 填充、push 10363 增量刷新。
+    allianceSkill: 'AllianceSkillData',
     allianceBehemoth: 'allianceBehemothData',
     worldCoord: 'WorldCoord',
     buffPool: 'Buff',

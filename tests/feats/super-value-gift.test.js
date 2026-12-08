@@ -428,6 +428,21 @@ test('应急背包只领合法未领项，按 3135 全部领取且保留 Int64 �
   assert.deepEqual(model.claimableSpecialRewards(a), []);
 });
 
+test('应急背包 number id 按原类型下发（服务端按参数类型校验，字符串必被 common_159995 拒）', () => {
+  const a = activity(973000, {
+    showUiType: 'activity_center_UI',
+    extra: { 11019: { rewarded: 1 }, 83000116: { rewarded: 0 } },
+  });
+  assert.deepEqual(model.claimableSpecialRewards(a), [
+    {
+      key: 3135,
+      cmd: 3135,
+      protocol: 'send',
+      body: { rewardCenterAid: 973000, rewardAid: -1 },
+    },
+  ]);
+});
+
 test('弹珠循环奖励严格校验积分、联盟门槛、步长与领取上限', () => {
   const a = activity('301', {
     showUiType: 'ActivityPinballGame_NY',
@@ -446,7 +461,7 @@ test('弹珠循环奖励严格校验积分、联盟门槛、步长与领取上�
       protocol: 'sendPB',
       body: {
         header: {},
-        pinBallActivityGetScoreReward: { activityId: '301', index: -1 },
+        pinBallActivityGetScoreReward: { activityId: 301, index: -1 },
       },
     },
   ];
@@ -483,7 +498,7 @@ test('大富翁循环奖励要求联盟、仍有可领轮次、伤害达标且�
     extra: { a_boss_weak_times: 3, a_reward_num: 1, a_boss_damage: 100 },
   });
   const expected = [
-    { key: 8768, cmd: 8768, protocol: 'sendPBV2', body: { activityId: '401', index: -1 } },
+    { key: 8768, cmd: 8768, protocol: 'sendPBV2', body: { activityId: 401, index: -1 } },
   ];
   assert.deepEqual(model.claimableSpecialRewards(a, true), expected);
   assert.deepEqual(model.claimableSpecialRewards(a, null), expected);
@@ -518,7 +533,7 @@ test('联盟远征循环奖励要求组队、越过末档且存在未领步数',
     extra: { haveTeam: true, teamScore: 31, overRewardNum: 1 },
   });
   assert.deepEqual(model.claimableSpecialRewards(a), [
-    { key: 8795, cmd: 8795, protocol: 'sendPBV2', body: { activityId: '501', index: -1 } },
+    { key: 8795, cmd: 8795, protocol: 'sendPBV2', body: { activityId: 501, index: -1 } },
   ]);
   a.extra.haveTeam = false;
   assert.deepEqual(model.claimableSpecialRewards(a), []);
@@ -541,7 +556,7 @@ test('舞狮循环奖励按末档阈值、边际步数与上限判定', () => {
     extra: { fireScore: 25, fireOverNum: 0 },
   });
   assert.deepEqual(model.claimableSpecialRewards(a), [
-    { key: 8833, cmd: 8833, protocol: 'sendPBV2', body: { activityId: '601', index: -1 } },
+    { key: 8833, cmd: 8833, protocol: 'sendPBV2', body: { activityId: 601, index: -1 } },
   ]);
   a.extra.fireScore = 24;
   assert.deepEqual(model.claimableSpecialRewards(a), []);
@@ -599,7 +614,7 @@ test('4790 使用 V1 PB 嵌套请求领取弹珠循环奖励并重查', async ()
     a,
     4790,
     'sendPB',
-    { header: {}, pinBallActivityGetScoreReward: { activityId: '301', index: -1 } },
+    { header: {}, pinBallActivityGetScoreReward: { activityId: 301, index: -1 } },
     (item) => item.extra.has_receive_loop_num++,
   );
 });
@@ -611,7 +626,7 @@ test('8768 使用 V2 PB 领取大富翁循环奖励并重查', async () => {
     act_paras: { bullet_boss_reward_limit: '10|reward|3' },
     extra: { a_boss_weak_times: 3, a_reward_num: 1, a_boss_damage: 100 },
   });
-  await assertSpecialClaim(a, 8768, 'sendPBV2', { activityId: '401', index: -1 }, (item) => {
+  await assertSpecialClaim(a, 8768, 'sendPBV2', { activityId: 401, index: -1 }, (item) => {
     item.extra.a_reward_num++;
   });
 });
@@ -623,7 +638,7 @@ test('8795 使用 V2 PB 领取联盟远征循环奖励并重查', async () => {
     type_para10: '5|reward',
     extra: { haveTeam: true, teamScore: 31, overRewardNum: 1 },
   });
-  await assertSpecialClaim(a, 8795, 'sendPBV2', { activityId: '501', index: -1 }, (item) => {
+  await assertSpecialClaim(a, 8795, 'sendPBV2', { activityId: 501, index: -1 }, (item) => {
     item.extra.overRewardNum++;
   });
 });
@@ -635,7 +650,7 @@ test('8833 使用 V2 PB 领取舞狮循环奖励并重查', async () => {
     type_para10: '5,reward,3',
     extra: { fireScore: 25, fireOverNum: 0 },
   });
-  await assertSpecialClaim(a, 8833, 'sendPBV2', { activityId: '601', index: -1 }, (item) => {
+  await assertSpecialClaim(a, 8833, 'sendPBV2', { activityId: 601, index: -1 }, (item) => {
     item.extra.fireOverNum++;
   });
 });
