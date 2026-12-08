@@ -13,7 +13,7 @@
 - **角标**（右上 20px）：出征蓝箭头 / 损坏可修金扳手 / 损坏无手段灰扳手；无可标内容时角标整体隐藏（`:empty` 不占位，不露空圈）。
 - **图标**：`heroIcon.load(..., {retry:true})` 取 bundle 机甲贴图（SpriteFrame → dataURL **三级回退**：① DOM 源 → ② GL 帧缓冲直读（桌面 Chrome 的 PNG/RGBA 纹 理可用）→ ③ 引擎离屏渲染回读（移动端 ASTC/PKM 压缩纹理不能绑 FBO 直读，必须让 GPU 解码渲染进 RGBA RenderTexture 再 readPixels；根因与实证见文末变更记录 2026-12-08）。三条路径产物都过内容校验：全透明/整帧纯背景一律按失败回 ''，view 侧再由游离 `Image` 解码验证通过才把首字占位换成 `<img>`——坏图绝不顶掉文字。资源包晚就绪（未进过机库）时首载失败先露名字首字，tick 5s 退避补试（上限 120 次 ≈10 分钟，仍失败则保留首字占位）。
 - **尺寸自适应**：图标直径 `--ms` 随视口宽收缩（`max(40, min(56, 视口宽×0.105))` px，CSS 的 disc 内缩/字号/角标尺寸全部按 `--ms` 比例派生）——小屏手机（414px 宽 → 43px、360px → 40px）不再用桌面档 56px 顶满，MuMu/平板 640px+ 维持 56px。
-- **点击**：损坏机甲弹确认气泡（四种维修手段列在一处、置灰保留可见，选一项后「确认维修」才发包——维修资源珍贵，用户拍板必须二次确认）；**出征中**（state=4，含驻防/采集）→ 镜头定位双保险：①先 `nav.flyTo` 飞到按行军时刻**线性插值**出的队列当前格（任何图都生效，返程中也能跟随；驻防/采集/到达等状态取目标点 = 驻防点）；②新图再 `nav.flyMarch({marchId,marchType,forcus:true})` 原生聚焦（游戏自身聊天火车卡同款姿势）。旧图 `WorldMapTodoControllerReal` 的 todo switch **无 JUMP_TO_MARCH_CLICK 分支**（源码实证，调用被静默丢弃不抛错），故 `flyMarch` 严格判定新图系统、旧图直接回 `unavailable` 走插值兜底；其他状态只 toast 状态。
+- **点击**：损坏机甲弹确认气泡——默认「自动择优」（只显示「将使用：X」，按面板配置的顺序（默认 城防 → 道具 → 圣杯 → 修理技能）取第一个可用项；用户拍板全自动，一次确认即发，被服务器明确拒绝时**自动降一级**换下一种，仅一次）；「手动选择」可展开四手段列表自行挑选（选定即契约，被拒不换）；**出征中**（state=4，含驻防/采集）→ 镜头定位双保险：①先 `nav.flyTo` 飞到按行军时刻**线性插值**出的队列当前格（任何图都生效，返程中也能跟随；驻防/采集/到达等状态取目标点 = 驻防点）；②新图再 `nav.flyMarch({marchId,marchType,forcus:true})` 原生聚焦（游戏自身聊天火车卡同款姿势）。旧图 `WorldMapTodoControllerReal` 的 todo switch **无 JUMP_TO_MARCH_CLICK 分支**（源码实证，调用被静默丢弃不抛错），故 `flyMarch` 严格判定新图系统、旧图直接回 `unavailable` 走插值兜底；其他状态只 toast 状态。
 - **拖拽与三带吸附**：按住坞内任意位置拖动（位移 >4px 才算拖拽，不与图标点击冲突）；松手按坞中心落点归三带——左 1/3 吸附**贴左**（可贴死屏幕边）、右 1/3 吸附**贴右**、中间带贴**屏幕中线并向右微偏 16px**（避开小地图右上角，小屏两侧留白更均衡）；**贴边柔性折行**：折行宽度上限 edgeW = 坞中心到最近屏幕边距离×2 − 半个图标直径（提前量：坞离边还有半图标就开始收窄，不再拖到底才折；视口基准用 `documentElement.clientWidth` 不含滚动条，左右触发边距一致），每行图标连续递减（4 图标 3+1 → 2+2 → 1×N，拖拽中实时生效，**宽度走限速滑动**：max 540px/s 恒速 + 指数缓出，按 dt 积分；目标低于内容自然宽时直贴自然宽跳过不可见段——相邻折行间隔 ~117ms、整段 ~450ms 滑动收敛，位置仍即时跟指针；折行后坞缘恒定离边 14px），居中清空限制（46vw 横排）；位置以 `{anchor,leftGap,rightGap,bottomRatio,edgeW}` 保存（`leftGap`/`rightGap` = 坞边缘距屏幕边的像素，`bottomRatio` = 中心距底部比例），窗口缩放时**贴边的保持贴边、居中的保持居中**（按坞实际尺寸重算，整坞可见不裁剪），落盘键 `pocketcc.mechaDock.geom`，旧 `{dx}`/`{xRatio}` 存档自动归类迁移、缺 `edgeW` 默认单列。
 - **原生浮层让位（遮挡自动隐藏）**：地图上打开任何游戏原生面板（邮件列表/活动/系统确认框等）时，堆整坞隐藏让位（气泡一并收起），面板关完自动恢复——机甲坞是 ShadowDOM 固定层（z-index 2147483000），canvas 内面板天然压不住它。判据只看「有没有浮层在场」（`UIManager.DataPool` 非空 ∪ 加载中面板 ∪ fws 系统模态），与具体面板名无关；隐藏/恢复由游戏 UI 开闭事件即时驱动，1s tick 兜底重扫。
 - **可配置**：面板「显示的机甲」多选（选项 = 当前列表，与坞内数据同源）；不勾选 = 全部显示，勾选后只显示所选、按勾选顺序排列（改完即时生效，无需重载）。
@@ -51,6 +51,7 @@
 - **列表来源两级**：优先 `MechaController.getInstance().getMyMechaList(-1, false)`（不做主题段过滤，由本层按游戏口径处理）；subpack2 **Real 未接管时 `getInstance()` 恒 null**（门面类在 Script 核心包、实例由 subpack2 载入后接管，没进过机库的页面生命周期内可能一直 null）→ 用 `UserData.MechaList`/`MechaPartList` + `Mecha`/`Mecha_part` 表**本地复刻**同一判定。两级都过滤母舰 1008。
 - **主题机甲（>=1e4，含无双小队额外机甲）——游戏口径 `checkLegendTeamMechaExpired`**（LegendTeamController 源码实证）：`!(mechaId<1e4 || CrossUtils.isTeamLegendServer())`，即 mechaId>=1e4 的机甲**仅无双服（tmServerType===8）展示**，普通服即使数据存在也跳过（城市军队/预编队/防守列表同款过滤）。ACL `themeExpired()` 逐字复刻，CrossUtils 缺失/抛错时保守回 false（按普通服处理）；无双服开启后额外机甲自动进坞与面板选项。
 - **面板白名单**：`showIds` 多选（选项为 ACL 当前列表，与坞内同源）；空 = 全部显示，非空 = 只投影所选、按勾选顺序排列；`configure()` 即时生效。
+- **自动维修手段配置**：`autoOrder`（sortlist，行=城防/道具/圣杯/修理技能，勾选参与 + 拖拽/↑↓ 排序，`all` 补新手段）+ `autoOff`（不参与自动的 kind 集合）；`configure()` 归一后同时驱动自动首选（view）与降级候选链（index）。
 - **六态判定**（复刻 `getMechaStateByMecha`，逐行对拍）：`mechaId<1e4` 时校验安装部件——已安装且 `isBad===0` 的位置集合需满足数量 ≥ `Mecha.min_num` 且覆盖 `need_pos` 全部位置，否则 `CannotFight(2)`；`1008` 母舰恒 `CannotFight`；`marching` → `Marching(4)`；`cureCd > ServerTime` → `Damage(5)`；否则 `CanFight(3)`。原生实例可用时**以原生判定为准**（本地只作兜底）。
 - **部件归组**：`UserData.MechaPartList` 按 `Mecha_part.set_id===mechaId` 归组到 `position`，同 position 去重、已安装优先进 Map（同 getMyMechaList 的 installPartList 构建语义）。
 - **图标路径**：`image/mecha/<model>_icon_big`（getFullPathByMechaIdAndType 的 BigIcon 分支；`Mecha.model_name`，`Mecha_skin.skin_model_name` 有值时覆盖）。**不用 `_icon_small_fix|unfix`**——2026-12-07 真机探针实证：主 bundle `image/mecha/` 227 项无该系列（游戏代码亦无调用方），`_icon_big` 全部可载（126×136～130×158 立绘，圆形 disc `object-fit:cover` 裁切）；损坏态靠灰度滤镜区分不切图。经 `heroIcon.load(path, cb, {retry:true})` 取 bundle dataURL（失败不落 heroIcon 失败缓存），失败保留名字首字占位并由 tick 退避补试（5s/次，上限 120 次，每台首败 warn 日志带 path）。
@@ -64,20 +65,42 @@
 
 ---
 
-## 3. 维修四手段（确认气泡 → 发送前权威复核）
+## 3. 维修四手段（自动择优确认气泡 → 发送前权威复核）
 
-确认气泡列出全部四类，不可用（次数 0 / 城防未生效 / 无道具）置灰保留可见——让用户知道路径存在但当前缺资源。选中后「确认维修」→ `onRepairSubmit`：
+用户拍板「全自动」：点击损坏机甲弹确认气泡，默认只显示「将使用：X」（X = 优先级链里第一个可用手段），一次「确认维修」即发；「手动选择」展开四手段列表（不可用置灰保留可见，让用户知道路径存在但当前缺资源）。
+
+**顺序与参与项可在面板配置**（`sortlist` 字段 `autoOrder` + `autoOff`，用户拍板「修复技能得在配置留个菜单，让玩家可以选择和排序」）：
+
+- 面板「自动维修手段（越靠上越优先）」逐行 = 四手段，勾选 = 允许自动使用（不勾选手动列表仍可选），拖手柄或 ↑↓ 调优先级；
+- 存储：`autoOrder` = 顺序数组（含全部 kind，`all` 补齐新手段）、`autoOff` = 不参与自动的 kind 集合；`normAutoOrder/normAutoOff` 归一脏数据；
+- 运行时：`configure` 归一存模块态，`autoCandidates` 与 view 的 `pickAutoOption` 同序消费——所有手段都不勾选时自动气泡退手动列表。
+
+**默认自动优先级**（`AUTO_KIND_DEFAULT_ORDER`，可再生优先，view/index 两文件同序；面板可改）：
+
+1. `castle` 城防技能（每日限次 + CD，可再生）；
+2. `item` 维修道具（可囤积）；
+3. `grail` 圣杯修复（跨服夺宝期额度：`cross_treasure_grail` 表 `skill_type=3` 的圣杯 `skill_para=5`，每只 5 次，**不按天恢复**）；
+4. `skill` 修理技能（`Mecha_skill` 修理类全游戏仅 106006/107001 两条，各 1 次，齐套一次性，兜底）。
+
+**被拒处理（用户拍板「降级一次」）**：
+
+- 仅当服务器**明确拒绝**（resp `code>0`，如 CD 中/今日次数满）时降一级换下一可用手段重发，最多一次（`AUTO_FAILOVER_MAX=1`）；
+- `code<=0`（未发出/超时/在途，`sendGuarded` 哨兵）**不降级**——请求可能已生效，换手段有重复消耗风险，只 toast「请求未确认」；
+- 降级前先 `reread(mechaId)` 复核目标仍损坏（已修好/已消失则停）；
+- 手动选择（`mode='manual'`）即契约：被拒不自动换手段。
+
+发送前统一复核与单飞：
 
 1. `sending[kind]` 单飞（同手段在途不重发，toast 提示）；
 2. **发送前 `reread(mechaId)` 权威复核**：重读投影，已不损坏/已消失则不发（防气泡停留期间状态已变、误烧珍贵资源）；
-3. 按 kind 分派发送，成功后 toast + `refresh()` + 2s/6s 补刷（推送可能晚于应答）。
+3. 按 kind 分派发送（各 send 函数返回 `Promise<{ok,code,reason?}>`，不再各自 toast）；成功 → toast「X已使用」+ `refresh()` + 2s/6s 补刷（推送可能晚于应答）；被拒 → 日志带 code/reason。
 
 | 手段 | kind     | 发送路径                                                                      | 收口                                                                                |
 | ---- | -------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| 技能 | `skill`  | 原生 `useMechaRepairSkill(skillId, mechaId, cb)`（内部 5531 PBV2）            | 原生回调**仅成功时触发**；4s 超时按「已发送」收口；`ctx.on.resp(5531)` 清单飞并刷新 |
-| 城防 | `castle` | `sendGuarded(1753, {skinId, mechaId})`                                        | resp code===0 → toast/刷新；拒 → info 日志带 code/reason                            |
-| 圣杯 | `grail`  | `sendGuarded(7585, {header,crossTreasureGrailCureMecha}) + protocol:'sendPB'` | 成功即本地扣减 1 次（控制器读数未到前先降）；读数变化清零覆盖                       |
-| 道具 | `item`   | `sendGuarded(815, {itemid, amount:1, param:String(mechaId)})`                 | `amount` 固定 1（同 ItemUtils.useItem 单件使用语义）；各手段独立处理                |
+| 技能 | `skill`  | 原生 `useMechaRepairSkill(skillId, mechaId, cb)`（内部 5531 PBV2）            | 原生回调**仅成功时触发**；4s 超时按「已发送」收口（不确定态不降级）；`ctx.on.resp(5531)` 清单飞并刷新 |
+| 城防 | `castle` | `sendGuarded(1753, {skinId, mechaId})`                                        | resp code===0 → ok；拒 → 返 `{ok:false,code}` 由上层决定是否降级 |
+| 圣杯 | `grail`  | `sendGuarded(7585, {header,crossTreasureGrailCureMecha}) + protocol:'sendPB'` | 成功即本地扣减 1 次（控制器读数未到前先降）；读数变化清零覆盖 |
+| 道具 | `item`   | `sendGuarded(815, {itemid, amount:1, param:String(mechaId)})`                 | `amount` 固定 1（同 ItemUtils.useItem 单件使用语义）；返 `{ok,code}` |
 
 **圣杯本地扣减**：`grailSpent`/`grailBase` 一对——控制器读数未变则按本地已用次数降显示；读数一变（服务端数据到）即清覆盖。防「刚用完还显示旧次数、重复点」。
 
@@ -133,6 +156,8 @@
 
 ## 8. 变更记录
 
+- **2026-12-08 自动维修手段面板可配置：选择 + 排序（用户拍板）**：用户提出「修复技能得在配置留个菜单，让玩家可以选择和排序」——面板新增 `sortlist` 字段 `autoOrder`（行 = 城防/道具/圣杯/修理技能；`checkable`+`offKey='autoOff'`：勾选 = 允许自动使用，拖手柄或 ↑↓ 调优先级；`all` 补齐新手段，defaults 默认全勾 + 默认序）。运行时消费：`configure` 经 `normAutoOrder/normAutoOff` 归一存模块态；`autoCandidates`（被拒降级链）与 `pickAutoOption`（自动首选）均按面板顺序、跳过未勾选项；view 由 `update({autoOrder,autoOff})` 每次 refresh 同步。全不勾选时自动气泡退手动列表（手动列表始终四手段可选）。门禁 build/lint/test/ui-snapshot 全绿。
+- **2026-12-08 维修交互简化：自动择优 + 被拒降一级（用户拍板）**：用户提出「不想花精力选手段，只要选择是否修复」——确认气泡默认只显示「将使用：X」（按 城防→道具→圣杯→修理技能 取第一个可用），「确认维修」即发；「手动选择」展开原四手段列表（想细看时用，选定即契约不降级）。服务器明确拒绝（code>0）时自动降一级换下一可用手段重发，最多一次；code<=0（未发出/超时/在途）不降级，避免请求已生效时重复消耗。四手段实证补充：`cross_treasure_grail` 表 `skill_type=3` 的圣杯 `skill_para=5`（每只 5 次，非每日恢复）；修理技能全游戏仅 106006/107001 两条（各 1 次，齐套一次性）。
 - **2026-12-08 居中带向右微偏（用户反馈）**：坞严格贴视口中线时，小屏上坞左缘紧贴小地图右上角（拖到顶部时尤其明显）。居中带定位改 `left = 视口宽/2 + CENTER_OFFSET_PX`（16px 右偏，三带归类与存档语义不变，`anchorLeft` 末尾仍 clamp 整坞在视口内）；左右贴边带不受影响。
 - **2026-12-08 Android 图标黑圆根因修复 + 空图不顶文字 + 图标尺寸自适应（用户两报）**：用户报「小屏手机图标过大」+「图标不显示，且文字短暂出现后被黑色内容顶掉；PC 正常、仅 Android 黑」。①**根因**（引擎源码 + MuMu 实机取证）：`cc.macro.SUPPORT_TEXTURE_FORMATS` 含 `.astc/.pkm/.pvr`，`Texture2D._parseExt` 按平台选变体——MuMu 的 Adreno 640（GLES 3.2）走 ASTC 压缩纹理，PC Chrome 不支持 ASTC 走 PNG/RGBA；压缩纹理不能直接绑 FBO 回读（glCheckFramebuffer 通过但 readPixels 得全透明/全黑）⇒ 原 GL 直读路径在 Android 产出空 dataURL；又因 `trimCanvasToDataURL` 对「全透明/整帧纯背景」回整帧有效空图 ⇒ view `disc.innerHTML=''` 后挂空图 = 黑圆 + 文字消失。②**修复**：hero-icon 新增第三路径 `renderFrameToDataURL`——临时 Sprite 挂进场景 → `cc.Camera` 渲染进 1:1 RGBA RenderTexture（`initWithSize(w,h)`、透明清屏 `ClearFlags.COLOR`+`backgroundColor(0,0,0,0)`、`zoomRatio=visibleRect.height/h` 使 ortho 高度恰为 h（已取证 `_onAlignWithScreen`：有 targetTexture 时 t=visibleRect.height、orthoHeight=t/2/zoomRatio）、`rt.readPixels` 后行翻转 + 预乘 alpha 还原 + `renderer.device.setFrameBuffer(null)` 还回默认帧缓冲、finally 销毁临时节点/相机/RT）——与游戏自身 `ChangeColorUtil.captrueNode` 同款引擎用法；`frameToDataURL` 改为 DOM→GL→RT 三级回退（PC 不会踩到 RT）。`trimCanvasToDataURL` 扫不到内容像素（`maxX<0`）一律回 ''；view 侧 `loadIcon` 改「游离 `Image` 解码验证通过才替换首字占位」（nodes 存 `img/imgPath`，`retryIcon`/`update` 改引用判据；路径变更后仍会补试）。顺手修正 flipY 权威字段：读 `Texture2D._flipY`（引擎上传参数实证），`_image.flipY`（ImageBitmap 属性）仅作兜底。③**尺寸自适应**：`MECHA_SIZE_MAX=56 / MIN=40 / RATIO=0.105`，`mechaSize(vw)=max(40,min(56,vw×0.105))`，CSS 全改 `var(--ms,56px)` 派生（disc 内缩 10.7%、字号 32%、badge 35.7%）；`clipEdgeW`/`dragEdgeW` 提前量同步改半图标直径。④**实测**（MuMu Adreno 640/WebView 110，临时开 WebView 调试 + CDP 取证）：5 台机甲全部挂上真实立绘（像素取证：覆盖 51%~70%、72~120 种量化色、平均色各不相同），无黑圆；`--ms=56px`（640px 视口）。门禁 build/lint/test 全绿。
 - **2026-12-08 原生浮层让位（邮件等面板打开时整坞隐藏）**：用户要求「只在地图展示；地图上打开其他浮层（如邮件列表）时机甲坞应被遮挡」。地图门控已由 `kinds:['homeland','cross'] × places:['world']` 天然满足（秘境由 pab 隔离拦）；本次补 DOM 层的主动让位——ShadowDOM 固定层无法被 canvas 内面板压住。判据来自逆向源码实证：`UIManagerImpl` 的 `DataPool[name]` 非空=面板已 ShowUI 未 Close（全屏弹窗把底下面板压成 opacity=0 仍算在场）；`LoadingPanel[name]` 真值=预制体加载中（即将盖上来）；`MsgBox.isMsgBoxShowing()`=fws 系统模态栈非空（不入 DataPool，`currUIHasUpperUI` 同款判据）；世界主 UI 是 `WorldMainUINode` 组件直接赋值、不在 DataPool（邮件链路 `btnMail.onClick → OpenUI(UIDataInfo.NMailGroupPanel)` 必过 DataPool）。实现：ACL `ui.covered()` 三源只读查询 + `SYM.uiEvents`（`OpenUIEvent`/`CloseUIEvent`，EventId 实证）事件驱动即时隐藏/恢复，1s tick 兜底重扫；`view.setCovered()` 隐藏时关气泡 + host `display:none`，恢复时补测自然宽（隐藏期间实测为 0 会污染缓存）并清锚点重摆。
