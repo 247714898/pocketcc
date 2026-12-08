@@ -2,8 +2,8 @@
  * 军火库生产材料（reactor 说明书形态）
  *
  * 玩法：全自动运转「军火库材料生产」——到期即收割已完成产物，队列有空位就补满。
- *   补产只在**用户勾选的材料集合**里选：每个空槽按「家族折算持有最少」挑一种排产（勾多个时自动均衡，
- *   不在选中集合的一概不产；不勾任何材料=只收割不排产）。稀缺度按融合链把所有等级折算成基础料等价单位求和，
+ *   补产择优：**勾选了材料**则只在勾选集合里按「家族折算持有最少」挑（勾多个自动均衡）；
+ *   **未勾选任何材料**则回退旧全自动——在全部可生产家族里取最缺者。稀缺度按融合链把所有等级折算成基础料等价单位求和，
  *   并把在途队列按每单产量（920002）投影计入持有——即「排队中的家族也算上它即将到手的量」。
  *   投影按真实产量计（每条 = 一单产量），故当某家族显著比其余稀缺（差距 > 单槽投影×剩余槽数）时，
  *   允许把多个槽连排同一种直到追平（口径经用户确认：严格「取最少者」，不强制摊开分散）。
@@ -350,26 +350,34 @@ function familyNormalizedHoldings(baseId) {
 }
 
 /**
- * 选出下一槽该生产的基础料 id：只在用户勾选的材料集合里，按「家族归一持有 + 在途投影」取最小者
- * （自动均衡勾选的几种）；并列按 id 升序（确定性）。选中集合为空、或与当前可生产集无交集 → null（只收割不排产）。
+ * 选出下一槽该生产的基础料 id：
+ *   - 用户勾选了材料 → 只在**勾选集合**里按「家族归一持有 + 在途投影」取最缺者（勾多个自动均衡）；
+ *   - 用户未勾选任何材料 → **回退旧全自动**：在全部可生产家族里取最缺者；
+ *   并列按 id 升序（确定性）。无任何可生产家族 → null。
  * @param {number[]} wait 当前队列（含本轮已排入的投影）
- * @returns {number|null} 该排的基础料 id；无选中/不可生产回 null
+ * @returns {number|null} 该排的基础料 id；无可生产集回 null
  */
 function pickNextBase(wait) {
   var bases = producibleBases();
   if (!bases || !bases.length) return null;
+  var allIds = [];
   var allowed = {};
   for (var i = 0; i < bases.length; i++) {
     var id = Number(bases[i].id);
-    if (id > 0) allowed[id] = true;
+    if (id > 0 && !allowed[id]) {
+      allowed[id] = true;
+      allIds.push(id);
+    }
   }
+  if (!allIds.length) return null;
   var want = Array.isArray(modCfg.materials) ? modCfg.materials : [];
   var sel = [];
   for (var j = 0; j < want.length; j++) {
     var w = Number(want[j]);
-    if (w > 0 && allowed[w]) sel.push(w);
+    if (w > 0 && allowed[w] && sel.indexOf(w) < 0) sel.push(w);
   }
-  if (!sel.length) return null;
+  // 未勾选任何材料 → 回退旧全自动：全体可生产家族参与稀缺度择优
+  if (!sel.length) sel = allIds;
   var perYield = configNum(CFG_YIELD, 1);
   return pickFromSelected(sel, wait, familyNormalizedHoldings, perYield);
 }
@@ -451,7 +459,7 @@ async function fillQueue() {
   while (queue.length < MAX_QUEUE && aliveFn() && guard++ < MAX_QUEUE) {
     var base = pickNextBase(queue);
     if (base == null) {
-      log.debug('no selected material to produce (harvest only).');
+      log.debug('no producible base.');
       return;
     }
     if (net.isSending(CMD_PRODUCE)) return;
@@ -686,7 +694,7 @@ function configure(partial) {
 
 /**
  * 向 reactor 注册本功能说明书：places 限定 base/world（Home/NWorldMap），战斗模式暂停（offInCombat）。
- * 面板出启用开关 + 材料多选（不选=只收割不排产；勾多个在选中里均衡）+ 「产出自动合成到紫色」复选框（默认关）。
+ * 面板出启用开关 + 材料多选（不选=全自动最稀缺；勾选=只产勾选的）+ 「产出自动合成到紫色」复选框（默认关）。
  */
 reactor.register({
   id: 'armoryMaterial',
@@ -703,7 +711,7 @@ reactor.register({
       type: 'multiopts',
       label: '生产材料',
       section: '生产',
-      hint: '勾选要生产的基础材料；不选=只收割不排产；勾多个时在选中里自动产当前最缺的',
+      hint: '勾选要生产的基础材料；不选=自动产最缺的(旧全自动)；勾多个时在选中里均衡产最缺的',
       options: function () {
         var tm = ensureTableMgr();
         var rows;
