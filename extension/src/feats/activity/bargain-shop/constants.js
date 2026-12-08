@@ -20,6 +20,13 @@ export const CMD_BARGAIN_CUT = 4124;
 export const LINK_BARGAIN = 3;
 
 /**
+ * @type {string} ActivityShowUIType.ActivityDiscountShopPanel，841 活动列表的活动类型串。
+ * 游戏侧 ActivityComponent 以它映射 prefab `ea_prefab/activity/Discount/ActivityDiscountShopPanel`；
+ * 面板置灰走 `gameData.activityIsOpen('showUiType', <本值>)`，与活动面板同源。
+ */
+export const SHOW_UI_TYPE_DISCOUNT_SHOP = 'ActivityDiscountShopPanel';
+
+/**
  * 活动窗口（秒，epoch）。取自活动面板文案「2026/12/10 00:00 - 2026/12/16 23:59」（+08:00）。
  * 只在窗口内动作；窗口外聊天里本就不会出现分享卡，此闸为双保险。
  * TODO(后续优化)：活动复刻/换期时改为从 841 活动快照或配置推导，勿长期写死。

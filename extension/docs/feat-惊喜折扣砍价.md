@@ -30,6 +30,13 @@
 
 - `constants.WINDOW_START_SEC/WINDOW_END_SEC` = 面板文案 2026/12/10 00:00 – 2026/12/16 23:59（+08:00）epoch；期外静默。
 - 服务器时间不可判（=0）时放行（聊天卡仅期内出现，宁跑不漏）。
+- 窗口闸只作用于发包动作（收卡/砍卡），不参与面板可用性。
+
+## 面板可用性
+
+- `available` 走 841 活动快照：`gameData.activityIsOpen('showUiType', 'ActivityDiscountShopPanel')` 明确为 false（列表里没有在期活动）时整卡置灰，悬停提示「惊喜折扣商城活动未开启」；控制器未就绪（null）按可用放行，不误灰。活动类型串 `SHOW_UI_TYPE_DISCOUNT_SHOP` 定义在 `constants.js`（同 `GameDefine.ActivityShowUIType`）。
+- 置灰只影响观感：开关仍可提前启用/配置，动作闸仍由活动窗口 + 聊天卡驱动。
+- 内联状态同口径：活动明确未开时显示「—」，活动期内显示本次已砍次数。
 
 ## 合规
 

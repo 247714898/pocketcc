@@ -26,10 +26,16 @@ import { CODE_NOT_SENT, rejectText, sleep } from '../../../core/util.js';
 import { payloadOf } from '../../../core/net-payload.js';
 import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
+import { gameData } from '../../../core/game-api.js';
 
 import { bargain } from './api.js';
 import { parseBargainShare, inWindow } from './model.js';
-import { CMD_BARGAIN_CUT, WINDOW_START_SEC, WINDOW_END_SEC } from './constants.js';
+import {
+  CMD_BARGAIN_CUT,
+  SHOW_UI_TYPE_DISCOUNT_SHOP,
+  WINDOW_START_SEC,
+  WINDOW_END_SEC,
+} from './constants.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=BARGAIN） */
 const log = createLog('BARGAIN');
@@ -145,8 +151,7 @@ async function drain() {
     var item = queue.shift();
     try {
       var wait =
-        CUT_DELAY_MIN_MS +
-        Math.floor(Math.random() * (CUT_DELAY_MAX_MS - CUT_DELAY_MIN_MS + 1));
+        CUT_DELAY_MIN_MS + Math.floor(Math.random() * (CUT_DELAY_MAX_MS - CUT_DELAY_MIN_MS + 1));
       if (item.readyAt) wait = Math.max(wait, item.readyAt - Date.now()); // 重试项不早于退避时刻
       await sleep(wait, ctxRef.signal);
       if (!aliveFn() || seq !== runSeq) {
@@ -205,12 +210,7 @@ async function processItem(item, seq) {
     return;
   }
   if (!r.ok) {
-    log.info(
-      'cmd 4124 rejected. key=%s;code=%s;data=%s',
-      item.key,
-      r.code,
-      rejectText(r) || '-',
-    );
+    log.info('cmd 4124 rejected. key=%s;code=%s;data=%s', item.key, r.code, rejectText(r) || '-');
     return;
   }
 
@@ -261,12 +261,19 @@ function run(ctx) {
 /**
  * 向 reactor 注册本功能说明书：面板出启用开关 + 一行本次已砍次数。
  * 不声明 places/kinds：砍价是纯网络动作，不依赖当前地图；战斗门控也不适用（不行军不参战）。
+ * available 走 841 活动快照：列表里没有在期的「惊喜折扣商城」就整卡置灰（摇摇机/领域寻宝同口径）。
  */
 reactor.register({
   id: 'bargainShop',
   label: '惊喜折扣砍价',
   storageKey: 'pocketcc.feat.bargainShop',
   offInCombat: false,
+  // 面板可用性：活动未下发/未到时间 → 整卡置灰（null=控制器未就绪无从判定，按可用放行，不误灰）
+  available: function () {
+    return gameData.activityIsOpen('showUiType', SHOW_UI_TYPE_DISCOUNT_SHOP) === false
+      ? { ok: false, reason: '惊喜折扣商城活动未开启' }
+      : true;
+  },
   defaults: { enabled: false },
   fields: [
     {
@@ -275,6 +282,8 @@ reactor.register({
       label: '本次',
       hint: '活动期内自动砍聊天里（全频道）的惊喜折扣分享卡，只砍别人的',
       get: function () {
+        // 活动未开：与置灰同口径显示「—」，不展示误导性的本次运行计数
+        if (gameData.activityIsOpen('showUiType', SHOW_UI_TYPE_DISCOUNT_SHOP) === false) return '—';
         return '已砍 ' + cutCount + ' 次';
       },
     },
