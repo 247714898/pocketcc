@@ -709,9 +709,9 @@ reactor.register({
     {
       key: 'materials',
       type: 'multiopts',
-      label: '生产材料',
-      section: '生产',
-      hint: '勾选要生产的基础材料；不选=自动产最缺的(旧全自动)；勾多个时在选中里均衡产最缺的',
+      label: '',
+      section: '生产材料',
+      hint: '勾选要生产的材料执行生产；不勾选则按最缺的材料生产；勾多个材料时则在勾选里均衡产最缺的材料',
       options: function () {
         var tm = ensureTableMgr();
         var rows;
