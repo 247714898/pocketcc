@@ -540,25 +540,20 @@ function familyTiers(baseId) {
 }
 
 /**
- * 自动合成：把「勾选生产家族」的低级材料逐级 4→1 熔到紫色(quality=4)，不熔成金。
- * 每家族按 planCompose 生成级联步骤后串行发 1646 {itemId,num}（V1 JSON）；被任一拒绝即中止该家族，下轮自愈重试。
- * 未开 autoCompose / 无勾选 / 表不可用 → 直接返回。
+ * 自动合成：把**全部可生产家族（7 种）**的低级材料逐级 4→1 熔到紫色(quality=4)，不熔成橙色(quality=5)。
+ * 与「生产材料」勾选无关（生产选哪种只管排产，合成对所有家族生效）。每家族按 planCompose 生成级联步骤后
+ * 串行发 1646 {itemId,num}（V1 JSON）；被任一拒绝即中止该家族，下轮自愈重试。
+ * 未开 autoCompose / 表不可用 → 直接返回。
  * @returns {Promise<void>}
  */
 async function composeDue() {
   if (!modCfg.autoCompose) return;
   var bases = producibleBases();
   if (!bases || !bases.length) return;
-  var allowed = {};
-  for (var i = 0; i < bases.length; i++) {
-    var id = Number(bases[i].id);
-    if (id > 0) allowed[id] = true;
-  }
-  var want = Array.isArray(modCfg.materials) ? modCfg.materials : [];
   var fams = [];
-  for (var j = 0; j < want.length; j++) {
-    var w = Number(want[j]);
-    if (w > 0 && allowed[w]) fams.push(w);
+  for (var i = 0; i < bases.length; i++) {
+    var fam = Number(bases[i].id);
+    if (fam > 0) fams.push(fam);
   }
   for (var f = 0; f < fams.length && aliveFn(); f++) {
     var steps = planCompose(familyTiers(fams[f]), TARGET_QUALITY);
@@ -731,7 +726,7 @@ reactor.register({
       type: 'checkbox',
       label: '产出自动合成到紫色',
       section: '生产',
-      hint: '把勾选家族的低级材料按 4→1 逐级熔到紫色(质量4)，不会熔成金色；不勾=只产不合',
+      hint: '7 种材料的低级料都按 4→1 逐级熔到紫色(质量4)，不熔成橙色；不勾=只产不合',
     },
   ],
   toModuleCfg: function (c) {
