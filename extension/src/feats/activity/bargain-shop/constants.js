@@ -1,0 +1,31 @@
+/**
+ * activity/bargain-shop · 协议与活动窗口常量（惊喜折扣商城「砍一刀」）。
+ *
+ * 协议实证（公开 H5 客户端 game-subpack2.js `ActivityDiscountShopBargainPanel.onBtnBargainClick`）：
+ *   `NET.send(RequestId.BARGAINSHOP_BARGAIN=4124, {aid:Number(bargain_aid), item_id:Number(bargain_item_id), uid:Number(FUuid)})`
+ *   应答 `o.s===0` 为成功，`o.d`（JSON）内含 `bargain_reward`——**砍的人得奖励**。
+ * 分享卡（分享方 `ActivityDiscountShopBargainPanel` 的 `onClickShare` 构造）：
+ *   聊天 `llm = {t:ChatShareLinkType.BARGAIN(3), bargain_aid, bargain_item_id, bargain_reward}`，
+ *   分享者 uid = 该聊天消息的发件人 uid（FUuid）。
+ * 求砍（本人分享后通知联盟）走 `BARGAINSHOP_HELP=4125 {aid,item_id}`，本 feat 不需要。
+ *
+ * 口径纪律：只收「服务器 ↔ 客户端契约」号与活动窗口；调参与面板项留在实现文件。
+ * 注册表：scripts/protocol/registry/activity.mjs（开发期单一真相）；改动后须重跑 npm run protocol:extract。
+ */
+
+/** @type {number} RequestId.BARGAINSHOP_BARGAIN，对聊天分享卡「砍一刀」（成功应答带 bargain_reward） */
+export const CMD_BARGAIN_CUT = 4124;
+
+/** @type {number} ChatShareLinkType.BARGAIN，聊天分享卡链接类型（llm.t=3） */
+export const LINK_BARGAIN = 3;
+
+/**
+ * 活动窗口（秒，epoch）。取自活动面板文案「2026/12/10 00:00 - 2026/12/16 23:59」（+08:00）。
+ * 只在窗口内动作；窗口外聊天里本就不会出现分享卡，此闸为双保险。
+ * TODO(后续优化)：活动复刻/换期时改为从 841 活动快照或配置推导，勿长期写死。
+ * @type {number}
+ */
+export const WINDOW_START_SEC = Math.floor(Date.parse('2026-12-10T00:00:00+08:00') / 1000);
+
+/** @type {number} 活动窗口止（2026-12-16 23:59:59 +08:00）epoch 秒 */
+export const WINDOW_END_SEC = Math.floor(Date.parse('2026-12-16T23:59:59+08:00') / 1000);

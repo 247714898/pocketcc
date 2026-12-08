@@ -147,6 +147,7 @@ export const MENU = [
             inlineStatus: true,
           },
           { id: 'redBag', kind: 'feature', label: '红包自动领取', inlineStatus: true },
+          { id: 'bargainShop', kind: 'feature', label: '惊喜折扣砍价', inlineStatus: true },
           { id: 'aureoleSlot', kind: 'feature', label: '摇摇机', inlineStatus: true },
           { id: 'cityAward', kind: 'feature', label: '城市庆典宝箱', inlineStatus: true },
         ],
