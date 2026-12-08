@@ -709,7 +709,7 @@ reactor.register({
     {
       key: 'materials',
       type: 'multiopts',
-      label: '',
+      label: '单选/多选',
       section: '生产材料',
       hint: '勾选要生产的材料执行生产；不勾选则按最缺的材料生产；勾多个材料时则在勾选里均衡产最缺的材料',
       options: function () {
@@ -732,8 +732,8 @@ reactor.register({
     {
       key: 'autoCompose',
       type: 'checkbox',
-      label: '产出自动合成到紫色',
-      section: '生产',
+      label: '自动合成到紫色材料',
+      section: '材料合成',
       hint: '7 种材料的低级料都按 4→1 逐级熔到紫色(质量4)，不熔成橙色；不勾=只产不合',
     },
   ],
