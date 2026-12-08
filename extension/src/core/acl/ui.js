@@ -153,6 +153,26 @@ export const ui = {
   /** 原生 UI 开闭事件名表（feat 经 ctx.on.event 订阅；符号名收口 SYM.uiEvents） */
   events: SYM.uiEvents,
   /**
+   * 主动弹游戏原生 toast（UIManagerImpl.ShowTips，弹 topLayer 的 CommonTips）。
+   * 源码实证（subpack2 UIManagerImpl）：`ShowTips=function(e,t)` 首参为文本（调用方均传译文，
+   *   如 QuickArmyEnterBtn 的 `ShowTips(LOCAL.getText("setting1005"))`）；查不到的串按游戏惯例回显原文。
+   * 与 close 同一取实例口径（每次实时取，不缓存兜底桩）；失败静默返回 false，绝不影响主流程。
+   * @param {string} text 提示文案
+   * @returns {boolean} 是否已交给游戏弹窗
+   */
+  toast(text) {
+    var C = uiMgrClass();
+    var mgr = C && typeof C.Instance === 'function' ? C.Instance() : null;
+    if (!mgr || typeof mgr.ShowTips !== 'function') return false;
+    try {
+      mgr.ShowTips(String(text));
+      return true;
+    } catch (e) {
+      log.debug('ui.toast failed: %s', e && e.message);
+      return false;
+    }
+  },
+  /**
    * 按语义面板名打开面板（semantic 经 SYM.uiPanels 映射到 UIDataInfo 注册表成员名）。
    * @param {string} semantic 语义名（如 'bag'）
    * @param {...*} args 传给游戏 OpenUI 的后续参数（如背包分页 index、目标道具）
