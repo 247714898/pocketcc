@@ -262,8 +262,9 @@ function wireUpdate(panel) {
  * 为什么需要原生桥：Android WebView 不接管 blob 下载，`<a download>` 在壳里没有落点；
  *   原生 saveTextFile 会把 JSON 写进系统「下载/PocketCC/」并 toast 实际路径。
  * 为什么不走 chrome.downloads：那要在**壳侧**加权限与消息通道，为一个导出功能改壳文件等于让所有人重新加载扩展；
- * 为什么不走 showSaveFilePicker（popup.js 导出凭证走的就是它）：系统保存框会让玩家改名甚至改了后缀，
- *   而「文件名可预期、按名称排序就是按时间排序」正是这个功能要给的保证，宁可直落下载文件夹。
+ * 为什么不走 showSaveFilePicker：系统保存框会让玩家改名甚至改了后缀，且写入依赖对话框结束后的
+ *   JS 存活（短命上下文里 dialog 一关就只剩 0 字节文件）；而「文件名可预期、按名称排序就是按时间排序」
+ *   正是这个功能要给的保证，宁可直落下载文件夹。
  * @param {string} name 文件名
  * @param {string} text 文件内容
  * @returns {boolean} 是否已成功触发保存（原生桥存在但落盘失败时返回 false）
