@@ -40,7 +40,12 @@ import { l10n } from '../../../core/game-api.js';
 
 import { CMD_PRODUCE, CMD_PRODUCE_GET, CMD_COMPOSE } from './constants.js';
 import { armoryNative } from './api.js';
-import { buildMaterialOptions, pickFromSelected, planCompose } from './model.js';
+import {
+  buildMaterialOptions,
+  pickFromSelected,
+  planCompose,
+  resolveSelection,
+} from './model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=ARMORY-MATERIAL） */
 const log = createLog('ARMORY-MATERIAL');
@@ -99,10 +104,13 @@ const cfg = {
 
 /**
  * 面板配置（configure 灌入 toModuleCfg 产物）：用户勾选要生产的基础料 id 列表 + 是否自动合成到紫色。
- * materials 空数组=只收割不排产（默认）；autoCompose=false=只产不合（默认）。
+ * materials 空数组=未勾选 → 回退全自动（全体可生产家族取最缺）；autoCompose=false=只产不合（默认）。
  * @type {{materials:number[], autoCompose:boolean}}
  */
 var modCfg = { materials: [], autoCompose: false };
+
+/** @type {boolean} 「勾选全失效」告警去过重（configure 变更勾选时复位） */
+var selectionWarned = false;
 
 /** @type {object} 原生收割应答桥；单测可注入假实现 */
 var nativeBridge = armoryNative;
@@ -370,14 +378,21 @@ function pickNextBase(wait) {
     }
   }
   if (!allIds.length) return null;
-  var want = Array.isArray(modCfg.materials) ? modCfg.materials : [];
-  var sel = [];
-  for (var j = 0; j < want.length; j++) {
-    var w = Number(want[j]);
-    if (w > 0 && allowed[w] && sel.indexOf(w) < 0) sel.push(w);
+  var sel = resolveSelection(modCfg.materials, allIds);
+  if (sel === null) {
+    // 未勾选任何材料 → 回退旧全自动：全体可生产家族参与稀缺度择优
+    sel = allIds;
+  } else if (!sel.length) {
+    // 勾了但全部不在当前可生产集（表更新/家族下架/脏数据）：不静默放大成全自动
+    if (!selectionWarned) {
+      selectionWarned = true;
+      log.warn(
+        'selected materials not producible, skip produce. want=%s',
+        modCfg.materials.join(','),
+      );
+    }
+    return null;
   }
-  // 未勾选任何材料 → 回退旧全自动：全体可生产家族参与稀缺度择优
-  if (!sel.length) sel = allIds;
   var perYield = configNum(CFG_YIELD, 1);
   return pickFromSelected(sel, wait, familyNormalizedHoldings, perYield);
 }
@@ -678,13 +693,14 @@ function run(ctx) {
 /**
  * 配置灌入：接收 toModuleCfg 产物（materials 列表），存模块变量并唤醒一轮让新选择即时生效。
  * 运行中即时生效；未运行/未装时 cycle.kick 由 alive=false 安全空转。
- * @param {{materials?:number[]}} partial 运行时配置
+ * @param {{materials?:number[], autoCompose?:boolean}} partial 运行时配置
  */
 function configure(partial) {
   if (partial && Array.isArray(partial.materials)) {
     modCfg.materials = partial.materials.map(Number).filter(function (x) {
       return x > 0;
     });
+    selectionWarned = false;
   }
   if (partial && partial.autoCompose != null) modCfg.autoCompose = !!partial.autoCompose;
   try {

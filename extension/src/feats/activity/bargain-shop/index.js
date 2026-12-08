@@ -15,7 +15,8 @@
  *     应答 s===0 成功、d(JSON) 含 bargain_reward。业务拒绝（已砍/次数满/未开）不重试。
  *
  * 调度：边沿触发（聊天 push 驱动），无周期扫描，不套 createCycle。多卡串行 drain，
- *   每张卡前随机 1~3s（拟手速）；4124 在途闸门回 CODE_NOT_SENT，3s 后重试至多 3 次。pause/resume 由 runSeq 收手。
+ *   每张卡前随机 1~3s（拟手速）；4124 在途闸门回 CODE_NOT_SENT，退避 3s 重试（总尝试至多 3 次）。
+ *   pause 由 runSeq 收手，未发出的卡回队保留，resume 后续跑。
  *   只在活动窗口内动作（见 constants.WINDOW_*）。
  *
  * 合规：只读游戏镜像（经 ACL，见 api.js）+ 直发 4124，不 OpenUI、不移动、不回写游戏数据。
@@ -60,7 +61,7 @@ var runSeq = 0;
 /** @type {boolean} drain 串行标志（同一时刻只处理一张卡，避开 4124 在途闸门） */
 var busy = false;
 
-/** @type {Array<{key:string, aid:*, itemId:*, uid:string, attempt:number}>} 待处理分享卡队列（FIFO） */
+/** @type {Array<{key:string, aid:*, itemId:*, uid:string, attempt:number, readyAt?:number}>} 待处理分享卡队列（FIFO；跨 pause 保留——聊天 push 不重发，丢卡不可找回） */
 var queue = [];
 
 /** @type {Map<string,number>} 已见分享卡去重表（key=uid|aid|itemId；跨 pause 保留） */
@@ -129,20 +130,29 @@ function onChatPush(msg) {
 
 // ── 串行处理 ──────────────────────────────────────────────────────────
 /**
- * 串行 drain：逐卡砍一刀。run 世代变更或 pause 即收手；收尾只清自己世代的 busy。
+ * 串行 drain：逐卡砍一刀。run 世代变更、pause 或活动窗外即收手；未发出的卡放回队首，resume 后继续。
  */
 async function drain() {
   if (busy) return;
   busy = true;
   var seq = runSeq;
-  while (queue.length && aliveFn() && seq === runSeq) {
+  while (
+    queue.length &&
+    aliveFn() &&
+    seq === runSeq &&
+    inWindow(bargain.serverTime(), WINDOW_START_SEC, WINDOW_END_SEC)
+  ) {
     var item = queue.shift();
     try {
       var wait =
         CUT_DELAY_MIN_MS +
         Math.floor(Math.random() * (CUT_DELAY_MAX_MS - CUT_DELAY_MIN_MS + 1));
+      if (item.readyAt) wait = Math.max(wait, item.readyAt - Date.now()); // 重试项不早于退避时刻
       await sleep(wait, ctxRef.signal);
-      if (!aliveFn() || seq !== runSeq) break;
+      if (!aliveFn() || seq !== runSeq) {
+        queue.unshift(item); // pause/世代收手：未发出的卡放回队首，resume 后继续
+        break;
+      }
       await processItem(item, seq);
     } catch (err) {
       log.warn('process bargain cut threw. key=%s;err=%s', item.key, err && err.message);
@@ -152,7 +162,8 @@ async function drain() {
 }
 
 /**
- * CODE_NOT_SENT 重试：3s 后重新入队（attempt+1），超过 MAX_RETRY 放弃并告警。
+ * CODE_NOT_SENT 重试：退避 3s（readyAt）后重新入队（attempt+1），超过 MAX_RETRY 放弃并告警。
+ * 退避项走队列而非托管定时器：pause 清定时器时不丢卡。
  * @param {{key:string, aid:*, itemId:*, uid:string, attempt:number}} item 队列项
  */
 function retryLater(item) {
@@ -160,19 +171,16 @@ function retryLater(item) {
     log.warn('cmd 4124 not sent after %d attempts, drop. key=%s', MAX_RETRY, item.key);
     return;
   }
-  var seq = runSeq;
-  ctxRef.setTimeout(function () {
-    if (!aliveFn() || seq !== runSeq) return;
-    queue.push({
-      key: item.key,
-      aid: item.aid,
-      itemId: item.itemId,
-      uid: item.uid,
-      attempt: item.attempt + 1,
-    });
-    drain();
-  }, RETRY_DELAY_MS);
+  queue.push({
+    key: item.key,
+    aid: item.aid,
+    itemId: item.itemId,
+    uid: item.uid,
+    attempt: item.attempt + 1,
+    readyAt: Date.now() + RETRY_DELAY_MS,
+  });
   log.debug('cmd 4124 in flight, retry later. key=%s;attempt=%d', item.key, item.attempt + 1);
+  drain();
 }
 
 /**
@@ -236,17 +244,17 @@ function install(ctx) {
 }
 
 /**
- * 运行：升世代号 + 清陈旧队列 → 挂聊天订阅（频道 push + 私聊 pm，覆盖全部频道）。
- * 去重表跨 pause/resume 保留（重复推同一条不重砍）。
+ * 运行：升世代号 → 挂聊天订阅（频道 push + 私聊 pm，覆盖全部频道）。
+ * 去重表与待砍队列跨 pause/resume 保留（聊天 push 不重发，丢卡不可找回），resume 后若有残留先续跑。
  * @param {object} ctx reactor 上下文
  */
 function run(ctx) {
   ctxRef = ctx;
   runSeq++;
-  queue = [];
   busy = false;
   ctx.on.chat('push', onChatPush);
   ctx.on.chat('pm', onChatPush);
+  if (queue.length) drain(); // 跨 pause 保留的待砍卡：恢复后继续处理
   log.info('started. watching bargain shares (all channels).');
 }
 

@@ -1,12 +1,15 @@
 /**
  * player/armory-material · 纯判据层（选料 + 均匀补产；无浏览器全局、无游戏符号，单测直驱）。
  *
- * 两块：
+ * 四块：
  *   ① buildMaterialOptions：把 ITEM 表可生产行（type=85 & quality=1）转成 multiopts 的 {value,label} 选项，
  *      label 由调用方注入的 labelOf(rawName,id) 解析（l10n 翻译 / 兜底），按 id 升序去重。
- *   ② pickFromSelected：用户勾选的材料集合里，选出下一槽该产的基础料 id——
+ *   ② resolveSelection：勾选归一（与当前可生产集求交）——null=未勾选（调用方回退全自动）、
+ *      []=勾了但全部不可生产（不静默放大，调用方跳过排产并告警）、否则=有效勾选（保勾选顺序、去重）。
+ *   ③ pickFromSelected：在有效勾选集合里，选出下一槽该产的基础料 id——
  *      按「家族归一持有 + 在途队列投影（该料排队条数 × 每单产量）」取最小者（自动均衡勾选的几种），
- *      并列按 id 升序定序（确定性）。选中集合为空返回 null（=只收割不排产）。
+ *      并列按 id 升序定序（确定性）。集合为空返回 null（无候选可产）。
+ *   ④ planCompose：同家族逐级 4→1 合成计划，累计到目标品质即停（紫不熔橙）。
  */
 
 /**
@@ -28,6 +31,31 @@ export function buildMaterialOptions(rows, labelOf) {
   }
   out.sort((a, b) => a.value - b.value);
   return out;
+}
+
+/**
+ * 勾选归一：把用户勾选的 id 列表与当前可生产集求交，区分三种语义。
+ * @param {number[]} want 用户勾选的基础料 id（configure 已滤掉非正数）
+ * @param {number[]} allowed 当前可生产的基础料 id（producibleBases 全集）
+ * @returns {number[]|null} null=未勾选（调用方回退全自动）；[]=勾了但全部不可生产（跳过排产）；
+ *   否则=有效勾选（保勾选顺序、去重）
+ */
+export function resolveSelection(want, allowed) {
+  const allow = new Set();
+  for (const v of Array.isArray(allowed) ? allowed : []) {
+    const id = Number(v);
+    if (id > 0) allow.add(id);
+  }
+  const picked = [];
+  let asked = false;
+  for (const v of Array.isArray(want) ? want : []) {
+    const id = Number(v);
+    if (!(id > 0)) continue;
+    asked = true;
+    if (allow.has(id) && picked.indexOf(id) < 0) picked.push(id);
+  }
+  if (picked.length) return picked;
+  return asked ? [] : null;
 }
 
 /**

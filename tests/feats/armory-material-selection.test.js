@@ -1,5 +1,5 @@
-// player/armory-material 选料纯判据单测：材料选项生成、选中集合内均衡补产、空选只收割。
-// 不触游戏态/浏览器全局，直接 import model.js。
+// player/armory-material 选料纯判据单测：材料选项生成、勾选归一（未勾选回退全自动）、
+// 选中集合内均衡补产、逐级合成计划。不触游戏态/浏览器全局，直接 import model.js。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -7,6 +7,7 @@ import {
   buildMaterialOptions,
   pickFromSelected,
   planCompose,
+  resolveSelection,
 } from '../../extension/src/feats/player/armory-material/model.js';
 
 test('buildMaterialOptions：按 id 升序、去重、跳过非法行；label 走注入解析', () => {
@@ -32,7 +33,25 @@ test('buildMaterialOptions：无 labelOf / 解析空 → 「材料 <id>」兜底
   assert.deepEqual(buildMaterialOptions(null), []);
 });
 
-test('pickFromSelected：空选/全非法 → null（只收割不排产）', () => {
+test('resolveSelection：真未勾选（null/空/全非法）→ null（调用方回退全自动）', () => {
+  const allowed = [10, 20, 30];
+  assert.equal(resolveSelection([], allowed), null);
+  assert.equal(resolveSelection(null, allowed), null);
+  assert.equal(resolveSelection([0, -1, NaN], allowed), null);
+  assert.equal(resolveSelection(undefined, undefined), null);
+});
+
+test('resolveSelection：勾选与可生产集求交，保勾选顺序、去重', () => {
+  assert.deepEqual(resolveSelection([30, 10, 10, 99], [10, 20, 30]), [30, 10]);
+  assert.deepEqual(resolveSelection([20], [10, 20, 30]), [20]);
+});
+
+test('resolveSelection：勾了但全部不可生产 → []（不静默放大成全自动）', () => {
+  assert.deepEqual(resolveSelection([99, 100], [10, 20, 30]), []);
+  assert.deepEqual(resolveSelection([99], []), []);
+});
+
+test('pickFromSelected：空集/全非法 → null（无候选可产）', () => {
   assert.equal(pickFromSelected([], [], () => 0, 10), null);
   assert.equal(pickFromSelected([0, -1], [], () => 0, 10), null);
   assert.equal(pickFromSelected(null, [], () => 0, 10), null);
