@@ -3,7 +3,8 @@
  *
  * 协议实证（公开 H5 客户端 game-subpack2.js `ActivityDiscountShopBargainPanel.onBtnBargainClick`）：
  *   `NET.send(RequestId.BARGAINSHOP_BARGAIN=4124, {aid:Number(bargain_aid), item_id:Number(bargain_item_id), uid:Number(FUuid)})`
- *   应答 `o.s===0` 为成功，`o.d`（JSON）内含 `bargain_reward`——**砍的人得奖励**。
+ *   应答 `s===0` 为成功，`d`（JSON）= `{reward, reducePrice, isCritical}`：reward=砍的人所得奖励、
+ *   reducePrice=本次为分享者降的价、isCritical=暴击标记（2026-12-10 录制实证；无 `bargain_reward` 字段）。
  * 分享卡（分享方 `ActivityDiscountShopBargainPanel` 的 `onClickShare` 构造）：
  *   聊天 `llm = {t:ChatShareLinkType.BARGAIN(3), bargain_aid, bargain_item_id, bargain_reward}`，
  *   分享者 uid = 该聊天消息的发件人 uid（FUuid）。
@@ -18,6 +19,12 @@ export const CMD_BARGAIN_CUT = 4124;
 
 /** @type {number} ChatShareLinkType.BARGAIN，聊天分享卡链接类型（llm.t=3） */
 export const LINK_BARGAIN = 3;
+
+/**
+ * @type {number} ResponseId.PUSH_TOOL，背包道具数量推送（PushResponse.PushTool → `UserData.UpdateItems`）。
+ * 载荷 `{itemId, amount}`；用于打折券到账/变化时补砍暂存的分享卡。
+ */
+export const CMD_PUSH_TOOL = 10401;
 
 /**
  * @type {number} 砍一刀消耗的「打折券」道具 id。
