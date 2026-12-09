@@ -18,6 +18,15 @@ import { CRED_KEY } from './core/constants.js';
   if (window.__pccPageBootInited) return;
   window.__pccPageBootInited = true;
 
+  // 登录模式标记：URL 带 pcc_login=1 时写入 sessionStorage。本脚本 document_start 执行、早于游戏
+  // 加载器（后者会把 query 整个替换成 ?t=时间戳），而 sessionStorage 按标签隔离且跨同标签跳转保留，
+  // 供 MAIN world 的 auto-login 读取以跳过免密 token 重放、让游戏停在自身扫码登录界面。
+  try {
+    if (/[?&]pcc_login=1(?:&|$)/.test(location.search)) sessionStorage.setItem('pcc_login', '1');
+  } catch (e) {
+    // 存储被禁用：忽略（登录模式退化为普通模式）
+  }
+
   /** @type {string} 回放源真键（游戏 LocalStorageUtils 的真键带 topwar_ 前缀） */
   const REPLAY_KEY = 'topwar_app_serverToken';
 

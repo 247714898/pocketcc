@@ -16,6 +16,24 @@ const REPLAY_KEY = 'app_serverToken';
 const LS_PREFIX = 'topwar_';
 
 /**
+ * 本次页面是否「登录模式」：URL 带 pcc_login=1（原样）或 sessionStorage 有 pcc_login=1（page-boot 在
+ * document_start 抢在游戏加载器替换 query 前写入、跨跳转保留）时**跳过 token 重放**，让游戏停在自身扫码
+ * 登录界面。正常标签页两者皆无，免扫码自动登录照旧。
+ * @type {boolean}
+ */
+const LOGIN_MODE =
+  /[?&]pcc_login=1(?:&|$)/.test(
+    (typeof window !== 'undefined' && window.location && window.location.search) || '',
+  ) ||
+  (() => {
+    try {
+      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem('pcc_login') === '1';
+    } catch (e) {
+      return false;
+    }
+  })();
+
+/**
  * 形态校验：Base64 解得 UTF-8、逗号字段 ≥2 且索引 1（平台名）非空（与 popup 的 inspectToken 同口径）
  * @param {string} token
  * @returns {boolean}
@@ -75,6 +93,7 @@ export function installAutoLogin() {
   const origSetServerListParam = platformCore.setServerListParam;
   platformCore.setServerListParam = function (param) {
     origSetServerListParam.call(this, param);
+    if (LOGIN_MODE) return; // 登录模式：不回放缓存 token，保持游戏自身扫码登录流程
     // 【新鲜凭证优先于缓存回放】游戏只在本次已拿到 code（app_code / 手机验证码 / QQ 弹窗回传的
     // access_token+openid）时才填 param.code，见 PlatformWebgame.setServerListParam 的 `n && t && a` 分支。
     // 此时再用缓存 token 覆写 param.token/platform，会发出“新鲜 code + 陈旧 platform”的杂交请求，
@@ -124,6 +143,13 @@ export function installAutoLogin() {
     localStore.set('app_serverToken', null);
     window.location.href = window.location.href.split('?')[0];
   };
+
+  // 登录模式：不预热、不回放缓存 token（上方 saveServerToken 镜像仍保留，新登录的 token 照常被记录），
+  // 让游戏停在扫码登录界面，供用户扫「新账号」。
+  if (LOGIN_MODE) {
+    log.info('auto-login: login mode (pcc_login=1), skip token replay; keep game login flow.');
+    return;
+  }
 
   // 启动即重放：旧登录参数路径的 token 作兜底，取到就存；之后清掉会干扰选服的历史键。
   // 【无凭证时一律不动游戏】saveServerToken 的原始实现里有无条件的 `del("app_code")`，
