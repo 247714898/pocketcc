@@ -30,6 +30,8 @@ const GAME_URL_PATTERN = 'https://warh5.rivergame.net/*';
 
 /** @type {string} 游戏入口地址（兜底与路径校验基准；站点根不是游戏页，不能拿来拼 ?uid=） */
 const GAME_HOME = 'https://warh5.rivergame.net/webgame/index.html';
+/** 登录模式 URL：带 pcc_login=1 让 auto-login 跳过 token 回放、停在游戏自身扫码登录界面 */
+const GAME_LOGIN = GAME_HOME + '?pcc_login=1';
 
 /**
  * 注入入口（MAIN world 执行）：读取当前登录凭证与 DataCenter UID（自包含，不引用本包闭包）。
@@ -351,15 +353,8 @@ function buildEmpty() {
   title.textContent = '还没有任何账号';
   const sub = el('div', 'empty-s');
   sub.textContent =
-    '先打开游戏登录一个账号，回到本窗口时当前账号会自动记录；也可以从下方「导入账号…」恢复旧凭证。';
-  const btn = el('button', 'primary');
-  btn.textContent = '打开游戏页登录';
-  btn.addEventListener('click', () => {
-    openGamePage().catch((e) =>
-      setStatus('打开游戏页失败：' + String((e && e.message) || e), true),
-    );
-  });
-  box.append(ico, title, sub, btn);
+    '点击上方「打开游戏页登录」打开游戏，登录后回到本窗口会自动记录；也可以从下方「导入账号…」恢复旧凭证。';
+  box.append(ico, title, sub);
   return box;
 }
 
@@ -620,6 +615,16 @@ async function openGamePage() {
 }
 
 /**
+ * 打开「新账号扫码登录」：新开标签到 GAME_LOGIN（带 pcc_login=1，跳过自动登录），让游戏停在自身扫码界面。
+ * 不复用已登录的游戏标签（那是现有账号），确保能扫新号。
+ * @returns {Promise<void>}
+ */
+async function openLoginTab() {
+  await chrome.tabs.create({ url: GAME_LOGIN, active: true });
+  window.close();
+}
+
+/**
  * 保存文本：页面内下载 → 剪贴板 → 导入框手动复制（三级退化）。
  * 第一落点刻意不用 showSaveFilePicker：原生保存对话框会抢焦点，popup 这类失焦即销毁的上下文里
  * await 链会当场死亡——文件在用户确认时已被创建为 0 字节，createWritable/write/close 永远执行不到
@@ -866,6 +871,12 @@ function bindEvents() {
   document.getElementById('btn-open-game').addEventListener('click', () => {
     openGamePage().catch((e) =>
       showResult('打开游戏页失败：' + String((e && e.message) || e), false),
+    );
+  });
+  // 常驻「打开游戏页登录」（列表上方，有/无账号都显示）→ 直达扫码登录界面
+  document.getElementById('btn-login').addEventListener('click', () => {
+    openLoginTab().catch((e) =>
+      setStatus('打开登录页失败：' + String((e && e.message) || e), true),
     );
   });
 
