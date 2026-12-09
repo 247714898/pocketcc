@@ -5,6 +5,7 @@
 // 拼一层 topwar_ 前缀（get/set/del 第三参缺省即启用），故直查 localStorage 时真键是 topwar_app_serverToken。
 import { createLog } from './log.js';
 import { game } from './game.js';
+import { LOGIN_MODE_KEY, LOGIN_PARAM_RE } from './constants.js';
 
 /** @type {ReturnType<createLog>} 免扫码登录日志器（tag=AUTO-LOGIN） */
 const log = createLog('AUTO-LOGIN');
@@ -16,22 +17,37 @@ const REPLAY_KEY = 'app_serverToken';
 const LS_PREFIX = 'topwar_';
 
 /**
- * 本次页面是否「登录模式」：URL 带 pcc_login=1（原样）或 sessionStorage 有 pcc_login=1（page-boot 在
+ * 本次页面是否「登录模式」：URL 带 pcc_login=1（原样）或 sessionStorage 有登录标记（page-boot 在
  * document_start 抢在游戏加载器替换 query 前写入、跨跳转保留）时**跳过 token 重放**，让游戏停在自身扫码
  * 登录界面。正常标签页两者皆无，免扫码自动登录照旧。
  * @type {boolean}
  */
 const LOGIN_MODE =
-  /[?&]pcc_login=1(?:&|$)/.test(
+  LOGIN_PARAM_RE.test(
     (typeof window !== 'undefined' && window.location && window.location.search) || '',
   ) ||
   (() => {
     try {
-      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem('pcc_login') === '1';
+      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(LOGIN_MODE_KEY) === '1';
     } catch (e) {
       return false;
     }
   })();
+
+/**
+ * 清除本标签的登录模式标记（LOGIN_SUCCESS 时调）：页面加载期的 LOGIN_MODE 已定格，清除只影响下一次
+ * 文档加载——扫码标签在首次登录成功后恢复免密回放，刷新/定时刷新不再落回扫码界面。
+ * @returns {void}
+ */
+export function clearLoginModeFlag() {
+  try {
+    if (sessionStorage.getItem(LOGIN_MODE_KEY) !== '1') return;
+    sessionStorage.removeItem(LOGIN_MODE_KEY);
+    log.info('auto-login: login mode cleared on LOGIN_SUCCESS, token replay restored');
+  } catch (e) {
+    // 存储被禁用：本就没有可清的标记
+  }
+}
 
 /**
  * 形态校验：Base64 解得 UTF-8、逗号字段 ≥2 且索引 1（平台名）非空（与 popup 的 inspectToken 同口径）
@@ -145,7 +161,7 @@ export function installAutoLogin() {
   };
 
   // 登录模式：不预热、不回放缓存 token（上方 saveServerToken 镜像仍保留，新登录的 token 照常被记录），
-  // 让游戏停在扫码登录界面，供用户扫「新账号」。
+  // 让游戏停在扫码登录界面，供用户扫「新账号」；标记由 LOGIN_SUCCESS 清除，本标签之后恢复正常免密。
   if (LOGIN_MODE) {
     log.info('auto-login: login mode (pcc_login=1), skip token replay; keep game login flow.');
     return;

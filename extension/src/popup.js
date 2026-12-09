@@ -8,7 +8,7 @@
 //   本页经 chrome.scripting 注函数到游戏 tab 的 MAIN world 读 token / 探测 UID（注入函数自包含、不 import 本包符号）。
 //
 // 合规红线：凭证 = 账号登录权限，只做本地读写与剪贴板，零网络外发；token 原文不进日志/状态文案。
-import { CRED_KEY, CRED_SCHEMA } from './core/constants.js';
+import { CRED_KEY, CRED_SCHEMA, LOGIN_PARAM } from './core/constants.js';
 import {
   accountFileName,
   dbFileName,
@@ -31,7 +31,7 @@ const GAME_URL_PATTERN = 'https://warh5.rivergame.net/*';
 /** @type {string} 游戏入口地址（兜底与路径校验基准；站点根不是游戏页，不能拿来拼 ?uid=） */
 const GAME_HOME = 'https://warh5.rivergame.net/webgame/index.html';
 /** 登录模式 URL：带 pcc_login=1 让 auto-login 跳过 token 回放、停在游戏自身扫码登录界面 */
-const GAME_LOGIN = GAME_HOME + '?pcc_login=1';
+const GAME_LOGIN = GAME_HOME + '?' + LOGIN_PARAM + '=1';
 
 /**
  * 注入入口（MAIN world 执行）：读取当前登录凭证与 DataCenter UID（自包含，不引用本包闭包）。
@@ -616,7 +616,8 @@ async function openGamePage() {
 
 /**
  * 打开「新账号扫码登录」：新开标签到 GAME_LOGIN（带 pcc_login=1，跳过自动登录），让游戏停在自身扫码界面。
- * 不复用已登录的游戏标签（那是现有账号），确保能扫新号。
+ * 不复用已登录的游戏标签（那是现有账号），确保能扫新号；入口固定用 GAME_HOME 而非活动标签的
+ * gameBase——扫新号不应继承现有账号所在的路由。
  * @returns {Promise<void>}
  */
 async function openLoginTab() {
@@ -753,6 +754,15 @@ async function probe() {
             await saveDoc(doc);
           } catch (e) {
             setStatus('账号库写入失败，请重试。', true);
+          }
+          // 无 URL uid 的标签（扫码登录入口/裸游戏页）补记归属：否则列表判不出「已开标签」，
+          // 再点开就会开第二个同账号标签自踢
+          if (!getUidFromUrl(activeGameTab.url || activeGameTab.pendingUrl)) {
+            try {
+              await inject(activeGameTab.id, rememberUidMain, [rec.uid]);
+            } catch (e) {
+              // 注入失败（页面加载中/扩展刚更新）：归属留待下次捕获补记
+            }
           }
           if (isNew) newNote = '（新账号已加入列表）';
         }
