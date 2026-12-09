@@ -1653,20 +1653,6 @@ export default [
     ],
   },
   {
-    cmd: 10401,
-    dir: 'S2C',
-    note: '',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'PUSH_TOOL',
-        feat: 'auto-farm',
-        file: 'feats/player/auto-farm/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 10452,
     dir: 'S2C',
     note: 'push 联盟记录增量（建塔/毁塔事件；1031 重拉 kick 源 + 新机械田即时并入活表）',

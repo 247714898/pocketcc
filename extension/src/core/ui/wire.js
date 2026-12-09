@@ -24,6 +24,7 @@ import {
   syncFeatureChecks,
   refreshTexts,
   refreshFieldVisibility,
+  refreshFeatureAvailability,
   activateTab,
 } from './panel.js';
 import { refreshFieldBox } from './fields.js';
@@ -146,6 +147,7 @@ export function wirePanel(panel) {
       }
       const sec = cb.closest('.pc-sec');
       if (sec) syncFeatureChecks(sec);
+      refreshFeatureAvailability(panel); // 跨功能置灰（如广告奖励领取随至尊月卡开关）同拍跟上
       logCore.info(
         `group ${gid} ${cb.checked ? 'enabled' : 'disabled'} (cascade ${ids.length} features)`,
       );
@@ -165,6 +167,8 @@ export function wirePanel(panel) {
       configs[f.id].intentEnabled = cb.checked;
       saveFeature(f);
       applyFeature(f);
+      // 开关可能改变其它功能的可用性（如开启至尊月卡 → 广告奖励领取置灰），即刻重算
+      refreshFeatureAvailability(panel);
       logCore.info(`feature ${f.id} ${cb.checked ? 'enabled' : 'disabled'}`);
     });
   });

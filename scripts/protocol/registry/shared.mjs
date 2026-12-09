@@ -450,6 +450,25 @@ export default [
     ],
   },
   {
+    cmd: 10401,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_TOOL',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'CMD_PUSH_TOOL',
+        feat: 'bargain-shop',
+        file: 'feats/activity/bargain-shop/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 10904,
     dir: 'S2C',
     note: 'push 整条活动（PUSH_ONE_ACTIVITY，载荷含 type/extra/id）',

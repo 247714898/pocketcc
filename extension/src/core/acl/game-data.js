@@ -1,5 +1,7 @@
 /**
  * ACL 域切片 · 玩家/游戏数据只读面 + 配置数据表（core/acl/game-data.js）
+ *
+ * 兼收跨玩法共用的游戏域常量（如月卡档位 ID）：feat 之间禁止互相 import，共享 ID 只能下沉本层。
  * 原 core/game-api.js 的「玩家/游戏数据」区段（一键领取常量/helper + gameData 巨对象 + gameConf），
  * 按域拆分片7迁出；原迁移区段保持行为不变，后续能力在本切片内增量扩展。l10n 经同目录 import；
  * 本切片对外导出 gameData/gameConf，由 game-api re-export 保 69 处消费方路径不破，
@@ -9,6 +11,13 @@ import { game } from '../game.js';
 import { SYM, probe, ns, userData, setSharedCapsProbe } from '../acl-engine.js';
 import { l10n } from './l10n.js';
 import { bits } from './bits.js';
+
+/**
+ * 计时月卡「至尊月卡」商店档位 ID（公开客户端 ExchangeController.MONTHLYCARD_SHIT_ID_NEW）。
+ * 同一张卡同时承载每日礼包与广告 x2 特权；月卡 feat 与广告奖励 feat 共用，故下沉本层。
+ * @type {number}
+ */
+export const CARD_ID_MONTHLY = 5003;
 
 // ─────────────────────── 一键领取（TaskRelax 集中领取）开启闸只读枚举 ───────────────────────
 
@@ -1915,7 +1924,7 @@ export const gameData = {
       return null;
     }
     if (!open) return null;
-    var tableName = '';
+    var tableName;
     try {
       tableName = String(ct.getForceFightBTableName() || '');
     } catch (e) {

@@ -62,7 +62,7 @@ export const MENU = [
           // 当日次数统计（定稿口径）：各子项 descriptor 首行 type:'text' 只读进度经 inlineStatus 内联到开关行
           { id: 'dailySupply', kind: 'feature', label: '每日补给', inlineStatus: true },
           { id: 'monthlyCard', kind: 'feature', label: '至尊月卡', inlineStatus: true },
-          { id: 'adDiamond', kind: 'feature', label: '广告领钻石', inlineStatus: true },
+          { id: 'adDiamond', kind: 'feature', label: '广告奖励领取', inlineStatus: true },
           { id: 'bountyQuest', kind: 'feature', label: '悬赏任务领取', inlineStatus: true },
           { id: 'autoCoinCollect', kind: 'feature', label: '自动收取金币', inlineStatus: true },
           { id: 'secretWeaponDrop', kind: 'feature', label: '秘密武器空投', inlineStatus: true },
