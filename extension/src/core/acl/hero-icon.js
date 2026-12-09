@@ -214,7 +214,7 @@ function gameGl() {
  * @returns {string} dataURL；任何失败回 ''
  */
 function glFrameToDataURL(sf) {
-  var tex = null;
+  var tex;
   try {
     tex = sf.getTexture();
   } catch (e) {

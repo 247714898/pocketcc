@@ -1924,7 +1924,7 @@ export const gameData = {
       return null;
     }
     if (!open) return null;
-    var tableName = '';
+    var tableName;
     try {
       tableName = String(ct.getForceFightBTableName() || '');
     } catch (e) {
