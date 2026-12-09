@@ -20,6 +20,14 @@ export const CMD_BARGAIN_CUT = 4124;
 export const LINK_BARGAIN = 3;
 
 /**
+ * @type {number} 砍一刀消耗的「打折券」道具 id。
+ * 实证：竞品A/B 的 `bargainShop.onNewChatPush` 在同一条 4124 前用 `UserData.getItemAmount(3953010) > 0`
+ * 判券（references/竞对逆向/竞品A/server-js.js · 竞品B server-js.js）；服端券不足回 `bf_discount20|打折券`。
+ * 本地按背包持有量前置闸门，0 张不发 4124。
+ */
+export const COUPON_ITEM_ID = 3953010;
+
+/**
  * @type {string} ActivityShowUIType.ActivityDiscountShopPanel，841 活动列表的活动类型串。
  * 游戏侧 ActivityComponent 以它映射 prefab `ea_prefab/activity/Discount/ActivityDiscountShopPanel`；
  * 面板置灰走 `gameData.activityIsOpen('showUiType', <本值>)`，与活动面板同源。

@@ -15,9 +15,12 @@
  *     应答 s===0 成功、d(JSON) 含 bargain_reward。业务拒绝（已砍/次数满/未开）不重试。
  *
  * 调度：边沿触发（聊天 push 驱动），无周期扫描，不套 createCycle。多卡串行 drain，
- *   每张卡前随机 1~3s（拟手速）；4124 在途闸门回 CODE_NOT_SENT，退避 3s 重试（总尝试至多 3 次）。
+ *   收到卡立即发 4124（不拟手速延时）；4124 在途闸门回 CODE_NOT_SENT，退避 3s 重试（总尝试至多 3 次）。
  *   pause 由 runSeq 收手，未发出的卡回队保留，resume 后续跑。
  *   只在活动窗口内动作（见 constants.WINDOW_*）。
+ *
+ * 打折券门槛：4124 每刀消耗 1 张「打折券」。背包 0 张不发（入队前置闸门 + 发送前复查，按可用数预扣）；
+ *   服端仍回 bf_discount20（本地镜像滞后）时置 blocked，直到背包读数变化（用户兑换到券）才恢复。
  *
  * 合规：只读游戏镜像（经 ACL，见 api.js）+ 直发 4124，不 OpenUI、不移动、不回写游戏数据。
  *   不行军不参战，offInCombat:false。生命周期由 reactor 托管（pause 自动摘聊天订阅）。
@@ -49,11 +52,8 @@ const MAX_RETRY = 3;
 /** @type {number} 去重表容量上界（超出按插入序淘汰最旧） */
 const SEEN_CAP = 512;
 
-/** @type {number} 砍前随机延迟下界（毫秒，拟手速） */
-const CUT_DELAY_MIN_MS = 1000;
-
-/** @type {number} 砍前随机延迟上界（毫秒） */
-const CUT_DELAY_MAX_MS = 3000;
+/** @type {number} 无券提示 info 日志的最小间隔（毫秒；期间逐卡落 debug 防刷屏） */
+const NO_COUPON_LOG_GAP_MS = 60000;
 
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
 var net = null;
@@ -76,12 +76,53 @@ var seen = new Map();
 /** @type {number} 本次运行成功砍价次数（面板只读展示） */
 var cutCount = 0;
 
+/** @type {number} 已发出、背包推送尚未反映的券预扣数（防同一张券连发多刀） */
+var couponPending = 0;
+
+/** @type {number} 上次读到的券数（读数变化=背包推送已刷新，清零预扣与 blocked） */
+var couponSeen = -1;
+
+/** @type {boolean} 服端已判券不足时的封锁态（该读数下不再发 4124，等券数变化解锁） */
+var couponBlocked = false;
+
+/** @type {number} 最近一次「无券跳过」info 日志时刻（毫秒） */
+var noCouponLogTs = 0;
+
 /**
  * 功能是否仍在运行（drain 与在飞流程的存活判定）。
  * @returns {boolean}
  */
 function aliveFn() {
   return ctxRef ? ctxRef.alive() : false;
+}
+
+/**
+ * 可用券数 = 背包读数 - 本地预扣；读数变化（背包推送到达）即清零预扣与服端封锁态。
+ * 读数不可用/为 0 即返回 0——无券不砍。
+ * @returns {number} 可再砍的刀数
+ */
+function couponsLeft() {
+  var amt = bargain.couponCount();
+  if (amt !== couponSeen) {
+    couponSeen = amt;
+    couponPending = 0;
+    couponBlocked = false;
+  }
+  return couponBlocked ? 0 : amt - couponPending;
+}
+
+/**
+ * 无券跳过日志：info 限频 60s，其余逐卡 debug（避免整段无券时刷屏）。
+ * @param {string} key 分享卡去重键
+ */
+function logNoCoupon(key) {
+  var now = Date.now();
+  if (now - noCouponLogTs >= NO_COUPON_LOG_GAP_MS) {
+    noCouponLogTs = now;
+    log.info('no bargain coupon, skip until exchanged. key=%s', key);
+  } else {
+    log.debug('no bargain coupon, skip. key=%s', key);
+  }
 }
 
 /**
@@ -123,6 +164,11 @@ function onChatPush(msg) {
   seen.set(share.key, 1);
   if (seen.size > SEEN_CAP) seen.delete(seen.keys().next().value);
 
+  if (couponsLeft() <= 0) {
+    logNoCoupon(share.key); // 无券不入队（兑换到券后新到的卡照常砍）
+    return;
+  }
+
   queue.push({
     key: share.key,
     aid: share.aid,
@@ -150,13 +196,13 @@ async function drain() {
   ) {
     var item = queue.shift();
     try {
-      var wait =
-        CUT_DELAY_MIN_MS + Math.floor(Math.random() * (CUT_DELAY_MAX_MS - CUT_DELAY_MIN_MS + 1));
-      if (item.readyAt) wait = Math.max(wait, item.readyAt - Date.now()); // 重试项不早于退避时刻
-      await sleep(wait, ctxRef.signal);
-      if (!aliveFn() || seq !== runSeq) {
-        queue.unshift(item); // pause/世代收手：未发出的卡放回队首，resume 后继续
-        break;
+      var wait = item.readyAt ? item.readyAt - Date.now() : 0; // 仅重试项有退避时刻；正常卡收到即发
+      if (wait > 0) {
+        await sleep(wait, ctxRef.signal);
+        if (!aliveFn() || seq !== runSeq) {
+          queue.unshift(item); // pause/世代收手：未发出的卡放回队首，resume 后继续
+          break;
+        }
       }
       await processItem(item, seq);
     } catch (err) {
@@ -196,6 +242,10 @@ function retryLater(item) {
  * @param {number} seq 当前 run 世代号（await 后校验，跨世代即收手）
  */
 async function processItem(item, seq) {
+  if (couponsLeft() <= 0) {
+    logNoCoupon(item.key); // 队首等待期间券被用光/服端已判无券：不再发
+    return;
+  }
   var uidNum = Number(item.uid);
   var uidBody =
     Number.isFinite(uidNum) && uidNum > 0 && uidNum <= Number.MAX_SAFE_INTEGER
@@ -203,14 +253,25 @@ async function processItem(item, seq) {
       : String(item.uid);
   var body = { aid: Number(item.aid), item_id: Number(item.itemId), uid: uidBody };
 
+  couponPending++; // 预扣 1 张：背包推送刷新前不再用同一张券发下一刀
   var r = await send(CMD_BARGAIN_CUT, body);
-  if (!aliveFn() || seq !== runSeq) return;
+  // 预扣结算与运行态无关：仅「成功」可能已消耗；没发出/被拒都退回，避免 pause 竞态永久卡券
+  if (!r.ok) couponPending = Math.max(0, couponPending - 1);
+  if (!aliveFn() || seq !== runSeq) return; // 已收手：不重试、不记成功
   if (r.code === CODE_NOT_SENT) {
     retryLater(item);
     return;
   }
   if (!r.ok) {
-    log.info('cmd 4124 rejected. key=%s;code=%s;data=%s', item.key, r.code, rejectText(r) || '-');
+    var why = rejectText(r) || '-';
+    if (String(why).indexOf('bf_discount20') === 0) {
+      // 本地镜像滞后：服端判券不足。该读数下封锁，等背包读数变化（用户兑换到券）再恢复。
+      couponBlocked = true;
+      couponPending = 0;
+      log.warn('cmd 4124 rejected: bargain coupon insufficient. key=%s;data=%s', item.key, why);
+    } else {
+      log.info('cmd 4124 rejected. key=%s;code=%s;data=%s', item.key, r.code, why);
+    }
     return;
   }
 
@@ -255,7 +316,7 @@ function run(ctx) {
   ctx.on.chat('push', onChatPush);
   ctx.on.chat('pm', onChatPush);
   if (queue.length) drain(); // 跨 pause 保留的待砍卡：恢复后继续处理
-  log.info('started. watching bargain shares (all channels).');
+  log.info('started. watching bargain shares (all channels);coupons=%d', bargain.couponCount());
 }
 
 /**
@@ -280,11 +341,11 @@ reactor.register({
       key: '_bargainInfo',
       type: 'text',
       label: '本次',
-      hint: '活动期内自动砍聊天里（全频道）的惊喜折扣分享卡，只砍别人的',
+      hint: '活动期内自动砍聊天里（全频道）的惊喜折扣分享卡，只砍别人的；背包无打折券时不砍（先到限时兑换获取）',
       get: function () {
         // 活动未开：与置灰同口径显示「—」，不展示误导性的本次运行计数
         if (gameData.activityIsOpen('showUiType', SHOW_UI_TYPE_DISCOUNT_SHOP) === false) return '—';
-        return '已砍 ' + cutCount + ' 次';
+        return '已砍 ' + cutCount + ' 次 · 打折券 ' + Math.max(0, couponsLeft());
       },
     },
   ],
