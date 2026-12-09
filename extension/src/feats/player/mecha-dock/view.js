@@ -216,6 +216,8 @@ export function createView(opts) {
   var dockEl = null;
   /** @type {HTMLElement|null} */
   var popEl = null;
+  /** @type {HTMLElement|null} 气泡剩余时间行（tick 复用，免每拍 querySelector） */
+  var popSubEl = null;
   /** @type {HTMLElement|null} */
   var toastEl = null;
 
@@ -223,7 +225,7 @@ export function createView(opts) {
   var mechas = [];
   /** @type {object|null} 最近一次 update 的维修资源 */
   var repairers = null;
-  /** @type {Object<number, {el:HTMLElement, fill:SVGCircleElement, disc:HTMLElement, iconPath:string, img:HTMLImageElement|null, imgPath:string}>} 机甲元素缓存（按 mechaId；imgPath=已成功解码挂载的图标路径） */
+  /** @type {Object<number, {el:HTMLElement, fill:SVGCircleElement, disc:HTMLElement, badge:HTMLElement, iconPath:string, img:HTMLImageElement|null, imgPath:string, off:string, color:string, badgeKind:string, badgeTitle:string|null, damaged:boolean}>} 机甲元素缓存（按 mechaId；imgPath=已成功解码挂载的图标路径；off/color/badgeKind/badgeTitle/damaged=脏检查缓存，值未变不写 DOM） */
   var nodes = Object.create(null);
   /** @type {Object<number, number>} mechaId → 图标下一拍可重试时刻（毫秒） */
   var iconRetryAt = Object.create(null);
@@ -237,6 +239,10 @@ export function createView(opts) {
   var toastTimer = 0;
   /** @type {{left:number, top:number, mw:string}|null} 上次 dock 锚点（防每拍重排） */
   var lastAnchor = null;
+  /** @type {{w:number, h:number}} 上次重摆时的视口尺寸（tick 视口变化闸） */
+  var lastVp = { w: 0, h: 0 };
+  /** @type {number} resize 合帧句柄（0=无；缩放事件合并到单 rAF） */
+  var resizeRaf = 0;
   /** @type {number} 折行宽度动画当前值（px；-1=未初始化，首帧直接取目标） */
   var animW = -1;
   /** @type {number} 折行宽度动画目标值（px） */
@@ -441,12 +447,12 @@ export function createView(opts) {
   /**
    * 按当前几何计算坞中心 x：贴左/贴右按存档的边距与坞实际宽度换算（贴边时坞边=视口边，
    * 整坞可见），中带贴中线+右微偏（避开小地图右上角）；resize 时按新视口重算——
-   * 贴边的保持贴边、居中的保持居中。
+   * 贴边的保持贴边、居中的保持居中。视口宽与坞宽由调用方实测后传入，避免重复布局读。
+   * @param {number} vw 视口宽
+   * @param {number} w 坞实际宽
    * @returns {number}
    */
-  function anchorLeft() {
-    var vw = viewport().w;
-    var w = dockSize().w;
+  function anchorLeft(vw, w) {
     var half = w / 2;
     var maxGap = Math.max(0, vw - w);
     var left;
@@ -465,18 +471,31 @@ export function createView(opts) {
    * 形态由折行宽度驱动：拖拽中随指针实时渐变（越靠边越窄，3+1→2+2→1×N 柔性折行）；
    * 停靠后贴边用存档 edgeW、居中回 46vw。
    * 宽度走 rAF 缓动（kickWidthAnim）——折行收窄像滑动过渡而非瞬跳；位置仍即时跟指针。
+   * snap=true 时不播动画直接贴合（resize 用：缩放手势期间宽度滑动是纯开销）。
    * 默认位置依据用户截图核对：坞底边紧贴原生快捷入口行「机甲/签到/修理」上沿，不遮挡按钮。
    */
-  function placeDock() {
+  function placeDock(snap) {
     if (!dockEl || coveredState) return;
     applyMechaSize(); // 先定尺寸再算折行/居中（小屏收缩后自然宽同步变化）
-    var vw = viewport().w;
+    var vp = viewport();
+    lastVp = { w: vp.w, h: vp.h };
+    var vw = vp.w;
     // 折行宽度目标：拖拽中随指针、停靠后贴边用存档 edgeW、居中回 46vw（像素值与 CSS 一致）
     var target = Math.round(vw * 0.46);
     if (drag) target = dragEdgeW(drag.cx, vw);
     else if (geom.anchor !== 'center') target = clampEdgeW(geom.edgeW, vw);
-    kickWidthAnim(target);
-    applyDockPos();
+    if (snap) {
+      if (animRaf) {
+        cancelAnimationFrame(animRaf);
+        animRaf = 0;
+      }
+      animW = target;
+      animTarget = target;
+      applyDockW();
+    } else {
+      kickWidthAnim(target);
+    }
+    applyDockPos(vp);
   }
 
   /**
@@ -536,16 +555,17 @@ export function createView(opts) {
     if (dockEl.style.maxWidth !== mw) dockEl.style.maxWidth = mw;
   }
 
-  /** 按当前实测尺寸定位坞（拖拽跟指针、停靠跟锚点；竖直 clamp 用实际半高防出屏） */
-  function applyDockPos() {
+  /** 按当前实测尺寸定位坞（拖拽跟指针、停靠跟锚点；竖直 clamp 用实际半高防出屏）。
+   * vp 由调用方传入（同一拍只读一次视口），坞尺寸在此单次实测后复用给 anchorLeft。 */
+  function applyDockPos(vp) {
     if (!dockEl) return;
-    var vp = viewport();
+    vp = vp || viewport();
     var vw = vp.w;
     var vh = vp.h;
     var size = dockSize();
     var half = size.w / 2;
     var halfH = size.h / 2;
-    var left = drag ? drag.cx : anchorLeft();
+    var left = drag ? drag.cx : anchorLeft(vw, size.w);
     var top = vh - vh * geom.bottomRatio;
     left = Math.max(half, Math.min(left, vw - half));
     top = Math.max(halfH + 8, Math.min(top, vh - halfH - 8));
@@ -684,30 +704,52 @@ export function createView(opts) {
     };
   }
 
-  /** 应用环与角标（tick 每拍调用，只改属性） */
+  /** 应用环与角标（tick 每拍调用；脏检查后只写在变的值） */
   function applyRing(m, nowSec) {
     var n = nodes[m.mechaId];
     if (!n) return;
     var rv = ringView(m, nowSec);
-    var off = RING_C * (1 - Math.max(0, Math.min(1, rv.ratio)));
-    n.fill.setAttribute('stroke-dashoffset', off.toFixed(1));
-    n.fill.setAttribute('stroke', rv.color);
-    n.el.classList.toggle('damaged', rv.damaged);
-    var badge = n.el.querySelector('.badge');
-    if (rv.marching) {
-      badge.className = 'badge march';
-      badge.innerHTML = MARCH_SVG;
-      badge.title =
-        m.hpRatio >= 0 ? '出征中 · 血量 ' + Math.round(m.hpRatio * 100) + '%' : '出征中';
-    } else if (rv.damaged) {
-      var can = !!(m.repairOptions && m.repairOptions.length);
-      badge.className = 'badge fix' + (can ? '' : ' off');
-      badge.innerHTML = WRENCH_SVG;
-      badge.title = can ? '可维修' : '暂无维修手段';
-    } else {
-      badge.className = 'badge';
-      badge.innerHTML = '';
-      badge.title = '';
+    var off = (RING_C * (1 - Math.max(0, Math.min(1, rv.ratio)))).toFixed(1);
+    if (off !== n.off) {
+      n.off = off;
+      n.fill.setAttribute('stroke-dashoffset', off);
+    }
+    if (rv.color !== n.color) {
+      n.color = rv.color;
+      n.fill.setAttribute('stroke', rv.color);
+    }
+    if (rv.damaged !== n.damaged) {
+      n.damaged = rv.damaged;
+      n.el.classList.toggle('damaged', rv.damaged);
+    }
+    var kind = '';
+    if (rv.marching) kind = 'march';
+    else if (rv.damaged) kind = m.repairOptions && m.repairOptions.length ? 'fix' : 'fixoff';
+    var title = '';
+    if (kind === 'march')
+      title = m.hpRatio >= 0 ? '出征中 · 血量 ' + Math.round(m.hpRatio * 100) + '%' : '出征中';
+    else if (kind === 'fix') title = '可维修';
+    else if (kind === 'fixoff') title = '暂无维修手段';
+    if (kind !== n.badgeKind) {
+      n.badgeKind = kind;
+      if (kind === 'march') {
+        n.badge.className = 'badge march';
+        n.badge.innerHTML = MARCH_SVG;
+      } else if (kind === 'fix') {
+        n.badge.className = 'badge fix';
+        n.badge.innerHTML = WRENCH_SVG;
+      } else if (kind === 'fixoff') {
+        n.badge.className = 'badge fix off';
+        n.badge.innerHTML = WRENCH_SVG;
+      } else {
+        n.badge.className = 'badge';
+        n.badge.innerHTML = '';
+      }
+      n.badgeTitle = null;
+    }
+    if (title !== n.badgeTitle) {
+      n.badgeTitle = title;
+      n.badge.title = title;
     }
   }
 
@@ -812,9 +854,15 @@ export function createView(opts) {
       el: el,
       fill: el.querySelector('.fill'),
       disc: disc,
+      badge: el.querySelector('.badge'),
       iconPath: m.iconPath || '',
       img: null,
       imgPath: '',
+      off: '',
+      color: '',
+      badgeKind: '',
+      badgeTitle: null,
+      damaged: false,
     };
     loadIcon(m, disc);
     return el;
@@ -977,6 +1025,7 @@ export function createView(opts) {
       '<button type="button" class="ok"' +
       (sel ? '' : ' disabled') +
       '>确认维修</button></div>';
+    popSubEl = popEl.querySelector('.sub');
     popEl.querySelectorAll('.opt').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var key = btn.dataset.key;
@@ -1033,6 +1082,7 @@ export function createView(opts) {
   /** 关闭确认气泡 */
   function closePop() {
     confirm = null;
+    popSubEl = null;
     if (popEl) {
       popEl.hidden = true;
       popEl.innerHTML = '';
@@ -1085,10 +1135,17 @@ export function createView(opts) {
     placeDock();
   }
 
-  /** 视口变化：重摆 dock 与气泡 */
+  /** 视口变化：合并到单 rAF（缩放/拖窗口会连发事件），视口没变直接跳过；重摆时不播折行滑动 */
   function onViewportChange() {
-    lastAnchor = null;
-    placeDock();
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(function () {
+      resizeRaf = 0;
+      if (!dockEl || coveredState) return;
+      var vp = viewport();
+      if (vp.w === lastVp.w && vp.h === lastVp.h) return;
+      lastAnchor = null;
+      placeDock(true);
+    });
   }
 
   /**
@@ -1197,16 +1254,18 @@ export function createView(opts) {
     if (confirm) {
       var target = confirm.mecha;
       var remain = Math.max(0, (target.cureCd || 0) - nowSec);
-      var sub = popEl && popEl.querySelector('.sub');
-      if (sub)
-        sub.textContent =
+      if (popSubEl && popSubEl.isConnected)
+        popSubEl.textContent =
           '剩余 ' +
           fmtRemain(remain) +
           ' · ' +
           (confirm.manual ? '手动选择，不自动换手段' : '自动择优，被拒自动换下一种');
     }
-    // canvas 尺寸变化（进出地图/窗口缩放）时重摆（隐藏期间跳过，恢复时统一重摆）
-    if (!coveredState) placeDock();
+    // 视口未变不重摆：地图滚轮缩放等高频渲染期每秒省一次布局读
+    if (!coveredState) {
+      var vp = viewport();
+      if (vp.w !== lastVp.w || vp.h !== lastVp.h) placeDock();
+    }
   }
 
   /**
@@ -1274,6 +1333,10 @@ export function createView(opts) {
     if (suppressTimer) {
       clearTimeout(suppressTimer);
       suppressTimer = 0;
+    }
+    if (resizeRaf) {
+      cancelAnimationFrame(resizeRaf);
+      resizeRaf = 0;
     }
     drag = null;
     suppressClick = false;
