@@ -45,3 +45,12 @@ export const LOGIN_PARAM_RE = new RegExp(`[?&]${LOGIN_PARAM}=1(?:&|$)`);
  * @type {string}
  */
 export const LOGIN_MODE_KEY = `${STORAGE_ROOT}.loginMode`;
+
+/**
+ * 开机自动打开账号标签的偏好键（全局字面键，不参与 UID 前缀）。
+ * 由 popup 的「每账号自启勾选」写入、background 在 `chrome.runtime.onStartup` 后读取；
+ * 形如 `{ uids:string[] }`（勾选过的账号 UID 集合），缺省/空集合视为没有账号需要自动打开。
+ * 判据只在 background（浏览器启动时没有游戏页，远程体跑不到）。
+ * @type {string}
+ */
+export const STARTUP_KEY = `${STORAGE_ROOT}.startup`;

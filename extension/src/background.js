@@ -1,9 +1,10 @@
 /**
  * pocketcc background service worker（MV3）
- * 两条职责：
+ * 三条职责：
  *   1. 代 bridge(ISOLATED) 向本地 dashcam 接收器发 POST，把录制报文与扩展日志落盘（报文只过路，写盘由 dashcam 工程负责）；
- *   2. 升级通道状态机：拉 latest.json、下远程体、验签、写全局缓存，并把状态广播给壳/远程体/面板。
- * 两件事都放这里而非 content/MAIN：service worker 用扩展自有源 + manifest host_permissions，
+ *   2. 升级通道状态机：拉 latest.json、下远程体、验签、写全局缓存，并把状态广播给壳/远程体/面板；
+ *   3. 开机自启：onStartup 后延迟核对，给勾选的账号打开游戏标签（判定见 core/startup-plan.js）。
+ * 这些事都放这里而非 content/MAIN：service worker 用扩展自有源 + manifest host_permissions，
  * 不受游戏页 connect-src 与 https→http 混合内容限制，是绕开页面 CSP 的最干净出网口。
  * 判据全在 core/update.js（纯函数、可离线单测），本文件只做 I/O、状态持有与定时。
  * 状态机六态：unconfigured → idle → checking → uptodate | ready | failed；autoCheck 为正交的用户开关位。
@@ -38,6 +39,8 @@ import {
   tagsFor,
   verifyIntegrity,
 } from './core/update.js';
+import { CRED_KEY, STARTUP_KEY } from './core/constants.js';
+import { planStartupOpen, wantedUidsOf } from './core/startup-plan.js';
 
 /** @type {string} 定时复检的 alarm 名（MV3 SW 会被回收，只能用 alarms，不能用 setInterval） */
 const ALARM = 'pcc-update';
@@ -50,6 +53,21 @@ const WD_STALL_MS = 150 * 1000;
 const WD_WEBGL_FRESH_MS = 90 * 1000;
 /** @type {string} storage.session 心跳键前缀，键尾为 tabId；会话区随浏览器退出自清 */
 const WD_KEY_PREFIX = 'pcc-wd:';
+
+/** @type {string} 开机自动打开账号标签的一次性 alarm 名（onStartup 后延迟触发） */
+const STARTUP_ALARM = 'pcc-startup-open';
+/**
+ * @type {number} onStartup → 打开账号标签的延迟（分钟）。alarm 只是「不早于」且 Chrome 下限为
+ * 0.5 分钟，这里取 1 分钟，给「继续上次会话」恢复的标签留足加载时间（归属探测要靠它们已 boot）。
+ */
+const STARTUP_DELAY_MIN = 1;
+/** @type {number} 现有标签归属探测的重试轮数与间隔：慢加载的游戏需要时间才读得到实时 UID */
+const PROBE_ATTEMPTS = 3;
+const PROBE_RETRY_MS = 5000;
+/** @type {number} 串行打开时单个标签等待加载完成的上限（毫秒） */
+const TAB_LOAD_TIMEOUT_MS = 10000;
+/** @type {string} 游戏入口（与 popup 的 GAME_HOME 同值；账号标签必须带 ?uid= 由 page-boot 预置 token） */
+const GAME_HOME = 'https://warh5.rivergame.net/webgame/index.html';
 
 /** @type {{autoCheck:boolean, dismissedId:string, blockedId:string, shellDismissedId:string}} 升级偏好（全局，冷启动 SW 也要读得到）；两个「版本号」位现在按**发布身份**记账（快照通道下同号不同摘要互不误伤） */
 let pref = { autoCheck: true, dismissedId: '', blockedId: '', shellDismissedId: '' };
@@ -624,6 +642,158 @@ function wakeCheck(opts) {
     .catch((e) => console.info('[pocketcc bg] wake check skipped:', why(e)));
 }
 
+/**
+ * 从 tab URL 取 uid 参数（解析失败返回空串）
+ * @param {string|undefined} url
+ * @returns {string}
+ */
+function uidFromUrl(url) {
+  try {
+    return new URL(url || '').searchParams.get('uid') || '';
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * 尽力识别一个游戏标签属于哪个账号：URL 的 ?uid= 优先，其次注入 MAIN world 读实时 UID
+ * （DataCenter）或标签归属记忆（sessionStorage）——会话恢复的标签可能已丢掉 query。
+ * 注入失败（标签未加载/被丢弃）返回空串，调用方按「归属未知」处理。
+ * @param {chrome.tabs.Tab} tab
+ * @returns {Promise<string>}
+ */
+async function probeTabUid(tab) {
+  const fromUrl = uidFromUrl(tab.url || tab.pendingUrl);
+  if (/^\d+$/.test(fromUrl)) return fromUrl;
+  if (tab.id == null) return '';
+  try {
+    const [r] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      world: 'MAIN',
+      // 注入函数自包含，不引用本包符号
+      func: () => {
+        try {
+          const dc = typeof __require === 'function' ? __require('DataCenter') : null;
+          const u = dc && dc.DATA && dc.DATA.UserData && dc.DATA.UserData.UID;
+          if (u) return String(u);
+        } catch (e) {}
+        try {
+          return sessionStorage.getItem('pocketcc.tabUid') || '';
+        } catch (e) {
+          return '';
+        }
+      },
+    });
+    const uid = r && r.result;
+    return /^\d+$/.test(uid) ? uid : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * 收集现有游戏标签的归属：URL / 注入探测认出的记入集合，多轮重试后仍认不出的记数。
+ * 会话恢复的标签可能既没有 ?uid= 又还没 boot 出 DataCenter，所以要重试而不是一次判死。
+ * @returns {Promise<{openUids:Set<string>, unknown:number}>}
+ */
+async function collectOpenUids() {
+  const openUids = new Set();
+  const tabs = await chrome.tabs.query({ url: 'https://warh5.rivergame.net/*' });
+  const pending = tabs.slice();
+  for (let attempt = 0; attempt < PROBE_ATTEMPTS && pending.length; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, PROBE_RETRY_MS));
+    for (let i = pending.length - 1; i >= 0; i -= 1) {
+      const uid = await probeTabUid(pending[i]);
+      if (!uid) continue;
+      openUids.add(uid);
+      pending.splice(i, 1);
+    }
+  }
+  return { openUids, unknown: pending.length };
+}
+
+/**
+ * 等标签加载完成或超时：串行打开时让上一个标签先跑完 document_start 的 token 预置，
+ * 避免多个标签并发写共享 localStorage（token-shim 的每标签隔离有透传窗口）。
+ * @param {number} tabId
+ * @param {number} timeoutMs
+ * @returns {Promise<void>}
+ */
+function waitTabLoaded(tabId, timeoutMs) {
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = 0;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onUpdated = (id, info) => {
+      if (id === tabId && info.status === 'complete') finish();
+    };
+    timer = setTimeout(finish, timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+  });
+}
+
+/**
+ * 开机自动打开账号标签：给勾选∩库内∩未被现有标签占用的账号各开一个带 ?uid= 的标签
+ * （page-boot 在 document_start 按 uid 预置 token → auto-login 免扫码）。标签固定（pinned）
+ * 且不抢焦点，串行打开。只要存在归属未知的游戏标签就整体不开——重复登录会互踢。
+ * 偏好键 STARTUP_KEY = { uids:string[] }；缺省/空集合时什么也不做。
+ * @returns {Promise<void>}
+ */
+async function openAccountTabs() {
+  const prefGot = await chrome.storage.local.get(STARTUP_KEY);
+  const wanted = wantedUidsOf(prefGot && prefGot[STARTUP_KEY]);
+  if (!wanted.size) {
+    console.info('[pocketcc bg] startup open: no accounts selected');
+    return;
+  }
+  const got = await chrome.storage.local.get(CRED_KEY);
+  const doc = got && got[CRED_KEY];
+  const entries = doc && doc.entries && typeof doc.entries === 'object' ? doc.entries : {};
+  const { openUids, unknown } = await collectOpenUids();
+  const plan = planStartupOpen({ wanted, entries, openUids, unknownTabs: unknown });
+  if (plan.blocked) {
+    console.warn(
+      '[pocketcc bg] startup open: %d 个游戏标签归属未知，本次不自动打开（避免重复登录互踢）',
+      unknown,
+    );
+    return;
+  }
+  if (!plan.open.length) {
+    console.info('[pocketcc bg] startup open: nothing to open');
+    return;
+  }
+  let opened = 0;
+  for (const uid of plan.open) {
+    try {
+      const tab = await chrome.tabs.create({
+        url: `${GAME_HOME}?uid=${encodeURIComponent(uid)}`,
+        pinned: true,
+        active: false,
+      });
+      if (tab && tab.id != null) await waitTabLoaded(tab.id, TAB_LOAD_TIMEOUT_MS);
+      opened += 1;
+    } catch (e) {
+      console.warn('[pocketcc bg] startup open failed: uid=%s %s', uid, why(e));
+    }
+  }
+  console.info('[pocketcc bg] startup open: planned=%d opened=%d', plan.open.length, opened);
+}
+
+/**
+ * 浏览器启动后给「自动打开账号标签」排一次一次性 alarm：不用 setTimeout——MV3 SW 随时可能
+ * 被回收，等待期跨不过去；alarms 能唤醒 worker。
+ * @returns {void}
+ */
+function scheduleStartupOpen() {
+  chrome.alarms.create(STARTUP_ALARM, { delayInMinutes: STARTUP_DELAY_MIN });
+}
+
 /** @type {Set<string>} page-boot 可代读/代注入的产物白名单：只放行引导所需的三份，拒绝任意扩展文件访问 */
 const BOOT_READ_ALLOW = new Set(['dist/token-shim.js', 'dist/anti-throttle.js', 'dist/shell.js']);
 
@@ -702,10 +872,17 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     runShellCheck({});
   }
   if (alarm && alarm.name === WD_ALARM) wdCheck();
+  if (alarm && alarm.name === STARTUP_ALARM) {
+    chrome.alarms.clear(STARTUP_ALARM, () => void chrome.runtime.lastError);
+    openAccountTabs().catch((e) => console.warn('[pocketcc bg] startup open failed:', why(e)));
+  }
 });
 
 chrome.runtime.onInstalled.addListener(() => wakeCheck({ force: true }));
-chrome.runtime.onStartup.addListener(() => wakeCheck({ force: true }));
+chrome.runtime.onStartup.addListener(() => {
+  wakeCheck({ force: true });
+  scheduleStartupOpen();
+});
 
 // 标签关闭即清心跳键（storage.session 本身随浏览器退出自清，这里是同会话内的及时清理）
 chrome.tabs.onRemoved.addListener((tabId) => {

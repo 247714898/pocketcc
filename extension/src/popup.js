@@ -8,7 +8,7 @@
 //   本页经 chrome.scripting 注函数到游戏 tab 的 MAIN world 读 token / 探测 UID（注入函数自包含、不 import 本包符号）。
 //
 // 合规红线：凭证 = 账号登录权限，只做本地读写与剪贴板，零网络外发；token 原文不进日志/状态文案。
-import { CRED_KEY, CRED_SCHEMA, LOGIN_PARAM } from './core/constants.js';
+import { CRED_KEY, CRED_SCHEMA, LOGIN_PARAM, STARTUP_KEY } from './core/constants.js';
 import {
   accountFileName,
   dbFileName,
@@ -240,6 +240,9 @@ let pendingDeleteUid = '';
 /** @type {number} 二次确认自动回退定时器 */
 let deleteTimer = 0;
 
+/** @type {Set<string>} 开机自动打开的账号 UID 集合（STARTUP_KEY.uids，UI 勾选状态的内存镜像） */
+let startupUids = new Set();
+
 /**
  * 从 chrome.storage.local 读账号库（读失败返回空库，不阻塞界面）
  * @returns {Promise<{v: number, entries: Record<string, object>}>}
@@ -260,6 +263,40 @@ async function loadDoc() {
  */
 async function saveDoc(next) {
   await chrome.storage.local.set({ [CRED_KEY]: next });
+}
+
+/**
+ * 读「开机自动打开」的账号集合（STARTUP_KEY = { uids:string[] }；缺省/读失败为空集）
+ * @returns {Promise<Set<string>>}
+ */
+async function loadStartupUids() {
+  try {
+    const got = await chrome.storage.local.get(STARTUP_KEY);
+    const v = got && got[STARTUP_KEY];
+    const list = v && Array.isArray(v.uids) ? v.uids : [];
+    return new Set(list.map(String).filter((s) => /^\d+$/.test(s)));
+  } catch (e) {
+    return new Set();
+  }
+}
+
+/** 写「开机自动打开」的账号集合（background 在 chrome.runtime.onStartup 后读取） */
+async function saveStartupUids() {
+  await chrome.storage.local.set({ [STARTUP_KEY]: { uids: Array.from(startupUids) } });
+}
+
+/**
+ * 勾选/取消某账号的开机自动打开，并即时落盘
+ * @param {string} uid 账号 UID
+ * @param {boolean} on 是否勾选
+ * @returns {void}
+ */
+function toggleStartupUid(uid, on) {
+  if (on) startupUids.add(uid);
+  else startupUids.delete(uid);
+  saveStartupUids().catch((e) =>
+    setStatus('保存自启设置失败：' + String((e && e.message) || e), true),
+  );
 }
 
 /**
@@ -446,6 +483,19 @@ function buildRow(rec) {
     top.appendChild(badge);
   }
 
+  // 开机自启勾选：每个账号独立。勾上的号在下次浏览器启动时由 background 自动开标签；
+  // 勾选即时落盘（不需要点保存），账号被删除时同步从集合里移除。
+  const startup = el('label', 'startup');
+  startup.title = '开机自动打开此账号';
+  const startupCb = el('input');
+  startupCb.type = 'checkbox';
+  startupCb.checked = startupUids.has(rec.uid);
+  startupCb.addEventListener('change', () => toggleStartupUid(rec.uid, startupCb.checked));
+  const startupTxt = el('span');
+  startupTxt.textContent = '自启';
+  startup.append(startupCb, startupTxt);
+  top.appendChild(startup);
+
   const acts = el('div', 'acts');
   const openTabId = tabsByUid.get(rec.uid);
   const openBtn = el('button', isCurrent ? 'primary refresh' : 'primary');
@@ -502,7 +552,11 @@ function onDelete(rec) {
     pendingDeleteUid = '';
     clearTimeout(deleteTimer);
     delete doc.entries[rec.uid];
-    saveDoc(doc).catch(() => setStatus('删除失败，请重试。', true));
+    // 账号库先落盘，成功后再清自启集合：反过来会在 saveDoc 失败时留下「账号还在、自启已删」的不一致
+    const droppedStartup = startupUids.delete(rec.uid);
+    saveDoc(doc)
+      .then(() => (droppedStartup ? saveStartupUids() : undefined))
+      .catch(() => setStatus('删除失败，请重试。', true));
     setStatus(`已删除「${rec.name}」。`);
     render();
     return;
@@ -935,6 +989,7 @@ async function init() {
   document.getElementById('foot').textContent =
     `pocketcc v${chrome.runtime.getManifest().version} · 凭证仅本地保存，零外发 · 文件即凭证，请妥善保管`;
   bindEvents();
+  startupUids = await loadStartupUids();
   doc = await loadDoc();
   render();
   await probe();
