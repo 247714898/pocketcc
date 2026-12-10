@@ -39,8 +39,8 @@ import {
   tagsFor,
   verifyIntegrity,
 } from './core/update.js';
-import { CRED_KEY, STARTUP_KEY } from './core/constants.js';
-import { planStartupOpen, wantedUidsOf } from './core/startup-plan.js';
+import { CRED_KEY, GAME_HOME, STARTUP_KEY } from './core/constants.js';
+import { planStartupOpen, startupPrefsOf } from './core/startup-plan.js';
 
 /** @type {string} 定时复检的 alarm 名（MV3 SW 会被回收，只能用 alarms，不能用 setInterval） */
 const ALARM = 'pcc-update';
@@ -54,20 +54,13 @@ const WD_WEBGL_FRESH_MS = 90 * 1000;
 /** @type {string} storage.session 心跳键前缀，键尾为 tabId；会话区随浏览器退出自清 */
 const WD_KEY_PREFIX = 'pcc-wd:';
 
-/** @type {string} 开机自动打开账号标签的一次性 alarm 名（onStartup 后延迟触发） */
+/** @type {string} 开机自动打开账号标签的一次性 alarm 名（onStartup 后按用户设置延迟触发） */
 const STARTUP_ALARM = 'pcc-startup-open';
-/**
- * @type {number} onStartup → 打开账号标签的延迟（分钟）。alarm 只是「不早于」且 Chrome 下限为
- * 0.5 分钟，这里取 1 分钟，给「继续上次会话」恢复的标签留足加载时间（归属探测要靠它们已 boot）。
- */
-const STARTUP_DELAY_MIN = 1;
 /** @type {number} 现有标签归属探测的重试轮数与间隔：慢加载的游戏需要时间才读得到实时 UID */
 const PROBE_ATTEMPTS = 3;
 const PROBE_RETRY_MS = 5000;
 /** @type {number} 串行打开时单个标签等待加载完成的上限（毫秒） */
 const TAB_LOAD_TIMEOUT_MS = 10000;
-/** @type {string} 游戏入口（与 popup 的 GAME_HOME 同值；账号标签必须带 ?uid= 由 page-boot 预置 token） */
-const GAME_HOME = 'https://warh5.rivergame.net/webgame/index.html';
 
 /** @type {{autoCheck:boolean, dismissedId:string, blockedId:string, shellDismissedId:string}} 升级偏好（全局，冷启动 SW 也要读得到）；两个「版本号」位现在按**发布身份**记账（快照通道下同号不同摘要互不误伤） */
 let pref = { autoCheck: true, dismissedId: '', blockedId: '', shellDismissedId: '' };
@@ -740,14 +733,15 @@ function waitTabLoaded(tabId, timeoutMs) {
 
 /**
  * 开机自动打开账号标签：给勾选∩库内∩未被现有标签占用的账号各开一个带 ?uid= 的标签
- * （page-boot 在 document_start 按 uid 预置 token → auto-login 免扫码）。标签固定（pinned）
- * 且不抢焦点，串行打开。只要存在归属未知的游戏标签就整体不开——重复登录会互踢。
- * 偏好键 STARTUP_KEY = { uids:string[] }；缺省/空集合时什么也不做。
+ * （page-boot 在 document_start 按 uid 预置 token → auto-login 免扫码）。标签是否固定（pinned）
+ * 按用户设置，均不抢焦点，串行打开。只要存在归属未知的游戏标签就整体不开——重复登录会互踢。
+ * 偏好键 STARTUP_KEY = { uids:string[], delaySec:number, pinned:boolean }；缺省/空集合时什么也不做。
  * @returns {Promise<void>}
  */
 async function openAccountTabs() {
   const prefGot = await chrome.storage.local.get(STARTUP_KEY);
-  const wanted = wantedUidsOf(prefGot && prefGot[STARTUP_KEY]);
+  const prefs = startupPrefsOf(prefGot && prefGot[STARTUP_KEY]);
+  const wanted = prefs.uids;
   if (!wanted.size) {
     console.info('[pocketcc bg] startup open: no accounts selected');
     return;
@@ -773,7 +767,7 @@ async function openAccountTabs() {
     try {
       const tab = await chrome.tabs.create({
         url: `${GAME_HOME}?uid=${encodeURIComponent(uid)}`,
-        pinned: true,
+        pinned: prefs.pinned,
         active: false,
       });
       if (tab && tab.id != null) await waitTabLoaded(tab.id, TAB_LOAD_TIMEOUT_MS);
@@ -787,11 +781,25 @@ async function openAccountTabs() {
 
 /**
  * 浏览器启动后给「自动打开账号标签」排一次一次性 alarm：不用 setTimeout——MV3 SW 随时可能
- * 被回收，等待期跨不过去；alarms 能唤醒 worker。
- * @returns {void}
+ * 被回收，等待期跨不过去；alarms 能唤醒 worker。等待秒数取用户设置（下限 1 分钟；Chrome 本身允许 30s，
+ * 但留给会话恢复标签 boot 太紧），且 alarm 只会更晚不会更早。
+ * 没有勾选账号时不排 alarm，省一次无意义唤醒。
+ * @returns {Promise<void>}
  */
-function scheduleStartupOpen() {
-  chrome.alarms.create(STARTUP_ALARM, { delayInMinutes: STARTUP_DELAY_MIN });
+async function scheduleStartupOpen() {
+  const got = await chrome.storage.local.get(STARTUP_KEY);
+  const prefs = startupPrefsOf(got && got[STARTUP_KEY]);
+  if (!prefs.uids.size) {
+    console.info('[pocketcc bg] startup open: no accounts selected');
+    return;
+  }
+  chrome.alarms.create(STARTUP_ALARM, { delayInMinutes: prefs.delaySec / 60 });
+  console.info(
+    '[pocketcc bg] startup open: scheduled in %ds for %d accounts (pinned=%s)',
+    prefs.delaySec,
+    prefs.uids.size,
+    prefs.pinned,
+  );
 }
 
 /** @type {Set<string>} page-boot 可代读/代注入的产物白名单：只放行引导所需的三份，拒绝任意扩展文件访问 */
@@ -881,7 +889,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 chrome.runtime.onInstalled.addListener(() => wakeCheck({ force: true }));
 chrome.runtime.onStartup.addListener(() => {
   wakeCheck({ force: true });
-  scheduleStartupOpen();
+  scheduleStartupOpen().catch((e) => console.warn('[pocketcc bg] startup open schedule failed:', why(e)));
 });
 
 // 标签关闭即清心跳键（storage.session 本身随浏览器退出自清，这里是同会话内的及时清理）
