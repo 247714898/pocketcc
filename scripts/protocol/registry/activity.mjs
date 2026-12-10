@@ -132,6 +132,20 @@ export default [
     ],
   },
   {
+    cmd: 3119,
+    dir: 'C2S',
+    note: '日任务双倍权益领取（HALLOWEEN_DAY_TASK_DOUBLE_RECEIVE，{aId,tId}，只领已购权益）',
+    src: '公开 H5 客户端 CommonDailyTask.onDoubleReceiveClick；dashcam-rec-20261211T000000 实证',
+    fields: 'aId,tId',
+    usages: [
+      {
+        name: 'CMD_DAY_TASK_DOUBLE_RECEIVE',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 3135,
     dir: 'C2S',
     note: '应急背包全部待领奖励（MAKESHIFTBAG_RECEIVE，V1 send，rewardAid:-1）',
