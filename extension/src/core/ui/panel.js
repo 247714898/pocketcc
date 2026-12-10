@@ -470,7 +470,8 @@ function updateSysBody(s, r) {
   );
   // 身份行可见值只留 8 位特征码（与比对口径同宽），完整摘要收进 title：窄屏被单行省略时悬停仍可核对全串。
   const shellTitle =
-    '本机安装的扩展壳；快照通道以 版本号@壳包内容摘要前 8 位 标识（旧壳无 shell-id.json 时只显示版本号）';
+    '本机安装的扩展壳；快照通道以 版本号@壳包内容摘要前 8 位 标识（旧壳无 shell-id.json 时只显示版本号）' +
+    (s.shellId ? `；完整摘要 ${s.shellId}` : '');
   const runTitle =
     '本次页面正在执行的远程体；快照通道以 版本号@正文 sha256 前 8 位 标识' +
     (s.runningSha ? `；完整摘要 ${s.runningSha}` : '');
