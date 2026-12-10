@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   parseBargainShare,
   inWindow,
+  activityWindowOpen,
   parseShopActivity,
   shareLinkPayload,
   pickShareItem,
@@ -75,6 +76,16 @@ test('inWindow：期内 true；期外 false；时间不可判/不设界放行', 
   assert.equal(inWindow(3000, 1000, 3000), true);
   assert.equal(inWindow(0, 1000, 3000), true); // 服务器时间不可判：放行
   assert.equal(inWindow(500, 0, 0), true); // 不设界
+});
+
+test('activityWindowOpen：按 begintime/endtime 判定，时间不可判/缺界放行', () => {
+  const a = { begintime: 1796832000, endtime: 1797523199 }; // 录制实证 83200004
+  assert.equal(activityWindowOpen(a, 1797000000), true);
+  assert.equal(activityWindowOpen(a, 1796831999), false);
+  assert.equal(activityWindowOpen(a, 1797523200), false);
+  assert.equal(activityWindowOpen({}, 1797000000), true); // 不设界
+  assert.equal(activityWindowOpen(null, 1797000000), false);
+  assert.equal(activityWindowOpen(a, 0), true); // 服务器时间不可判：放行
 });
 
 // ── 自动分享（841 快照解析 / 选品 / 节流） ─────────────────────────────

@@ -19,8 +19,9 @@
  *   pause 由 runSeq 收手，未发出的卡回队保留，resume 后续跑。
  *   只在活动窗口内动作（见 constants.WINDOW_*）。
  *
- * 自动分享（shareChannel，默认 ''=关）：活动期内把惊喜折扣商城的 9 个商品逐个分享到所选频道，
- *   固定 1 分钟 1 个，全部分享完自动停止。协议同游戏 `ActivityDiscountShopBargainPanel`：
+ * 自动分享（shareChannel，默认 ''=关）：活动期内把惊喜折扣商城的商品逐个分享到所选频道，
+ *   间隔取本地 60s 与服务端分享冷却的较大值（缺省冷却 120s，即实际约 2 分钟 1 个），全部分享完自动停止。
+ *   协议同游戏 `ActivityDiscountShopBargainPanel`：
  *     ① 670 PostChatMsg（c 取所选频道，m='link'，llm={t:3, bargain_aid, bargain_item_id, bargain_reward}）；
  *     ② 分享卡发出成功后 4125 BARGAINSHOP_HELP {aid:Number, item_id:Number}（shareCallBack 同序）。
  *   商品表取 activity-hub 的 841 快照（extra.shopInfo，键=商品 id，order 排序）；已分享/已满 3 刀
@@ -33,7 +34,7 @@
  *     今日已兑数 = 该行 num（841 快照 / 10904 推送随兑随更新）；每日上限 = CONVERT 配置表行(主键=行 id).times；
  *     消耗 = CONVERT 行 needItem（`道具|数量`）；兑换 = 860 GET_CONVERT_REWARD {aid:活动id, tid:行id, convertNum}，
  *     应答 d.num=今日累计兑换次数。剩余 = times - 今日已兑；num = min(剩余, 余额可负担)；
- *   兑满/业务拒绝落日戳，次日服务器日界后再来；货币不足每 15 分钟重试。
+ *   兑满或连续两次业务拒绝落日戳，次日服务器日界后再来（瞬态拒绝先隔 5 分钟重试，不白丢一天）；货币不足每 15 分钟重试。
  *
  * 打折券门槛：4124 每刀消耗 1 张「打折券」。背包 0 张不发（入队前置闸门 + 发送前复查，按可用数预扣）；
  *   服端仍回 bf_discount20（本地镜像滞后）时置 blocked，直到背包读数变化（用户兑换到券）才恢复。
@@ -58,6 +59,7 @@ import { bargain } from './api.js';
 import {
   parseBargainShare,
   inWindow,
+  activityWindowOpen,
   parseShopActivity,
   shareLinkPayload,
   pickShareItem,
@@ -346,7 +348,9 @@ async function shareCycleRun() {
   await ensureShareLedger();
   if (!shareLedgerLoaded) return SHARE_RETRY_MS;
 
-  var shop = parseShopActivity(activityHub.getByUiType(SHOW_UI_TYPE_DISCOUNT_SHOP));
+  // 商品表同样过活动时间窗：快照里可能残留未开始/已过期的商城期，按 begintime/endtime 挡掉
+  var shopAct = activityHub.getByUiType(SHOW_UI_TYPE_DISCOUNT_SHOP);
+  var shop = activityWindowOpen(shopAct, bargain.serverTime()) ? parseShopActivity(shopAct) : null;
   if (!shop || !shop.items.length) {
     log.debug('share skip: discount shop snapshot not ready.');
     return SHARE_RETRY_MS;
@@ -400,6 +404,12 @@ const EXCHANGE_IDLE_MS = 15 * 60 * 1000;
 /** @type {number} 瞬态未发出/表未就绪的重试间隔（毫秒） */
 const EXCHANGE_RETRY_MS = 30 * 1000;
 
+/** @type {number} 860 业务拒绝后的观察期重试间隔（毫秒）：先重试一次，防瞬态拒绝白丢一天 */
+const EXCHANGE_REJECT_RETRY_MS = 5 * 60 * 1000;
+
+/** @type {number} 同一服务器日/同一行的连续业务拒绝次数达到此值才视为「今日完成」 */
+const EXCHANGE_REJECT_DONE_COUNT = 2;
+
 /** @type {number} 分批兑换间隔（毫秒；每批成功后重读快照继续） */
 const EXCHANGE_BATCH_GAP_MS = 2000;
 
@@ -429,6 +439,9 @@ var exchangeCurrencyLogTs = 0;
 
 /** @type {{day:string, num:number}} 860 应答回报的今日累计兑换数（快照滞后时兜底，跨日作废） */
 var exchangeDone = { day: '', num: 0 };
+
+/** @type {{day:string, tid:number, count:number}} 860 连续业务拒绝计数（按服务器日+行归档，成功即清零） */
+var exchangeRejects = { day: '', tid: 0, count: 0 };
 
 /** @type {object} 兑换循环驱动器 */
 var exchangeCycle;
@@ -534,13 +547,17 @@ async function exchangeCycleRun() {
   if (!exchangeStampLoaded) return EXCHANGE_RETRY_MS;
   if (exchangeDoneToday()) return sleepToNextExchangeDay();
 
-  // 快照里可能有多个 ActivityExchange 期（如常驻兑换 2031 到期的活动），逐个找打折券行
+  // 快照里可能有多个 ActivityExchange 期（如常驻兑换 2031 到期的活动），逐个找打折券行。
+  // 必须过活动自身时间窗（begintime/endtime）：未开始/已过期的期也可能带 state=0 的券行，
+  // 挑错了会打 860 到无效活动上，被拒后还要等次日。
   var candidates = activityHub.list();
+  var nowSec = bargain.serverTime();
   var act = null;
   var target = null;
   for (var c = 0; c < candidates.length; c++) {
     var cand = candidates[c];
     if (!cand || cand.showUiType !== SHOW_UI_TYPE_EXCHANGE) continue;
+    if (!activityWindowOpen(cand, nowSec)) continue;
     var hit = pickExchangeTarget(cand, COUPON_ITEM_ID);
     if (hit && Number(hit.state) === 0) {
       act = cand;
@@ -607,16 +624,29 @@ async function exchangeCycleRun() {
   });
   if (!res.ok) {
     if (res.code === CODE_NOT_SENT) return EXCHANGE_RETRY_MS;
-    log.info(
-      'cmd 860 rejected. tid=%s;num=%d;code=%s;data=%s',
+    // 业务拒绝不立即判「今日完成」：瞬态拒绝（并发/系统繁忙）会白丢一天。同一日同一行连续拒绝
+    // EXCHANGE_REJECT_DONE_COUNT 次才落戳；真到上限时快照 num 通常会先到，重试一次即可收敛。
+    var rday = currentServerDayKey();
+    if (exchangeRejects.day !== rday || exchangeRejects.tid !== tgt.tid) {
+      exchangeRejects = { day: rday, tid: tgt.tid, count: 0 };
+    }
+    exchangeRejects.count++;
+    log.warn(
+      'cmd 860 rejected. tid=%s;num=%d;code=%s;data=%s;try=%d',
       tgt.tid,
       plan.num,
       res.code,
       rejectText(res) || '-',
+      exchangeRejects.count,
     );
-    markExchangeDayDone(); // 业务拒绝按「今日到上限/售罄」处理，次日再试
-    return sleepToNextExchangeDay();
+    if (exchangeRejects.count >= EXCHANGE_REJECT_DONE_COUNT) {
+      log.info('cmd 860 rejected repeatedly, mark day done. tid=%s', tgt.tid);
+      markExchangeDayDone();
+      return sleepToNextExchangeDay();
+    }
+    return EXCHANGE_REJECT_RETRY_MS;
   }
+  exchangeRejects = { day: '', tid: 0, count: 0 };
   // 应答 d.num 是服务端权威累计（录制实证：860 resp {num, reward, aid, tid}）；缺失退回本地推算
   var d = payloadOf(res);
   var authoritative = d && typeof d === 'object' ? Number(d.num) : NaN;
@@ -1028,7 +1058,7 @@ reactor.register({
       type: 'select',
       label: '砍价分享',
       options: shareChannelOptions,
-      hint: '活动期内每 1 分钟把商城一个商品分享到所选频道；已分享/已满3刀（游戏分享按钮禁用）的跳过，商品全部分享完自动停止',
+      hint: '活动期内逐个把商城商品分享到所选频道，间隔取 60s 与游戏分享冷却的较大值（缺省约 2 分钟 1 个）；已分享/已满3刀（游戏分享按钮禁用）的跳过，全部分享完自动停止',
     },
     {
       key: 'autoExchange',

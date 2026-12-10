@@ -107,6 +107,19 @@ export function inWindow(nowSec, startSec, endSec) {
   return true;
 }
 
+/**
+ * 841 活动对象是否处在自己的时间窗内（`begintime`/`endtime`，epoch 秒；录制实证）。
+ * 兑换候选必须过这道闸：快照里可能同时存在多个 ActivityExchange 期（含未开始/已过期），
+ * 只凭 atarget[].state 挑行会把 860 打到无效期上（服端拒绝后还要等次日）。
+ * @param {object} a 841 活动对象
+ * @param {number} nowSec 当前服务器秒（0=不可判，放行）
+ * @returns {boolean}
+ */
+export function activityWindowOpen(a, nowSec) {
+  if (!a || typeof a !== 'object') return false;
+  return inWindow(nowSec, Number(a.begintime) || 0, Number(a.endtime) || 0);
+}
+
 // ── 自动分享（activity-hub 快照 → 逐个商品分享到联盟） ──────────────────
 
 /**
