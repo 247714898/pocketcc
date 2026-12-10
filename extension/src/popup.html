@@ -77,6 +77,24 @@
             padding: 7px 8px;
         }
 
+        /* 行内「自启」勾选：位于账号行右上；勾上的号在下次浏览器启动时自动开标签（background 执行） */
+        .startup {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            gap: 3px;
+            font-size: 10px;
+            color: var(--muted);
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .startup input {
+            margin: 0;
+            accent-color: #7cc4ff;
+            cursor: pointer;
+        }
+
         .head {
             font-size: 14px;
             font-weight: 600;
