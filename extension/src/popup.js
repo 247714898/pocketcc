@@ -552,10 +552,11 @@ function onDelete(rec) {
     pendingDeleteUid = '';
     clearTimeout(deleteTimer);
     delete doc.entries[rec.uid];
-    if (startupUids.delete(rec.uid)) {
-      saveStartupUids().catch(() => setStatus('删除失败，请重试。', true));
-    }
-    saveDoc(doc).catch(() => setStatus('删除失败，请重试。', true));
+    // 账号库先落盘，成功后再清自启集合：反过来会在 saveDoc 失败时留下「账号还在、自启已删」的不一致
+    const droppedStartup = startupUids.delete(rec.uid);
+    saveDoc(doc)
+      .then(() => (droppedStartup ? saveStartupUids() : undefined))
+      .catch(() => setStatus('删除失败，请重试。', true));
     setStatus(`已删除「${rec.name}」。`);
     render();
     return;
@@ -942,7 +943,6 @@ function bindEvents() {
       setStatus('打开登录页失败：' + String((e && e.message) || e), true),
     );
   });
-
 
   // 拖放导入：原生文件对话框会抢焦点导致 popup 被销毁，拖拽不弹任何原生窗，popup 全程存活。
   const dropEl = document.getElementById('drop');
