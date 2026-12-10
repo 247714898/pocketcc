@@ -571,7 +571,7 @@ function buildRow(rec) {
   startupCb.checked = startupUids.has(rec.uid);
   startupCb.addEventListener('change', () => toggleStartupUid(rec.uid, startupCb.checked));
   const startupTxt = el('span');
-  startupTxt.textContent = '自启';
+  startupTxt.textContent = '自动启动';
   startup.append(startupCb, startupTxt);
   top.appendChild(startup);
 
