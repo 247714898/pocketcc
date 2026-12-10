@@ -367,3 +367,25 @@ export function exchangePlan(limit, exchanged, needList, amountsById) {
     num: Math.min(remaining, affordable),
   };
 }
+
+/** @type {string} 日戳原因：已兑满（可被新证据撤销） */
+export const EXCHANGE_DONE_FULL = 'full';
+
+/** @type {string} 日戳原因：连续业务拒绝（当日不再撤销） */
+export const EXCHANGE_DONE_REJECT = 'reject';
+
+/**
+ * 今日日戳怎么处理：sleep=睡到次日日界；revoke=证据显示未兑满，撤销后继续；none=无锁。
+ * 「兑满」日戳基于落戳时刻的快照，日界前后可能拿到昨日 num=limit 的滞后推送而误锁：
+ * 新快照 num 未满即撤销。「被拒」日戳不撤销（拒绝与 num 无关，撤销会反复打无效 860）。
+ * @param {boolean} latched 日戳是否为当前服务器日
+ * @param {*} reason 日戳原因（缺省/未知按 'full'，兼容旧版仅存 day 的日戳）
+ * @param {*} exchanged 当前今日已兑换数（快照 num 与本端累计取大）
+ * @param {*} limit 每日上限
+ * @returns {'sleep'|'revoke'|'none'}
+ */
+export function exchangeLatchAction(latched, reason, exchanged, limit) {
+  if (!latched) return 'none';
+  if (reason === EXCHANGE_DONE_REJECT) return 'sleep';
+  return (Number(exchanged) || 0) >= (Number(limit) || 0) ? 'sleep' : 'revoke';
+}

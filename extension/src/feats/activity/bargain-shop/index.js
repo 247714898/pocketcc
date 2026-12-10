@@ -34,7 +34,11 @@
  *     今日已兑数 = 该行 num（841 快照 / 10904 推送随兑随更新）；每日上限 = CONVERT 配置表行(主键=行 id).times；
  *     消耗 = CONVERT 行 needItem（`道具|数量`）；兑换 = 860 GET_CONVERT_REWARD {aid:活动id, tid:行id, convertNum}，
  *     应答 d.num=今日累计兑换次数。剩余 = times - 今日已兑；num = min(剩余, 余额可负担)；
- *   兑满或连续两次业务拒绝落日戳，次日服务器日界后再来（瞬态拒绝先隔 5 分钟重试，不白丢一天）；货币不足每 15 分钟重试。
+ *   兑满或连续两次业务拒绝落日戳，睡到次日 0 点 30 秒再来（瞬态拒绝先隔 5 分钟重试，不白丢一天）；
+ *   货币不足不落戳，每 15 分钟重查（活动快照推送也会即时唤醒）。
+ *   日戳带原因且可撤销：日界竞态下可能拿昨日 num=limit 的滞后快照把「兑满」打到今天，次日服务器
+ *   尚未重置时不在落戳时刻复核（同样可能读到昨日数据），而是之后每轮用最新快照验伪，未满即撤销补兑；
+ *   仅「连续业务拒绝」日戳当日不撤销。
  *
  * 打折券门槛：4124 每刀消耗 1 张「打折券」。背包 0 张不发（入队前置闸门 + 发送前复查，按可用数预扣）；
  *   服端仍回 bf_discount20（本地镜像滞后）时置 blocked，直到背包读数变化（用户兑换到券）才恢复。
@@ -69,6 +73,9 @@ import {
   readExchangeTarget,
   parseNeedList,
   exchangePlan,
+  exchangeLatchAction,
+  EXCHANGE_DONE_FULL,
+  EXCHANGE_DONE_REJECT,
   channelSendOpts,
 } from './model.js';
 import {
@@ -413,8 +420,8 @@ const EXCHANGE_REJECT_DONE_COUNT = 2;
 /** @type {number} 分批兑换间隔（毫秒；每批成功后重读快照继续） */
 const EXCHANGE_BATCH_GAP_MS = 2000;
 
-/** @type {number} 睡过服务器日界的缓冲（毫秒） */
-const EXCHANGE_DAY_BUFFER_MS = 60 * 1000;
+/** @type {number} 睡过服务器日界的缓冲（毫秒）：次日 0 点 + 30 秒 */
+const EXCHANGE_DAY_BUFFER_MS = 30 * 1000;
 
 /** @type {string} 兑换日戳存储键（已兑满/被拒的服务器日；跨刷新防重兑） */
 const EXCHANGE_STAMP_NAME = 'bargainShop.exchangeDay';
@@ -422,8 +429,8 @@ const EXCHANGE_STAMP_NAME = 'bargainShop.exchangeDay';
 /** @type {number} 货币不足日志限频（毫秒） */
 const EXCHANGE_CURRENCY_LOG_GAP_MS = 10 * 60 * 1000;
 
-/** @type {{day:string}} 兑换日戳：day=服务器日界绝对毫秒串（''=未完成/未知） */
-var exchangeStamp = { day: '' };
+/** @type {{day:string, reason:string}} 兑换日戳：day=服务器日界绝对毫秒串（''=未完成/未知）；reason='full'|'reject' */
+var exchangeStamp = { day: '', reason: '' };
 
 /** @type {boolean} 日戳是否已读回（未读回不兑换，防刷新后重复打满） */
 var exchangeStampLoaded = false;
@@ -478,6 +485,9 @@ function ensureExchangeStamp() {
       exchangeStampLoaded = true;
       if (saved && typeof saved === 'object' && saved.day != null) {
         exchangeStamp.day = String(saved.day);
+        // 旧版只存 day：按「兑满」处理，若新快照显示未满会被撤销（日界竞态误锁的自愈路径）
+        exchangeStamp.reason =
+          saved.reason === EXCHANGE_DONE_REJECT ? EXCHANGE_DONE_REJECT : EXCHANGE_DONE_FULL;
       }
     })
     .catch(function (err) {
@@ -490,23 +500,37 @@ function ensureExchangeStamp() {
 /** 兑换日戳落盘（fire-and-forget） */
 function persistExchangeStamp() {
   if (!exchangeStampLoaded) return;
-  Promise.resolve(storage.data.set(EXCHANGE_STAMP_NAME, { day: exchangeStamp.day })).catch(
-    function (err) {
-      log.warn('exchange stamp persist failed. %s', err && err.message);
-    },
-  );
+  Promise.resolve(
+    storage.data.set(EXCHANGE_STAMP_NAME, { day: exchangeStamp.day, reason: exchangeStamp.reason }),
+  ).catch(function (err) {
+    log.warn('exchange stamp persist failed. %s', err && err.message);
+  });
 }
 
-/** 标记今日已兑换完成（次日服务器日界后自动解禁）。 */
-function markExchangeDayDone() {
-  var key = currentServerDayKey();
+/**
+ * 标记今日已兑换完成（次日服务器日界后自动解禁）。
+ * @param {string} [reason] full（兑满，默认）/ reject（连续业务拒绝）
+ * @param {string} [dayKey] 归属服务器日（默认当前；860 跨日界应答须传发起时刻的日键）
+ */
+function markExchangeDayDone(reason, dayKey) {
+  var key = dayKey || currentServerDayKey();
   if (!key) return;
   exchangeStamp.day = key;
+  exchangeStamp.reason =
+    reason === EXCHANGE_DONE_REJECT ? EXCHANGE_DONE_REJECT : EXCHANGE_DONE_FULL;
+  persistExchangeStamp();
+}
+
+/** 撤销今日日戳（快照证明未兑满）：清空后本轮继续兑换。 */
+function revokeExchangeDayDone() {
+  exchangeStamp.day = '';
+  exchangeStamp.reason = '';
   persistExchangeStamp();
 }
 
 /**
- * 睡到下一个服务器日界 + 缓冲；时钟不可用退空闲档。
+ * 睡到下一个服务器日界 + 30 秒；时钟不可用退空闲档。
+ * 不设 15 分钟下限：临近日界落戳时也必须精确落在次日 0:00:30。
  * @returns {number} 毫秒
  */
 function sleepToNextExchangeDay() {
@@ -514,7 +538,7 @@ function sleepToNextExchangeDay() {
     var next = gameData.nextDailyResetTs();
     if (!next) return EXCHANGE_IDLE_MS;
     var left = (next - bargain.serverTime()) * 1000 + EXCHANGE_DAY_BUFFER_MS;
-    return Math.max(left, EXCHANGE_IDLE_MS);
+    return Math.max(left, EXCHANGE_RETRY_MS);
   } catch (e) {
     return EXCHANGE_IDLE_MS;
   }
@@ -545,7 +569,6 @@ async function exchangeCycleRun() {
 
   await ensureExchangeStamp();
   if (!exchangeStampLoaded) return EXCHANGE_RETRY_MS;
-  if (exchangeDoneToday()) return sleepToNextExchangeDay();
 
   // 快照里可能有多个 ActivityExchange 期（如常驻兑换 2031 到期的活动），逐个找打折券行。
   // 必须过活动自身时间窗（begintime/endtime）：未开始/已过期的期也可能带 state=0 的券行，
@@ -586,11 +609,21 @@ async function exchangeCycleRun() {
     return EXCHANGE_IDLE_MS;
   }
 
+  // 日戳可撤销：日界竞态可能拿昨日 num=limit 的滞后快照把戳打到今天，而次日 0 点服务器尚未重置。
+  // 不在落戳时复核（同样可能读到昨日数据），而是之后每轮用最新快照验伪：未兑满即撤销继续。
+  var exchanged = exchangedToday(tgt.num);
+  var latch = exchangeLatchAction(exchangeDoneToday(), exchangeStamp.reason, exchanged, limit);
+  if (latch === 'sleep') return sleepToNextExchangeDay();
+  if (latch === 'revoke') {
+    log.info('exchange day stamp revoked. tid=%s;exchanged=%d;limit=%d', tgt.tid, exchanged, limit);
+    revokeExchangeDayDone();
+  }
+
   var needList = parseNeedList(cfgRow.needItem);
   var amounts = {};
   for (var i = 0; i < needList.length; i++)
     amounts[needList[i].id] = bargain.itemAmount(needList[i].id);
-  var plan = exchangePlan(limit, exchangedToday(tgt.num), needList, amounts);
+  var plan = exchangePlan(limit, exchanged, needList, amounts);
 
   if (plan.remaining <= 0) {
     log.info(
@@ -599,7 +632,7 @@ async function exchangeCycleRun() {
       plan.exchanged,
       plan.limit,
     );
-    markExchangeDayDone();
+    markExchangeDayDone(EXCHANGE_DONE_FULL);
     return sleepToNextExchangeDay();
   }
   if (plan.num <= 0) {
@@ -617,6 +650,8 @@ async function exchangeCycleRun() {
     return EXCHANGE_IDLE_MS;
   }
 
+  // 应答可能跨服务器日界：累计数/日戳都锚定发起时刻的日键，避免把昨日累计记到今日
+  var reqDay = currentServerDayKey();
   var res = await send(CMD_GET_CONVERT_REWARD, {
     aid: Number(act.id),
     tid: tgt.tid,
@@ -626,7 +661,7 @@ async function exchangeCycleRun() {
     if (res.code === CODE_NOT_SENT) return EXCHANGE_RETRY_MS;
     // 业务拒绝不立即判「今日完成」：瞬态拒绝（并发/系统繁忙）会白丢一天。同一日同一行连续拒绝
     // EXCHANGE_REJECT_DONE_COUNT 次才落戳；真到上限时快照 num 通常会先到，重试一次即可收敛。
-    var rday = currentServerDayKey();
+    var rday = reqDay;
     if (exchangeRejects.day !== rday || exchangeRejects.tid !== tgt.tid) {
       exchangeRejects = { day: rday, tid: tgt.tid, count: 0 };
     }
@@ -641,7 +676,7 @@ async function exchangeCycleRun() {
     );
     if (exchangeRejects.count >= EXCHANGE_REJECT_DONE_COUNT) {
       log.info('cmd 860 rejected repeatedly, mark day done. tid=%s', tgt.tid);
-      markExchangeDayDone();
+      markExchangeDayDone(EXCHANGE_DONE_REJECT, reqDay);
       return sleepToNextExchangeDay();
     }
     return EXCHANGE_REJECT_RETRY_MS;
@@ -654,9 +689,9 @@ async function exchangeCycleRun() {
     Number.isFinite(authoritative) && authoritative >= 0
       ? authoritative
       : plan.exchanged + plan.num;
-  exchangeDone = { day: currentServerDayKey(), num: now2 };
+  exchangeDone = { day: reqDay, num: now2 };
   log.info('exchange ok. tid=%s;num=%d;now=%d/%d', tgt.tid, plan.num, now2, plan.limit);
-  if (now2 >= plan.limit) markExchangeDayDone();
+  if (now2 >= plan.limit) markExchangeDayDone(EXCHANGE_DONE_FULL, reqDay);
   return EXCHANGE_BATCH_GAP_MS;
 }
 
@@ -1064,7 +1099,7 @@ reactor.register({
       key: 'autoExchange',
       type: 'checkbox',
       label: '自动兑换打折券',
-      hint: '仅惊喜折扣商城开启时生效；每日到「常规活动 → 限时兑换」把打折券兑满上限，每日 0 点后自动再来，货币不足每 15 分钟重试',
+      hint: '仅惊喜折扣商城开启时生效；每日到「常规活动 → 限时兑换」把打折券兑满上限，兑满后次日 0 点 30 秒自动再来，货币不足每 15 分钟重查',
     },
     {
       key: '_bargainInfo',

@@ -19,6 +19,9 @@ import {
   parseNeedList,
   maxAffordable,
   exchangePlan,
+  exchangeLatchAction,
+  EXCHANGE_DONE_FULL,
+  EXCHANGE_DONE_REJECT,
   channelSendOpts,
 } from '../../extension/src/feats/activity/bargain-shop/model.js';
 
@@ -223,6 +226,24 @@ test('exchangePlan：剩余=limit-已兑换，num=min(剩余,可负担)', () => 
   assert.equal(p4.num, 0);
   const p5 = exchangePlan(0, 0, need, { 1700092: 50 });
   assert.equal(p5.remaining, 0); // limit 非正：不可兑换
+});
+
+test('exchangeLatchAction：昨日 num=上限 的滞后快照误打今日日戳，新快照 num=0 时撤销并继续兑换', () => {
+  const limit = 30;
+  // 23:59:57：日界前最后一轮读到昨日 num=30，plan.remaining=0 → 日戳落到「今天」（竞态误锁）
+  assert.equal(exchangeLatchAction(true, EXCHANGE_DONE_FULL, 30, limit), 'sleep');
+  // 次日 00:00 后 841 刷新 num=0：不是真兑满，撤销日戳
+  assert.equal(exchangeLatchAction(true, EXCHANGE_DONE_FULL, 0, limit), 'revoke');
+  // 撤销后本轮计划照常兑换，不再空睡一整天
+  const plan = exchangePlan(limit, 0, parseNeedList('1700092|1'), { 1700092: 222 });
+  assert.deepEqual(plan, { limit: 30, exchanged: 0, remaining: 30, affordable: 222, num: 30 });
+});
+
+test('exchangeLatchAction：拒绝日戳当日不撤销；无日戳/旧版无原因按兑满处理', () => {
+  assert.equal(exchangeLatchAction(true, EXCHANGE_DONE_REJECT, 0, 30), 'sleep');
+  assert.equal(exchangeLatchAction(false, EXCHANGE_DONE_FULL, 0, 30), 'none');
+  assert.equal(exchangeLatchAction(true, '', 0, 30), 'revoke'); // 旧版 {day} 视为 full
+  assert.equal(exchangeLatchAction(true, undefined, 30, 30), 'sleep');
 });
 
 test('channelSendOpts：固定频道直透、动态房映射 c/group、非法回 null', () => {
