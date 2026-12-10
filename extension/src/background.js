@@ -150,12 +150,12 @@ function shellVer() {
   return chrome.runtime.getManifest().version;
 }
 
-/** @type {string} 本机壳安装包的内容身份（分发包里的 dist/shell-id.json）；dev 或旧壳没有该文件 → 空串（判据退化为只比版本号） */
+/** @type {string} 本机壳安装包的内容身份（dist/shell-id.json，dev 构建与分发包都会写）；旧壳没有该文件 → 空串（判据退化为只比版本号） */
 let shellId = '';
 
 /**
- * 读本机壳安装包的内容身份：由 package-release.mjs 按包内容摘要生成并随包写进 dist/shell-id.json。
- * 本地资源读取，失败（dev 目录/旧壳）只回空串，绝不影响任何升级流程。
+ * 读本机壳安装包的内容身份：分发包由 package-release.mjs 按整包内容摘要生成，dev 构建由 esbuild 按 dist 摘要生成。
+ * 本地资源读取，失败（2026-12 之前的旧壳）只回空串，绝不影响任何升级流程。
  * @returns {Promise<string>} 小写十六进制摘要
  */
 async function readShellId() {
